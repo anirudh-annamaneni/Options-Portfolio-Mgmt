@@ -25,12 +25,16 @@ const host = process.env.HOST || "127.0.0.1";
 app.use(cors());
 app.use(express.json());
 
-let lastGoodReport = sampleReport;
+let lastGoodLiveReport = null;
+let lastDemoReport = null;
 let lastError = "";
 let lastSnapshot = null;
 let streamActive = false;
 let streamLastTickAt = null;
-const sseClients = new Set();
+const sseClientsByMode = {
+  live: new Set(),
+  demo: new Set(),
+};
 const liveQuoteStream = new LiveQuoteStream({ logger: console });
 const MONITOR_WATCHLIST_NAME = process.env.MONITOR_WATCHLIST_NAME || "Calm Risk Monitor";
 const pendingOrdersService = new PendingOrdersReviewService();
@@ -154,31 +158,415 @@ function quoteStalenessSeconds() {
   return (Date.now() - ts) / 1000;
 }
 
+function normalizeMode(rawMode) {
+  return String(rawMode || "").toLowerCase() === "live" ? "live" : "demo";
+}
+
+function asFinite(value, fallback = null) {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function clamp01(value) {
+  if (!Number.isFinite(value)) return null;
+  return Math.max(0, Math.min(1, value));
+}
+
+function ensureDynamicLimits(report) {
+  const dynamic = report?.portfolio?.dynamic_limits || report?.portfolio?.metrics?.dynamic_limits;
+  if (dynamic && typeof dynamic === "object") return dynamic;
+  const netLiq = asFinite(report?.account?.net_liq_usd, null);
+  const netTheta = asFinite(report?.portfolio?.net_theta_usd_per_day, null);
+  const status = String(report?.portfolio?.status || "").toUpperCase();
+  const bprUsedPct = asFinite(report?.account?.bpr_used_pct_netliq, null);
+  const bprMaxPct = status === "RED" ? 0.5 : 0.6;
+  const deltaAbsLimit = Number.isFinite(netLiq) ? Math.max(8, netLiq * 0.0004) : null;
+  const thetaBandMinPct = 0.002;
+  const thetaBandMaxPct = 0.003;
+  return {
+    risk_mode: status === "RED" ? "DEFENSIVE" : "NORMAL",
+    volatility_regime: "NORMAL",
+    avg_entry_ivr: null,
+    bpr_max_pct: bprMaxPct,
+    bpr_watch_pct: bprMaxPct - 0.1,
+    delta_abs_limit: deltaAbsLimit,
+    delta_watch_abs: Number.isFinite(deltaAbsLimit) ? deltaAbsLimit * 0.8 : null,
+    short_delta_watch: 0.3,
+    short_delta_act_now: 0.35,
+    dte_prepare_max: 25,
+    dte_hard_min: 21,
+    theta: {
+      zone: "MODERATE",
+      ratio: Number.isFinite(netLiq) && Number.isFinite(netTheta) && netLiq > 0 ? netTheta / netLiq : null,
+      band_pct: { min: thetaBandMinPct, max: thetaBandMaxPct },
+      band_usd: {
+        min: Number.isFinite(netLiq) ? netLiq * thetaBandMinPct : null,
+        max: Number.isFinite(netLiq) ? netLiq * thetaBandMaxPct : null,
+      },
+      hard_pct: 0.006,
+      hard_usd: Number.isFinite(netLiq) ? netLiq * 0.006 : null,
+      realized_capture_factor: 0.25,
+      estimated_realized_usd_per_day:
+        Number.isFinite(netTheta) ? netTheta * 0.25 : null,
+      theta_per_bpr: Number.isFinite(netTheta) && Number.isFinite(bprUsedPct) && Number.isFinite(netLiq) && bprUsedPct > 0
+        ? netTheta / (bprUsedPct * netLiq)
+        : null,
+    },
+  };
+}
+
+function flattenPositionsFromTickers(tickers = []) {
+  const rows = [];
+  for (const ticker of tickers || []) {
+    for (const position of ticker?.positions || []) {
+      rows.push({ ...position, symbol: ticker.symbol });
+    }
+  }
+  return rows;
+}
+
+function buildGuardrails(report, fetchState = "OK") {
+  const dynamic = ensureDynamicLimits(report);
+  const positions = flattenPositionsFromTickers(report?.tickers || []);
+  const hasPositions = positions.length > 0;
+  const account = report?.account || {};
+  const portfolio = report?.portfolio || {};
+
+  const delta = asFinite(portfolio.net_beta_weighted_delta, null);
+  const bprPct = asFinite(account.bpr_used_pct_netliq, null);
+  const theta = asFinite(portfolio.net_theta_usd_per_day, null);
+  const maxShortDelta = hasPositions
+    ? positions.reduce((max, p) => Math.max(max, asFinite(p.short_strike_abs_delta_max, 0)), 0)
+    : null;
+  const nearestDte = hasPositions
+    ? positions
+      .map((p) => asFinite(p.dte, null))
+      .filter((v) => Number.isFinite(v))
+      .reduce((min, v) => Math.min(min, v), Number.POSITIVE_INFINITY)
+    : null;
+  const nearestDteValue = Number.isFinite(nearestDte) ? nearestDte : null;
+
+  const rows = [];
+  const fetchFailed = fetchState === "FAILED";
+  const deltaLimit = asFinite(dynamic?.delta_abs_limit, null);
+  const deltaWatch = asFinite(dynamic?.delta_watch_abs, null);
+  const absDelta = Number.isFinite(delta) ? Math.abs(delta) : null;
+  rows.push({
+    id: "portfolio_delta",
+    label: "Portfolio Delta",
+    currentValue: delta,
+    unit: "abs",
+    status: fetchFailed || !Number.isFinite(delta) || !Number.isFinite(deltaLimit)
+      ? "NA"
+      : absDelta > deltaLimit
+        ? "FAIL"
+        : Number.isFinite(deltaWatch) && absDelta >= deltaWatch
+          ? "WATCH"
+          : "PASS",
+    target: Number.isFinite(deltaLimit) ? { max: deltaLimit } : null,
+    proximity: Number.isFinite(absDelta) && Number.isFinite(deltaLimit) && deltaLimit > 0 ? clamp01(absDelta / deltaLimit) : null,
+    reason: !hasPositions && Number.isFinite(delta) ? "Cash-only directional exposure." : "Directional exposure vs dynamic envelope.",
+    dependenciesMissing: !(Number.isFinite(delta) && Number.isFinite(deltaLimit)),
+  });
+
+  const bprMax = asFinite(dynamic?.bpr_max_pct, null);
+  const bprWatch = asFinite(dynamic?.bpr_watch_pct, null);
+  rows.push({
+    id: "bpr_used",
+    label: "BPR Used",
+    currentValue: bprPct,
+    unit: "%",
+    status: fetchFailed || !Number.isFinite(bprPct) || !Number.isFinite(bprMax)
+      ? "NA"
+      : bprPct > bprMax
+        ? "FAIL"
+        : Number.isFinite(bprWatch) && bprPct >= bprWatch
+          ? "WATCH"
+          : "PASS",
+    target: Number.isFinite(bprMax) ? { max: bprMax } : null,
+    proximity: Number.isFinite(bprPct) && Number.isFinite(bprMax) && bprMax > 0 ? clamp01(bprPct / bprMax) : null,
+    reason: "Capital allocation vs current regime limit.",
+    dependenciesMissing: !(Number.isFinite(bprPct) && Number.isFinite(bprMax)),
+  });
+
+  const shortWatch = asFinite(dynamic?.short_delta_watch, null);
+  const shortHard = asFinite(dynamic?.short_delta_act_now, null);
+  rows.push({
+    id: "max_short_delta",
+    label: "Max Short Delta",
+    currentValue: maxShortDelta,
+    unit: "abs",
+    status: fetchFailed || !Number.isFinite(maxShortDelta) || !Number.isFinite(shortHard)
+      ? "NA"
+      : maxShortDelta > shortHard
+        ? "FAIL"
+        : Number.isFinite(shortWatch) && maxShortDelta >= shortWatch
+          ? "WATCH"
+          : "PASS",
+    target: Number.isFinite(shortHard)
+      ? { max: shortHard, watch: Number.isFinite(shortWatch) ? shortWatch : null }
+      : null,
+    proximity: Number.isFinite(maxShortDelta) && Number.isFinite(shortHard) && shortHard > 0 ? clamp01(maxShortDelta / shortHard) : null,
+    reason: hasPositions ? "Short-leg touch risk proxy." : "No short option exposure.",
+    dependenciesMissing: !(Number.isFinite(maxShortDelta) && Number.isFinite(shortHard)),
+  });
+
+  const dteHardMin = asFinite(dynamic?.dte_hard_min, null);
+  const dtePrepareMax = asFinite(dynamic?.dte_prepare_max, null);
+  const dteProximity = Number.isFinite(nearestDteValue) && Number.isFinite(dteHardMin) && Number.isFinite(dtePrepareMax)
+    ? clamp01((dtePrepareMax - nearestDteValue) / Math.max(1, dtePrepareMax - dteHardMin))
+    : null;
+  rows.push({
+    id: "nearest_dte",
+    label: "Nearest DTE",
+    currentValue: nearestDteValue,
+    unit: "days",
+    status: fetchFailed || !Number.isFinite(nearestDteValue) || !Number.isFinite(dteHardMin)
+      ? "NA"
+      : nearestDteValue <= dteHardMin
+        ? "FAIL"
+        : Number.isFinite(dtePrepareMax) && nearestDteValue <= dtePrepareMax
+          ? "WATCH"
+          : "PASS",
+    target: Number.isFinite(dteHardMin)
+      ? { min: dteHardMin, watch_max: Number.isFinite(dtePrepareMax) ? dtePrepareMax : null }
+      : null,
+    proximity: dteProximity,
+    reason: hasPositions ? "Distance to gamma acceleration zone." : "No open positions.",
+    dependenciesMissing: !(Number.isFinite(nearestDteValue) && Number.isFinite(dteHardMin)),
+  });
+
+  const thetaBandMin = asFinite(dynamic?.theta?.band_usd?.min, null);
+  const thetaBandMax = asFinite(dynamic?.theta?.band_usd?.max, null);
+  const thetaHard = asFinite(dynamic?.theta?.hard_usd, null);
+  const thetaProximity = Number.isFinite(theta) && Number.isFinite(thetaHard) && thetaHard > 0 ? clamp01(theta / thetaHard) : null;
+  rows.push({
+    id: "net_theta",
+    label: "Net Theta / Day",
+    currentValue: theta,
+    unit: "$",
+    status: fetchFailed || !Number.isFinite(theta) || !Number.isFinite(thetaBandMin) || !Number.isFinite(thetaBandMax)
+      ? "NA"
+      : Number.isFinite(thetaHard) && theta > thetaHard
+        ? "FAIL"
+        : theta < thetaBandMin || theta > thetaBandMax
+          ? "WATCH"
+          : "PASS",
+    target: Number.isFinite(thetaBandMin) && Number.isFinite(thetaBandMax)
+      ? { range: { min: thetaBandMin, max: thetaBandMax }, max: thetaHard }
+      : null,
+    proximity: thetaProximity,
+    reason: hasPositions ? "Income engine output vs volatility-adjusted band." : "Cash-only theta exposure.",
+    dependenciesMissing: !(Number.isFinite(theta) && Number.isFinite(thetaBandMin) && Number.isFinite(thetaBandMax)),
+  });
+
+  return rows;
+}
+
+function makeUnknownBaseReport(mode, errorMessage = "") {
+  const now = new Date().toISOString();
+  const unknown = {
+    timestamp: now,
+    source: mode,
+    account: {
+      net_liq_usd: null,
+      bpr_used_usd: null,
+      bpr_used_pct_netliq: null,
+      drawdown_pct_from_peak: null,
+    },
+    portfolio: {
+      health_score: null,
+      status: "UNKNOWN",
+      portfolio_confidence: "LOW",
+      net_beta_weighted_delta: null,
+      net_theta_usd_per_day: null,
+      top_drivers: [],
+      action_queue: [],
+      priority_queue: { act_now: [], prepare: [], maintain: [] },
+      alerts: [],
+      maintenance_queue: [],
+      watch_items: [],
+      dynamic_limits: null,
+      metrics: {},
+    },
+    tickers: [],
+    pendingOrdersReview: {
+      lastPulled: null,
+      pendingCount: 0,
+      pendingOrdersTop5: [],
+      pendingOrdersAll: [],
+    },
+    partial: false,
+    missing_sections: [],
+    data_quality: {
+      stale_quotes: true,
+      missing_greeks: true,
+      missing_ivr: true,
+      orders_partial: true,
+      positions_incomplete: true,
+      missing_sections: [],
+      skipped_rules: [],
+    },
+    errors: errorMessage ? [errorMessage] : [],
+  };
+  unknown.guardrails = buildGuardrails(unknown, "FAILED");
+  unknown.guardrails_note = "No open positions. Guardrails reflect cash-only state.";
+  unknown.positions = [];
+  unknown.ordersPending = [];
+  unknown.meta = {
+    mode,
+    fetchState: "FAILED",
+    lastUpdatedAt: now,
+    dataSource: mode.toUpperCase(),
+    dataSourceDetails: { missing_sections: [], errors: errorMessage ? [errorMessage] : [] },
+  };
+  return unknown;
+}
+
+function withDashboardContract(baseReport, { mode, fetchState, errors = [] } = {}) {
+  const now = new Date().toISOString();
+  const report = JSON.parse(JSON.stringify(baseReport || {}));
+  const normalizedFetchState = String(fetchState || "OK").toUpperCase();
+  const dynamicLimits = ensureDynamicLimits(report);
+  const positions = flattenPositionsFromTickers(report?.tickers || []);
+  const pendingOrders = report?.pendingOrdersReview?.pendingOrdersAll || [];
+  const missingSections = Array.isArray(report?.missing_sections) ? report.missing_sections : [];
+  const allErrors = [
+    ...(Array.isArray(report?.errors) ? report.errors : []),
+    ...(errors || []),
+  ].filter(Boolean);
+
+  if (missingSections.includes("balances")) {
+    report.account = {
+      ...(report.account || {}),
+      net_liq_usd: null,
+      bpr_used_usd: null,
+      bpr_used_pct_netliq: null,
+      drawdown_pct_from_peak: null,
+    };
+    report.portfolio = {
+      ...(report.portfolio || {}),
+      health_score: null,
+      status: "UNKNOWN",
+      net_beta_weighted_delta: null,
+      net_theta_usd_per_day: null,
+    };
+  }
+
+  if (missingSections.includes("positions")) {
+    report.tickers = [];
+    report.portfolio = {
+      ...(report.portfolio || {}),
+      net_beta_weighted_delta: null,
+      net_theta_usd_per_day: null,
+      health_score: null,
+      status: "UNKNOWN",
+    };
+  }
+
+  if (missingSections.includes("pending_orders")) {
+    report.pendingOrdersReview = {
+      lastPulled: null,
+      pendingCount: null,
+      pendingOrdersTop5: [],
+      pendingOrdersAll: [],
+    };
+  }
+
+  report.portfolio = report.portfolio || {};
+  report.account = report.account || {};
+  report.portfolio.dynamic_limits = dynamicLimits;
+  report.portfolio.netLiq = asFinite(report.account.net_liq_usd, null);
+  report.portfolio.bprUsedPct = asFinite(report.account.bpr_used_pct_netliq, null);
+  report.portfolio.netDelta = asFinite(report.portfolio.net_beta_weighted_delta, null);
+  report.portfolio.netTheta = asFinite(report.portfolio.net_theta_usd_per_day, null);
+  report.portfolio.healthScore = asFinite(report.portfolio.health_score, null);
+  report.portfolio.status = String(report.portfolio.status || "UNKNOWN").toUpperCase();
+  report.portfolio.metrics = {
+    ...(report.portfolio.metrics || {}),
+    dynamic_limits: dynamicLimits,
+  };
+  report.positions = positions;
+  report.ordersPending = pendingOrders;
+  report.guardrails = buildGuardrails(report, normalizedFetchState);
+  report.guardrails_note = positions.length
+    ? null
+    : "No open positions. Guardrails reflect cash-only state.";
+  report.meta = {
+    mode,
+    fetchState: normalizedFetchState,
+    lastUpdatedAt: report.timestamp || now,
+    dataSource: mode.toUpperCase(),
+    dataSourceDetails: {
+      partial: normalizedFetchState === "PARTIAL",
+      missing_sections: missingSections,
+      errors: allErrors,
+    },
+  };
+  report.errors = allErrors;
+  report.timestamp = report.timestamp || now;
+  report.source = mode;
+  report.partial = normalizedFetchState === "PARTIAL";
+  if (normalizedFetchState === "FAILED") {
+    report.portfolio.status = "UNKNOWN";
+    report.portfolio.health_score = null;
+  } else if (normalizedFetchState === "PARTIAL") {
+    const coreMissing =
+      missingSections.includes("balances") ||
+      missingSections.includes("positions");
+    if (coreMissing) {
+      report.portfolio.status = "UNKNOWN";
+      report.portfolio.health_score = null;
+    }
+  }
+  return report;
+}
+
+function buildDemoReport() {
+  const cloned = JSON.parse(JSON.stringify(sampleReport));
+  const report = withDashboardContract(cloned, {
+    mode: "demo",
+    fetchState: "OK",
+    errors: [],
+  });
+  report.bundle_id = `demo_${RULESET_SHA.slice(0, 12)}`;
+  report.report_version = 1;
+  return report;
+}
+
 app.get("/api/health", (_req, res) => {
   res.json({ status: "ok", now: new Date().toISOString() });
 });
 
-app.get("/api/report", async (_req, res) => {
+app.get("/api/report", async (req, res) => {
+  const mode = normalizeMode(req.query.mode);
+  if (mode === "demo") {
+    const demoReport = buildDemoReport();
+    lastDemoReport = demoReport;
+    return res.json(demoReport);
+  }
+
   try {
     const { report, meta } = await computeLiveReport();
-    report.source = "live";
-    report.meta = meta;
-    lastGoodReport = report;
+    const sectionErrors = Object.values(meta?.section_errors || {}).filter(Boolean);
+    const contract = withDashboardContract(report, {
+      mode: "live",
+      fetchState: report?.partial ? "PARTIAL" : "OK",
+      errors: sectionErrors,
+    });
+    lastGoodLiveReport = contract;
     lastError = "";
-    res.json(report);
+    return res.json(contract);
   } catch (error) {
     const message = error instanceof Error ? error.message : "unknown error";
     const normalized = normalizeAuthError(message);
     lastError = normalized;
-    res.status(200).json({
-      ...lastGoodReport,
-      source: "fallback",
-      error: normalized,
-      error_raw: message,
-      timestamp: new Date().toISOString(),
-      report_version: lastGoodReport?.report_version || reportVersion,
-      bundle_id: lastGoodReport?.bundle_id || latestBundleId || null,
-    });
+    const failed = makeUnknownBaseReport("live", normalized);
+    if (lastGoodLiveReport?.report_version) {
+      failed.report_version = lastGoodLiveReport.report_version;
+      failed.bundle_id = lastGoodLiveReport.bundle_id || null;
+    }
+    return res.status(200).json(failed);
   }
 });
 
@@ -203,7 +591,7 @@ app.get("/api/debug/connection", async (_req, res) => {
   }
 
   res.json({
-    source: lastError ? "fallback" : "live",
+    source: lastError ? "live_failed" : "live",
     last_error: lastError || null,
     stream_connected: streamActive,
     stream_last_tick_at: streamLastTickAt,
@@ -247,7 +635,7 @@ app.post("/api/monitor-set/sync", async (_req, res) => {
     await client.authenticate();
     const riskySymbols = [
       ...new Set(
-        (lastGoodReport?.portfolio?.alerts || [])
+        (lastGoodLiveReport?.portfolio?.alerts || [])
           .filter((a) => ["ACT_NOW", "PREPARE"].includes(String(a.tier || "")))
           .flatMap((a) => a.affected_symbols || (a.symbol ? [a.symbol] : []))
           .filter(Boolean)
@@ -278,7 +666,7 @@ app.post("/api/quote-alerts/promote", async (req, res) => {
     await client.authenticate();
     const sourceItems = Array.isArray(req.body?.items)
       ? req.body.items
-      : lastGoodReport?.portfolio?.alerts || [];
+      : lastGoodLiveReport?.portfolio?.alerts || [];
     const created = [];
     for (const item of sourceItems) {
       const symbols = item.affected_symbols?.length ? item.affected_symbols : item.symbol ? [item.symbol] : [];
@@ -309,6 +697,7 @@ app.post("/api/quote-alerts/promote", async (req, res) => {
 });
 
 app.get("/api/stream/report", async (req, res) => {
+  const mode = normalizeMode(req.query.mode);
   res.setHeader("Content-Type", "text/event-stream");
   res.setHeader("Cache-Control", "no-cache");
   res.setHeader("Connection", "keep-alive");
@@ -319,51 +708,75 @@ app.get("/api/stream/report", async (req, res) => {
     res.write(`data: ${JSON.stringify(payload)}\n\n`);
   };
 
-  if (lastGoodReport) {
+  const initialReport =
+    mode === "demo"
+      ? lastDemoReport || buildDemoReport()
+      : lastGoodLiveReport || makeUnknownBaseReport("live", lastError || "Live data not loaded yet.");
+  if (initialReport) {
     send(
       {
-        report_version: lastGoodReport.report_version || reportVersion,
-        bundle_id: lastGoodReport.bundle_id || latestBundleId,
-        report: lastGoodReport,
+        report_version: initialReport.report_version || reportVersion,
+        bundle_id: initialReport.bundle_id || latestBundleId,
+        report: initialReport,
       },
       "report"
     );
   }
-  sseClients.add(send);
+  sseClientsByMode[mode].add(send);
 
   req.on("close", () => {
-    sseClients.delete(send);
+    sseClientsByMode[mode].delete(send);
   });
 });
 
-app.post("/api/pending-orders/refresh", async (_req, res) => {
+app.post("/api/pending-orders/refresh", async (req, res) => {
+  const mode = normalizeMode(req.query.mode);
+  if (mode === "demo") {
+    const demo = lastDemoReport || buildDemoReport();
+    lastDemoReport = demo;
+    return res.json({
+      ok: true,
+      updated: false,
+      pending_count: demo?.pendingOrdersReview?.pendingCount || 0,
+      last_pulled: demo?.pendingOrdersReview?.lastPulled || null,
+      mode: "demo",
+    });
+  }
   try {
     const updated = await refreshPendingOrdersOnly();
     if (!updated) {
       return res.json({
         ok: true,
         updated: false,
-        pending_count: lastGoodReport?.pendingOrdersReview?.pendingCount || 0,
-        last_pulled: lastGoodReport?.pendingOrdersReview?.lastPulled || null,
+        pending_count: lastGoodLiveReport?.pendingOrdersReview?.pendingCount || 0,
+        last_pulled: lastGoodLiveReport?.pendingOrdersReview?.lastPulled || null,
+        mode: "live",
       });
     }
     return res.json({
       ok: true,
       updated: true,
-      pending_count: lastGoodReport?.pendingOrdersReview?.pendingCount || 0,
-      last_pulled: lastGoodReport?.pendingOrdersReview?.lastPulled || null,
+      pending_count: lastGoodLiveReport?.pendingOrdersReview?.pendingCount || 0,
+      last_pulled: lastGoodLiveReport?.pendingOrdersReview?.lastPulled || null,
+      mode: "live",
     });
   } catch (error) {
     return res.status(500).json({ ok: false, error: error instanceof Error ? error.message : String(error) });
   }
 });
 
-app.get("/api/debug/export/latest", (_req, res) => {
+app.get("/api/debug/export/latest", (req, res) => {
+  const mode = normalizeMode(req.query.mode);
+  const activeReport =
+    mode === "demo"
+      ? lastDemoReport || buildDemoReport()
+      : lastGoodLiveReport || makeUnknownBaseReport("live", lastError || "Live report unavailable");
   res.json({
     evaluation_id: latestEvaluationId || null,
     bundle_id: latestBundleId || null,
     report_version: reportVersion,
-    report: lastGoodReport,
+    report: activeReport,
+    mode,
   });
 });
 
@@ -660,8 +1073,9 @@ function enrichPositionsWithLiveMoves(positions, quotesMap, metricsBySymbol) {
   });
 }
 
-function emitSseReport(report) {
-  for (const send of sseClients) {
+function emitSseReport(report, mode = "live") {
+  const clients = sseClientsByMode[mode] || new Set();
+  for (const send of clients) {
     try {
       send(
         {
@@ -929,21 +1343,21 @@ async function computeLiveReport() {
 }
 
 async function refreshPendingOrdersOnly() {
-  if (!lastSnapshot?.meta?.account_number || !lastGoodReport?.portfolio) return false;
+  if (!lastSnapshot?.meta?.account_number || !lastGoodLiveReport?.portfolio) return false;
   const client = new TastytradeClient();
   await client.authenticate();
   const pendingOrdersReview = await pendingOrdersService.evaluate({
     client,
     accountNumber: lastSnapshot.meta.account_number,
     balances: lastSnapshot.balances || {},
-    report: lastGoodReport,
+    report: lastGoodLiveReport,
     positions: lastSnapshot.positions || [],
   });
   if (!pendingOrdersReview.hash || pendingOrdersReview.hash === lastPendingHash) return false;
   lastPendingHash = pendingOrdersReview.hash;
   reportVersion += 1;
-  lastGoodReport = {
-    ...lastGoodReport,
+  lastGoodLiveReport = {
+    ...lastGoodLiveReport,
     pendingOrdersReview: {
       lastPulled: pendingOrdersReview.lastPulled,
       pendingCount: pendingOrdersReview.pendingCount,
@@ -951,15 +1365,20 @@ async function refreshPendingOrdersOnly() {
       pendingOrdersAll: pendingOrdersReview.pendingOrdersAll,
     },
     data_quality: {
-      ...(lastGoodReport.data_quality || {}),
+      ...(lastGoodLiveReport.data_quality || {}),
       missing_ivr: Boolean(pendingOrdersReview?.data_quality?.missing_ivr),
       orders_partial: Boolean(pendingOrdersReview?.data_quality?.orders_partial),
     },
     report_version: reportVersion,
-    bundle_id: lastSnapshot.bundle_id || lastGoodReport.bundle_id || null,
+    bundle_id: lastSnapshot.bundle_id || lastGoodLiveReport.bundle_id || null,
     timestamp: new Date().toISOString(),
   };
-  emitSseReport(lastGoodReport);
+  lastGoodLiveReport = withDashboardContract(lastGoodLiveReport, {
+    mode: "live",
+    fetchState: lastGoodLiveReport?.partial ? "PARTIAL" : "OK",
+    errors: lastGoodLiveReport?.errors || [],
+  });
+  emitSseReport(lastGoodLiveReport, "live");
   return true;
 }
 
@@ -999,7 +1418,7 @@ liveQuoteStream.on("tick", (tick) => {
         missing_greeks: enrichedPositions.some(
           (p) => !Number.isFinite(Number(p.delta)) || !Number.isFinite(Number(p.theta)) || !Number.isFinite(Number(p.gamma))
         ),
-        missing_sections: lastGoodReport?.missing_sections || [],
+        missing_sections: lastGoodLiveReport?.missing_sections || [],
       },
     }
   );
@@ -1017,19 +1436,23 @@ liveQuoteStream.on("tick", (tick) => {
   };
   report.bundle_id = bundleId;
   report.report_version = reportVersion + 1;
-  report.partial = Boolean(lastGoodReport?.partial);
-  report.missing_sections = lastGoodReport?.missing_sections || [];
-  report.data_quality = { ...(report.data_quality || {}), ...(lastGoodReport?.data_quality || {}) };
+  report.partial = Boolean(lastGoodLiveReport?.partial);
+  report.missing_sections = lastGoodLiveReport?.missing_sections || [];
+  report.data_quality = { ...(report.data_quality || {}), ...(lastGoodLiveReport?.data_quality || {}) };
   reportVersion = report.report_version;
   latestBundleId = bundleId;
-  report.pendingOrdersReview = lastGoodReport?.pendingOrdersReview || {
+  report.pendingOrdersReview = lastGoodLiveReport?.pendingOrdersReview || {
     lastPulled: null,
     pendingCount: 0,
     pendingOrdersTop5: [],
     pendingOrdersAll: [],
   };
-  lastGoodReport = report;
-  emitSseReport(report);
+  lastGoodLiveReport = withDashboardContract(report, {
+    mode: "live",
+    fetchState: report.partial ? "PARTIAL" : "OK",
+    errors: (lastGoodLiveReport?.errors || []),
+  });
+  emitSseReport(lastGoodLiveReport, "live");
 });
 
 const pendingOrdersWatcher = setInterval(() => {
@@ -1045,11 +1468,13 @@ const sseHeartbeat = setInterval(() => {
     bundle_id: latestBundleId || null,
     evaluation_id: latestEvaluationId || null,
   };
-  for (const send of sseClients) {
-    try {
-      send(payload, "heartbeat");
-    } catch {
-      // handled by close listener
+  for (const [mode, clients] of Object.entries(sseClientsByMode)) {
+    for (const send of clients) {
+      try {
+        send({ ...payload, mode }, "heartbeat");
+      } catch {
+        // handled by close listener
+      }
     }
   }
 }, 15000);

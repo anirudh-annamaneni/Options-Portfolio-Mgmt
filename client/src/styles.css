@@ -35,6 +35,60 @@ body {
   gap: 32px;
 }
 
+.top-tools {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 16px;
+  margin-top: -8px;
+}
+
+.demo-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.demo-switch {
+  width: 52px;
+  height: 28px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.08);
+  padding: 2px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  transition: background 0.2s ease;
+}
+
+.demo-switch .knob {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: #d7efff;
+  transition: transform 0.2s ease;
+}
+
+.demo-switch.on {
+  background: rgba(39, 217, 128, 0.25);
+  border-color: rgba(39, 217, 128, 0.6);
+}
+
+.demo-switch.on .knob {
+  transform: translateX(24px);
+  background: #27d980;
+}
+
+.debug-link {
+  margin-top: 0;
+  padding-top: 0;
+}
+
 .loading {
   display: grid;
   place-items: center;
@@ -57,9 +111,20 @@ body {
   align-items: start;
 }
 
+.hero-card.hero-green {
+  background: linear-gradient(155deg, rgba(39, 217, 128, 0.05), rgba(255, 255, 255, 0)), var(--card);
+  min-height: 180px;
+}
+
 .hero-left h1 {
   margin: 4px 0 8px;
   font-size: 32px;
+}
+
+.meta-line {
+  margin: 0 0 10px;
+  font-size: 12px;
+  color: var(--muted);
 }
 
 .hero-decision {
@@ -80,6 +145,10 @@ body {
 .subtle,
 .muted {
   color: var(--muted);
+}
+
+.subtle p {
+  margin: 0;
 }
 
 .health-line {
@@ -139,6 +208,33 @@ body {
   display: grid;
   gap: 10px;
   justify-items: end;
+}
+
+.compact-trend {
+  display: grid;
+  gap: 6px;
+  text-align: right;
+  max-width: 280px;
+}
+
+.system-status-line {
+  margin: 6px 0 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.system-status-line.ok {
+  color: #9df5d2;
+}
+
+.system-status-line.warn {
+  color: #ffd88c;
+}
+
+.dev-tools {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: -8px;
 }
 
 .refresh-button {
@@ -245,6 +341,10 @@ body {
   display: block;
   height: 100%;
   background: linear-gradient(90deg, var(--green), var(--yellow));
+}
+
+.bar.bar-na {
+  background: rgba(255, 255, 255, 0.05);
 }
 
 .action-columns {
@@ -1030,6 +1130,10 @@ body {
   height: 100%;
 }
 
+.guardrail-meter.na {
+  background: rgba(255, 255, 255, 0.04);
+}
+
 .meter-pass {
   background: linear-gradient(90deg, #31cf84, #49e09a);
 }
@@ -1111,6 +1215,11 @@ body {
   .app {
     padding: 20px;
     gap: 20px;
+  }
+
+  .top-tools {
+    justify-content: space-between;
+    margin-top: 0;
   }
 
   .hero-card,

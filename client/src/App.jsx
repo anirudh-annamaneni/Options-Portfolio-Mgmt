@@ -3,27 +3,63 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import StatusBadge from "./components/StatusBadge.jsx";
 
 const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:8787";
+const DEMO_MODE_STORAGE_KEY = "portfolioHealth_demoMode";
 
 function clamp(value, min = 0, max = 1) {
   if (!Number.isFinite(value)) return min;
   return Math.max(min, Math.min(max, value));
 }
 
-function fmtUsd(v) {
-  return `$${Number(v || 0).toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
+function toFinite(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
 }
 
-function fmtPct(v) {
-  return `${(Number(v || 0) * 100).toFixed(1)}%`;
+function fmtUsd(v, { unknown = "N/A" } = {}) {
+  const n = toFinite(v);
+  if (n === null) return unknown;
+  return `$${n.toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
 }
 
-function fmtPctFixed(v, digits = 1) {
-  return `${(Number(v || 0) * 100).toFixed(digits)}%`;
+function fmtPct(v, { digits = 1, unknown = "N/A" } = {}) {
+  const n = toFinite(v);
+  if (n === null) return unknown;
+  return `${(n * 100).toFixed(digits)}%`;
 }
 
 function fmtSigned(value, digits = 2) {
-  const n = Number(value || 0);
+  const n = toFinite(value);
+  if (n === null) return "N/A";
   return `${n >= 0 ? "+" : ""}${n.toFixed(digits)}`;
+}
+
+function fmtClock(value) {
+  if (!value) return "N/A";
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return "N/A";
+  return d.toLocaleTimeString();
+}
+
+function formatGuardrailValue(value, unit) {
+  const n = toFinite(value);
+  if (n === null) return "N/A";
+  if (unit === "$") return fmtUsd(n);
+  if (unit === "%") return fmtPct(n);
+  if (unit === "days") return `${Math.round(n)}`;
+  return n.toFixed(2).replace(/\.00$/, "");
+}
+
+function formatGuardrailTarget(target, unit) {
+  if (!target || typeof target !== "object") return "N/A";
+  if (target.range?.min !== undefined && target.range?.max !== undefined) {
+    return `${formatGuardrailValue(target.range.min, unit)} to ${formatGuardrailValue(target.range.max, unit)}`;
+  }
+  if (target.min !== undefined && target.max !== undefined) {
+    return `${formatGuardrailValue(target.min, unit)} to ${formatGuardrailValue(target.max, unit)}`;
+  }
+  if (target.max !== undefined) return `Max ${formatGuardrailValue(target.max, unit)}`;
+  if (target.min !== undefined) return `Min ${formatGuardrailValue(target.min, unit)}`;
+  return "N/A";
 }
 
 function summarizeError(errorText, max = 180) {
@@ -50,10 +86,6 @@ function toneFromStatus(status) {
   if (s === "RED") return "bad";
   if (s === "ORANGE" || s === "YELLOW") return "warn";
   return "good";
-}
-
-function checklistLine(ok, text) {
-  return `${ok ? "✓" : "•"} ${text}`;
 }
 
 function gammaLevel(position) {
@@ -142,10 +174,26 @@ function severityClass(severity) {
   return "info";
 }
 
+function deltaChipDelta(postFill, key) {
+  const before = toFinite(postFill?.before?.[key]);
+  const after = toFinite(postFill?.after?.[key]);
+  if (before === null || after === null) return null;
+  return after - before;
+}
+
 export default function App() {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [demoMode, setDemoMode] = useState(() => {
+    try {
+      const raw = window.localStorage.getItem(DEMO_MODE_STORAGE_KEY);
+      if (raw === null) return true;
+      return raw === "true";
+    } catch {
+      return true;
+    }
+  });
   const [error, setError] = useState("");
   const [showErrorDetails, setShowErrorDetails] = useState(false);
   const [pendingRefreshing, setPendingRefreshing] = useState(false);
@@ -156,9 +204,13 @@ export default function App() {
   const latestReportVersionRef = useRef(0);
   const latestBundleIdRef = useRef("");
 
+  const modeParam = demoMode ? "demo" : "live";
+
   const applyIncomingReport = useCallback((payload) => {
     const wrappedReport = payload?.report && typeof payload.report === "object" ? payload.report : payload;
     if (!wrappedReport || typeof wrappedReport !== "object") return;
+    const incomingMode = String(payload?.mode || wrappedReport?.meta?.mode || modeParam).toLowerCase();
+    if (incomingMode !== modeParam) return;
     const incomingVersion = Number(payload?.report_version ?? wrappedReport.report_version ?? 0);
     const incomingBundleId = String(payload?.bundle_id ?? wrappedReport.bundle_id ?? "");
     if (incomingVersion && incomingVersion < latestReportVersionRef.current) return;
@@ -174,8 +226,8 @@ export default function App() {
     if (incomingVersion) latestReportVersionRef.current = incomingVersion;
     if (incomingBundleId) latestBundleIdRef.current = incomingBundleId;
     setData(wrappedReport);
-    setError(wrappedReport.error || "");
-  }, []);
+    setError(wrappedReport.error || wrappedReport?.errors?.[0] || "");
+  }, [modeParam]);
 
   const exportDebugReport = useCallback(() => {
     if (!data) return;
@@ -192,7 +244,7 @@ export default function App() {
   const loadReport = useCallback(async ({ showRefreshing = false } = {}) => {
     if (showRefreshing) setRefreshing(true);
     try {
-      const resp = await fetch(`${API_BASE}/api/report`);
+      const resp = await fetch(`${API_BASE}/api/report?mode=${modeParam}`);
       if (!resp.ok) throw new Error(`Request failed (${resp.status})`);
       const json = await resp.json();
       applyIncomingReport(json);
@@ -202,7 +254,7 @@ export default function App() {
       setLoading(false);
       if (showRefreshing) setRefreshing(false);
     }
-  }, [applyIncomingReport]);
+  }, [applyIncomingReport, modeParam]);
 
   useEffect(() => {
     loadReport();
@@ -211,7 +263,7 @@ export default function App() {
   }, [loadReport]);
 
   useEffect(() => {
-    const stream = new EventSource(`${API_BASE}/api/stream/report`);
+    const stream = new EventSource(`${API_BASE}/api/stream/report?mode=${modeParam}`);
     const handleReport = (evt) => {
       try {
         const json = JSON.parse(evt.data || "{}");
@@ -226,14 +278,35 @@ export default function App() {
       // heartbeat intentionally ignored by UI state to avoid unnecessary renders
     });
     return () => stream.close();
-  }, [applyIncomingReport]);
+  }, [applyIncomingReport, modeParam]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(DEMO_MODE_STORAGE_KEY, String(demoMode));
+    } catch {
+      // ignore storage failures
+    }
+    latestReportVersionRef.current = 0;
+    latestBundleIdRef.current = "";
+    setData(null);
+    setLoading(true);
+  }, [demoMode]);
 
   useEffect(() => {
     setShowErrorDetails(false);
   }, [error]);
 
+  const meta = data?.meta || {};
+  const fetchState = String(meta.fetchState || "FAILED").toUpperCase();
+  const isPartialFetch = fetchState === "PARTIAL";
+  const isFailedFetch = fetchState === "FAILED";
+  const sourceLabel = String(meta.dataSource || (demoMode ? "DEMO" : "LIVE")).toUpperCase();
+  const lastUpdatedAt = meta.lastUpdatedAt || data?.timestamp || null;
   const account = data?.account || {};
   const portfolio = data?.portfolio || {};
+  const portfolioStatus = isFailedFetch
+    ? "UNKNOWN"
+    : String(portfolio.status || "UNKNOWN").toUpperCase();
   const tickers = data?.tickers || [];
   const alerts = portfolio.alerts || [];
   const pendingReview = data?.pendingOrdersReview || {};
@@ -241,258 +314,139 @@ export default function App() {
   const pendingAll = pendingReview.pendingOrdersAll || [];
   const pendingRows = showAllPending ? pendingAll : pendingTop5;
 
-  const bprPct = Number(account.bpr_used_pct_netliq || 0);
-  const delta = Number(portfolio.net_beta_weighted_delta || 0);
-  const theta = Number(portfolio.net_theta_usd_per_day || 0);
-  const health = Number(portfolio.health_score || 0);
-  const deltaChange = Number(portfolio.metrics?.delta_change_1d || 0);
-  const netLiq = Number(account.net_liq_usd || 0);
-  const dynamicLimits = portfolio.dynamic_limits || {};
+  const bprPct = toFinite(account.bpr_used_pct_netliq);
+  const delta = toFinite(portfolio.net_beta_weighted_delta);
+  const theta = toFinite(portfolio.net_theta_usd_per_day);
+  const health = toFinite(portfolio.health_score);
+  const healthLabel = health === null ? "N/A" : Math.round(health);
+  const deltaChange = toFinite(portfolio.metrics?.delta_change_1d) ?? 0;
+  const thetaDrift = toFinite(portfolio.metrics?.theta_change_1d) ?? 0;
+  const netLiq = toFinite(account.net_liq_usd);
+  const dynamicLimits = portfolio.dynamic_limits || portfolio.metrics?.dynamic_limits || {};
+  const deltaLimitAbs = toFinite(dynamicLimits.delta_abs_limit);
 
-  const bprCapPct = Number(dynamicLimits.bpr_max_pct || 0.6);
-  const bprWatchPct = Number(dynamicLimits.bpr_watch_pct || Math.max(0.45, bprCapPct - 0.1));
-  const deltaLimitAbs = Number(dynamicLimits.delta_abs_limit || Math.max(10, netLiq * 0.0004 || 20));
-  const deltaWatchAbs = Number(dynamicLimits.delta_watch_abs || deltaLimitAbs * 0.8);
-  const shortDeltaWatch = Number(dynamicLimits.short_delta_watch || 0.3);
-  const shortDeltaActNow = Number(dynamicLimits.short_delta_act_now || 0.35);
-  const dtePrepareMax = Number(dynamicLimits.dte_prepare_max || 25);
-  const dteHardMin = Number(dynamicLimits.dte_hard_min || 21);
+  const bprCapPct = toFinite(dynamicLimits.bpr_max_pct);
+  const shortDeltaWatch = toFinite(dynamicLimits.short_delta_watch) ?? 0.3;
+  const shortDeltaActNow = toFinite(dynamicLimits.short_delta_act_now) ?? 0.35;
   const thetaLimits = dynamicLimits.theta || {};
-  const thetaBandMinUsd = Number(thetaLimits?.band_usd?.min || netLiq * 0.002);
-  const thetaBandMaxUsd = Number(thetaLimits?.band_usd?.max || netLiq * 0.003);
-  const thetaHardUsd = Number(thetaLimits?.hard_usd || Math.max(netLiq * 0.006, thetaBandMaxUsd * 1.2));
-  const thetaRatio = Number(thetaLimits?.ratio || (netLiq > 0 ? theta / netLiq : 0));
-  const thetaZone = String(thetaLimits?.zone || "MODERATE").toUpperCase();
-  const volatilityRegime = String(dynamicLimits.volatility_regime || "NORMAL").toUpperCase();
-  const positions = tickers.flatMap((t) => (t.positions || []).map((p) => ({ ...p, symbol: t.symbol })));
-  const profitCandidates = positions.filter((p) => Number(p.profit_pct_of_max_profit || 0) >= 0.5);
-  const nearExpiry = positions.filter((p) => Number(p.dte || 999) <= dteHardMin);
-  const techConcentrationPct = Number(portfolio.tech_bpr_pct_total_bpr || 0);
-  const dteCompliantCount = positions.filter((p) => Number(p.dte || 0) >= 30 && Number(p.dte || 0) <= 60).length;
-  const dteCompliancePct = positions.length ? dteCompliantCount / positions.length : 1;
-  const maxShortDelta = positions.reduce((max, p) => Math.max(max, Number(p.short_strike_abs_delta_max || 0)), 0);
-  const nearestDte = positions
-    .map((p) => Number(p.dte))
-    .filter((dteVal) => Number.isFinite(dteVal))
-    .reduce((min, dteVal) => Math.min(min, dteVal), Infinity);
-  const nearestDteValue = Number.isFinite(nearestDte) ? nearestDte : null;
-  const hasNearTermDte = nearestDteValue !== null && nearestDteValue <= dtePrepareMax;
+  const thetaBandMaxUsd = toFinite(thetaLimits?.band_usd?.max);
+  const thetaRatio = toFinite(thetaLimits?.ratio);
+  const thetaZone = String(thetaLimits?.zone || "N/A").toUpperCase();
+  const volatilityRegime = String(dynamicLimits.volatility_regime || "UNKNOWN").toUpperCase();
+  const positions = Array.isArray(data?.positions)
+    ? data.positions
+    : tickers.flatMap((t) => (t.positions || []).map((p) => ({ ...p, symbol: t.symbol })));
+  const hasOpenPositions = positions.length > 0;
+  const mode = String(dynamicLimits.risk_mode || "UNKNOWN").toUpperCase();
 
-  const mode = useMemo(() => {
-    if (dynamicLimits.risk_mode) return String(dynamicLimits.risk_mode).toUpperCase();
-    if (portfolio.status === "RED" || bprPct >= bprCapPct || hasNearTermDte || techConcentrationPct >= 0.75) return "DEFENSIVE";
-    if (bprPct <= Math.max(0.3, bprWatchPct - 0.1) && !hasNearTermDte && techConcentrationPct < 0.6) return "AGGRESSIVE";
-    return "NORMAL";
-  }, [dynamicLimits.risk_mode, portfolio.status, bprPct, bprCapPct, bprWatchPct, hasNearTermDte, techConcentrationPct]);
+  const guardrails = useMemo(() => {
+    const source = Array.isArray(data?.guardrails) ? data.guardrails : [];
+    return source.map((rule) => {
+      const status = String(rule.status || "NA").toUpperCase();
+      const normalizedStatus =
+        status === "PASS" ? "pass" : status === "WATCH" ? "watch" : status === "FAIL" ? "fail" : "na";
+      const proximity = toFinite(rule.proximity);
+      return {
+        id: String(rule.id || ""),
+        label: String(rule.label || "Guardrail"),
+        tooltip: String(rule.reason || "Not available"),
+        status: normalizedStatus,
+        currentLabel: formatGuardrailValue(rule.currentValue, rule.unit),
+        thresholdLabel: formatGuardrailTarget(rule.target, rule.unit),
+        meter: proximity,
+        meterLabel: proximity === null ? "N/A" : `${Math.round(proximity * 100)}% of limit`,
+        contributors: rule.reason ? [String(rule.reason)] : ["Not available"],
+        recommendation: String(rule.reason || "Not available"),
+        dependenciesMissing: Boolean(rule.dependenciesMissing),
+      };
+    });
+  }, [data?.guardrails]);
 
-  const refreshPendingOrders = useCallback(async () => {
-    setPendingRefreshing(true);
-    try {
-      await fetch(`${API_BASE}/api/pending-orders/refresh`, { method: "POST" });
-      await loadReport();
-    } finally {
-      setPendingRefreshing(false);
-    }
-  }, [loadReport]);
+  const guardrailMap = useMemo(
+    () => new Map(guardrails.map((row) => [row.id, row])),
+    [guardrails]
+  );
+  const bprGuardrail = guardrailMap.get("bpr_used");
+  const deltaGuardrail = guardrailMap.get("portfolio_delta");
+  const shortDeltaGuardrail = guardrailMap.get("max_short_delta");
+  const dteGuardrail = guardrailMap.get("nearest_dte");
 
   const riskPills = [
     {
       label: "Capital",
-      value: bprPct <= bprCapPct ? "Safe" : "Needs Attention",
-      tone: toneFromStatus(bprPct <= bprCapPct ? "GREEN" : "RED"),
-      icon: bprPct <= bprCapPct ? "✔" : "⚠",
+      value: bprGuardrail?.status === "fail" ? "Needs Attention" : bprGuardrail?.status === "watch" ? "Approaching Limit" : "Safe",
+      tone: toneFromStatus(bprGuardrail?.status === "fail" ? "RED" : bprGuardrail?.status === "watch" ? "YELLOW" : "GREEN"),
+      icon: bprGuardrail?.status === "fail" || bprGuardrail?.status === "watch" ? "⚠" : "✔",
     },
     {
       label: "Gamma",
-      value: nearExpiry.length ? "Rising Risk" : "Controlled",
-      tone: toneFromStatus(nearExpiry.length ? "ORANGE" : "GREEN"),
-      icon: nearExpiry.length ? "⚠" : "✔",
+      value:
+        shortDeltaGuardrail?.status === "fail" || dteGuardrail?.status === "fail"
+          ? "Rising Risk"
+          : shortDeltaGuardrail?.status === "watch" || dteGuardrail?.status === "watch"
+            ? "Approaching Limit"
+            : "Controlled",
+      tone: toneFromStatus(
+        shortDeltaGuardrail?.status === "fail" || dteGuardrail?.status === "fail"
+          ? "RED"
+          : shortDeltaGuardrail?.status === "watch" || dteGuardrail?.status === "watch"
+            ? "YELLOW"
+            : "GREEN"
+      ),
+      icon:
+        shortDeltaGuardrail?.status === "fail" ||
+        dteGuardrail?.status === "fail" ||
+        shortDeltaGuardrail?.status === "watch" ||
+        dteGuardrail?.status === "watch"
+          ? "⚠"
+          : "✔",
     },
     {
       label: "Direction",
-      value: Math.abs(delta) <= deltaLimitAbs ? "Balanced" : "Outside Limits",
-      tone: toneFromStatus(Math.abs(delta) <= deltaLimitAbs ? "GREEN" : "ORANGE"),
-      icon: Math.abs(delta) <= deltaLimitAbs ? "✔" : "⚠",
+      value: deltaGuardrail?.status === "fail" ? "Outside Limits" : deltaGuardrail?.status === "watch" ? "Approaching Limit" : "Balanced",
+      tone: toneFromStatus(deltaGuardrail?.status === "fail" ? "RED" : deltaGuardrail?.status === "watch" ? "YELLOW" : "GREEN"),
+      icon: deltaGuardrail?.status === "fail" || deltaGuardrail?.status === "watch" ? "⚠" : "✔",
     },
     {
       label: "Execution",
-      value: "Within Plan",
-      tone: toneFromStatus("GREEN"),
-      icon: "✔",
+      value: fetchState === "OK" ? "Within Plan" : fetchState === "PARTIAL" ? "Partial Data" : "Unavailable",
+      tone: toneFromStatus(fetchState === "FAILED" ? "RED" : fetchState === "PARTIAL" ? "YELLOW" : "GREEN"),
+      icon: fetchState === "OK" ? "✔" : "⚠",
     },
   ];
 
-  const guardrails = useMemo(() => {
-    const topTickerBpr = [...tickers]
-      .sort((a, b) => Number(b.ticker_bpr_usd || 0) - Number(a.ticker_bpr_usd || 0))
-      .slice(0, 2)
-      .map((t) => `${t.symbol}: ${fmtUsd(t.ticker_bpr_usd)}`);
-    const topShortDeltaPositions = [...positions]
-      .sort((a, b) => Number(b.short_strike_abs_delta_max || 0) - Number(a.short_strike_abs_delta_max || 0))
-      .slice(0, 2)
-      .map((p) => `${p.symbol} ${String(p.structure || "").replaceAll("_", " ")} (${Number(p.short_strike_abs_delta_max || 0).toFixed(2)})`);
-    const nearestDtePositions = [...positions]
-      .sort((a, b) => Number(a.dte || 999) - Number(b.dte || 999))
-      .slice(0, 2)
-      .map((p) => `${p.symbol} ${String(p.structure || "").replaceAll("_", " ")} (${p.dte ?? "N/A"} DTE)`);
-
-    const absDelta = Math.abs(delta);
-    const deltaStatus = absDelta > deltaLimitAbs ? "fail" : absDelta >= deltaWatchAbs ? "watch" : "pass";
-    const deltaMeter = clamp(absDelta / deltaLimitAbs);
-
-    const bprStatus = bprPct > bprCapPct ? "fail" : bprPct >= bprWatchPct ? "watch" : "pass";
-    const bprMeter = clamp(bprPct / bprCapPct);
-
-    const shortDeltaStatus = maxShortDelta > shortDeltaActNow ? "fail" : maxShortDelta >= shortDeltaWatch ? "watch" : "pass";
-    const shortDeltaMeter = clamp(maxShortDelta / shortDeltaActNow);
-
-    const dteStatus =
-      nearestDteValue === null ? "pass" : nearestDteValue <= dteHardMin ? "fail" : nearestDteValue <= dtePrepareMax ? "watch" : "pass";
-    const dteMeter =
-      nearestDteValue === null
-        ? 0
-        : nearestDteValue <= dteHardMin
-          ? 1
-          : nearestDteValue <= dtePrepareMax
-            ? 0.8 + clamp((dtePrepareMax - nearestDteValue) / Math.max(1, dtePrepareMax - dteHardMin)) * 0.2
-            : clamp((45 - nearestDteValue) / 40, 0, 0.79);
-
-    const thetaStatus = theta > thetaHardUsd ? "fail" : theta < thetaBandMinUsd || theta > thetaBandMaxUsd ? "watch" : "pass";
-    const thetaMeter = thetaHardUsd > 0 ? clamp(theta / thetaHardUsd) : 0;
-
-    return [
-      {
-        id: "delta",
-        label: "Portfolio Delta",
-        tooltip: "Beta-weighted portfolio delta measured against a net-liquidity-scaled envelope.",
-        status: deltaStatus,
-        currentLabel: `${delta >= 0 ? "+" : ""}${delta.toFixed(1)}`,
-        thresholdLabel: `Dynamic envelope ±${deltaLimitAbs.toFixed(1)}`,
-        meter: deltaMeter,
-        meterLabel: `${Math.round(deltaMeter * 100)}% of envelope`,
-        contributors: topShortDeltaPositions.length ? topShortDeltaPositions : ["No major directional contributors detected."],
-        recommendation:
-          deltaStatus === "fail"
-            ? "Rebalance directional exposure now."
-            : deltaStatus === "watch"
-              ? "Approaching delta cap. Avoid directional adds."
-              : "No action required.",
-      },
-      {
-        id: "bpr",
-        label: "BPR Used",
-        tooltip: "Buying power used relative to net liquidity with volatility-adjusted cap.",
-        status: bprStatus,
-        currentLabel: fmtPct(bprPct),
-        thresholdLabel: `Vol-adjusted cap ${fmtPct(bprCapPct)}`,
-        meter: bprMeter,
-        meterLabel: `${Math.round(bprMeter * 100)}% of envelope`,
-        contributors: topTickerBpr.length ? topTickerBpr : ["No open ticker-level BPR contributors."],
-        recommendation:
-          bprStatus === "fail"
-            ? "Reduce largest positions and freeze new trades."
-            : bprStatus === "watch"
-              ? "Approaching BPR cap. Keep new size small."
-              : "No action required.",
-      },
-      {
-        id: "short_delta",
-        label: "Max Short Delta",
-        tooltip: "Absolute delta of short option legs, a proxy for touch risk.",
-        status: shortDeltaStatus,
-        currentLabel: maxShortDelta.toFixed(2),
-        thresholdLabel: `Watch ${shortDeltaWatch.toFixed(2)} / Hard ${shortDeltaActNow.toFixed(2)}`,
-        meter: shortDeltaMeter,
-        meterLabel: `${Math.round(shortDeltaMeter * 100)}% of envelope`,
-        contributors: topShortDeltaPositions.length ? topShortDeltaPositions : ["No short-option delta contributors found."],
-        recommendation:
-          shortDeltaStatus === "fail"
-            ? "Adjust challenged side or reduce size."
-            : shortDeltaStatus === "watch"
-              ? "Monitor closely and prepare roll plan."
-              : "No action required.",
-      },
-      {
-        id: "nearest_dte",
-        label: "Nearest DTE",
-        tooltip: "Closest expiration across positions. Gamma risk accelerates inside the active acceleration zone.",
-        status: dteStatus,
-        currentLabel: nearestDteValue === null ? "N/A" : String(nearestDteValue),
-        thresholdLabel: `Acceleration zone ≤ ${dteHardMin} DTE`,
-        meter: dteMeter,
-        meterLabel: nearestDteValue === null ? "No expirations" : `${Math.round(dteMeter * 100)}% to envelope`,
-        contributors: nearestDtePositions.length ? nearestDtePositions : ["No open option expirations tracked."],
-        recommendation:
-          dteStatus === "fail"
-            ? "Close or roll positions inside 21 DTE."
-            : dteStatus === "watch"
-              ? "Prepare close/roll plan for near-term expiry."
-              : "No action required.",
-      },
-      {
-        id: "theta",
-        label: "Theta Yield",
-        tooltip: "Net theta measured as a net-liquidity yield with volatility-regime target bands.",
-        status: thetaStatus,
-        currentLabel: `${fmtPctFixed(thetaRatio, 3)} (${thetaZone})`,
-        thresholdLabel: `Band ${fmtUsd(thetaBandMinUsd)}-${fmtUsd(thetaBandMaxUsd)} | Hard ${fmtUsd(thetaHardUsd)}`,
-        meter: thetaMeter,
-        meterLabel:
-          thetaStatus === "pass"
-            ? "Inside target range"
-            : theta < thetaBandMinUsd
-              ? `${Math.round(clamp((thetaBandMinUsd - theta) / Math.max(thetaBandMinUsd, 1)) * 100)}% below band`
-              : theta > thetaHardUsd
-                ? `${Math.round(clamp((theta - thetaHardUsd) / Math.max(thetaHardUsd, 1)) * 100)}% over hard limit`
-                : `${Math.round(clamp((theta - thetaBandMaxUsd) / Math.max(thetaBandMaxUsd, 1)) * 100)}% above band`,
-        contributors: topTickerBpr.length ? topTickerBpr : ["No major theta contributors detected."],
-        recommendation:
-          thetaStatus === "fail"
-            ? "Reduce high-theta exposure."
-            : thetaStatus === "watch"
-              ? "Theta is near edge of target. Monitor before adding size."
-              : "No action required.",
-      },
-    ];
-  }, [
-    tickers,
-    positions,
-    delta,
-    bprPct,
-    maxShortDelta,
-    nearestDteValue,
-    theta,
-    deltaLimitAbs,
-    deltaWatchAbs,
-    bprCapPct,
-    bprWatchPct,
-    shortDeltaWatch,
-    shortDeltaActNow,
-    dteHardMin,
-    dtePrepareMax,
-    thetaBandMinUsd,
-    thetaBandMaxUsd,
-    thetaHardUsd,
-    thetaRatio,
-    thetaZone,
-  ]);
+  const refreshPendingOrders = useCallback(async () => {
+    setPendingRefreshing(true);
+    try {
+      await fetch(`${API_BASE}/api/pending-orders/refresh?mode=${modeParam}`, { method: "POST" });
+      await loadReport();
+    } finally {
+      setPendingRefreshing(false);
+    }
+  }, [loadReport, modeParam]);
 
   const passCount = guardrails.filter((g) => g.status === "pass").length;
   const watchCount = guardrails.filter((g) => g.status === "watch").length;
   const failCount = guardrails.filter((g) => g.status === "fail").length;
-  const closestGuardrail = [...guardrails].sort((a, b) => b.meter - a.meter)[0];
+  const naCount = guardrails.filter((g) => g.status === "na").length;
+  const availableGuardrailCount = Math.max(guardrails.length - naCount, 0);
+  const closestGuardrail = [...guardrails]
+    .filter((g) => Number.isFinite(g.meter))
+    .sort((a, b) => b.meter - a.meter)[0];
   const priorityQueue = portfolio.priority_queue || { act_now: [], prepare: [], maintain: [] };
-  const isGreenPortfolio = String(portfolio.status || "").toUpperCase() === "GREEN";
+  const isGreenPortfolio = portfolioStatus === "GREEN" && fetchState === "OK";
+  const systemBreakdown = riskPills.map((pill) => `${pill.label}: ${pill.value}`).join(" • ");
+  const systemsWithinPlan = riskPills.every((pill) => pill.tone === "good") && !isPartialFetch && !isFailedFetch;
+  const stableSinceYesterday = Math.abs(deltaChange) < 2 && Math.abs(thetaDrift) < 3 && alerts.length === 0;
   const hasUrgencyQueue = (priorityQueue.act_now?.length || 0) > 0 || (priorityQueue.prepare?.length || 0) > 0;
   const showPriorityColumns =
     hasUrgencyQueue ||
     !isGreenPortfolio ||
     (showMaintenanceLane && (priorityQueue.maintain?.length || 0) > 0);
   const guardrailsClean = failCount === 0 && watchCount === 0;
-  const hasOpenPositions = positions.length > 0;
   const closestGuardrailSummary = closestGuardrail
     ? `${closestGuardrail.label} (${Math.round(closestGuardrail.meter * 100)}% of envelope)`
-    : "N/A";
+    : "N/A (insufficient data)";
 
   useEffect(() => {
     setShowGuardrailBreakdown(!guardrailsClean);
@@ -505,10 +459,29 @@ export default function App() {
 
   return (
     <main className="app">
+      <div className="top-tools">
+        <label className="demo-toggle" title="Switch between deterministic demo payload and live broker data">
+          <span>Demo Data</span>
+          <button
+            type="button"
+            className={`demo-switch ${demoMode ? "on" : "off"}`}
+            aria-pressed={demoMode}
+            onClick={() => setDemoMode((prev) => !prev)}
+          >
+            <span className="knob" />
+          </button>
+        </label>
+        {import.meta.env.DEV ? (
+          <button type="button" className="link-button debug-link" onClick={exportDebugReport}>
+            Debug Export
+          </button>
+        ) : null}
+      </div>
+
       {error ? (
         <section className="banner banner-collapsible">
           <div className="banner-line">
-            <strong>Live data issue:</strong> {summarizeError(error)}
+            <strong>{demoMode ? "Demo data issue:" : "Live data issue:"}</strong> {summarizeError(error)}
           </div>
           {String(error).length > summarizeError(error).length ? (
             <button
@@ -523,72 +496,113 @@ export default function App() {
         </section>
       ) : null}
 
-      <section className="hero-card">
+      {isPartialFetch ? (
+        <section className="banner">
+          Partial data: some metrics unavailable.
+        </section>
+      ) : null}
+
+      {isFailedFetch ? (
+        <section className="banner">
+          Live data unavailable. Dashboard is showing UNKNOWN state.
+        </section>
+      ) : null}
+
+      <section className={`hero-card ${isGreenPortfolio ? "hero-green" : ""}`}>
         <div className="hero-left">
           <p className="eyebrow">Daily Review Summary</p>
-          <h1>Portfolio Health: {health} / 100</h1>
+          <h1>Portfolio Health: {healthLabel}{healthLabel === "N/A" ? "" : " / 100"}</h1>
+          <p className="meta-line">
+            Last updated: {fmtClock(lastUpdatedAt)} · Source: {sourceLabel} · Fetch: {fetchState}
+          </p>
           <div className="hero-status-row">
-            <StatusBadge status={portfolio.status || "UNKNOWN"} />
+            <StatusBadge status={portfolioStatus} />
             <span className="mode-pill">Mode: {mode}</span>
           </div>
           <p className="hero-decision">
-            {alerts.length ? "Portfolio needs focused action today." : "Portfolio is stable. No action required today."}
+            {isFailedFetch
+              ? "Unable to load live data."
+              : alerts.length
+                ? "Portfolio needs focused action today."
+                : "No action required."}
           </p>
-          <div className="micro-grid">
-            {riskPills.map((pill) => (
-              <span key={pill.label} className={`micro ${pill.tone}`}>
-                {pill.icon} {pill.label} {pill.value}
-              </span>
-            ))}
-          </div>
-          <div className="compliance-inline">
-            <span>{checklistLine(dteCompliancePct >= 0.6, `45 DTE Rule: ${Math.round(dteCompliancePct * 100)}% compliant`)}</span>
-            <span>{checklistLine(nearExpiry.length === 0, "21 DTE Rule: No positions near expiration")}</span>
-            <span>{checklistLine(profitCandidates.length >= 0, `50% Profit Rule: ${profitCandidates.length} candidate(s)`)}</span>
-          </div>
+          <p
+            className={`system-status-line ${systemsWithinPlan ? "ok" : "warn"}`}
+            title={systemBreakdown}
+          >
+            {systemsWithinPlan ? "System Status: All systems within plan ✔" : "System Status: Review required"}
+          </p>
+          {!isGreenPortfolio ? (
+            <>
+              <div className="micro-grid">
+                {riskPills.map((pill) => (
+                  <span key={pill.label} className={`micro ${pill.tone}`}>
+                    {pill.icon} {pill.label} {pill.value}
+                  </span>
+                ))}
+              </div>
+            </>
+          ) : null}
         </div>
         <div className="hero-right">
           <button type="button" className="refresh-button" onClick={() => loadReport({ showRefreshing: true })} disabled={refreshing}>
             {refreshing ? "Refreshing..." : "Force Refresh"}
           </button>
-          {import.meta.env.DEV ? (
-            <button type="button" className="refresh-button" onClick={exportDebugReport}>
-              Debug Export
-            </button>
-          ) : null}
-          <div className="subtle">
-            <p>Since Yesterday</p>
-            <p>{Math.abs(deltaChange) < 2 ? "No material changes." : "Changes detected."}</p>
-            <p>Delta: {delta >= 0 ? "+" : ""}{delta.toFixed(1)} ({trendArrow(-deltaChange)} {Math.abs(deltaChange).toFixed(1)})</p>
-            <p>Theta: {fmtUsd(theta)} ({Math.abs(theta - Number(portfolio.metrics?.net_theta || theta)) < 3 ? "Stable" : "Changed"})</p>
-            <p>Risk Level: {alerts.length ? "Changed" : "Unchanged"}</p>
-          </div>
+          {isGreenPortfolio ? (
+            <div className="subtle compact-trend">
+              <p>{stableSinceYesterday ? "Stable since yesterday ✔" : "Minor changes since yesterday."}</p>
+              <p>Delta drift: {fmtSigned(deltaChange, 1)} · Theta drift: {thetaDrift >= 0 ? "+" : "-"}${Math.abs(thetaDrift).toFixed(0)}</p>
+              <p>Risk mode: {mode}</p>
+            </div>
+          ) : (
+            <div className="subtle">
+              <p>Since Yesterday</p>
+              <p>{Math.abs(deltaChange) < 2 ? "No material changes." : "Changes detected."}</p>
+              <p>Delta: {fmtSigned(delta, 1)} ({trendArrow(-deltaChange)} {Math.abs(deltaChange).toFixed(1)})</p>
+              <p>Theta: {fmtUsd(theta)} ({Math.abs(thetaDrift) < 3 ? "Stable" : "Changed"})</p>
+              <p>Risk Level: {alerts.length ? "Changed" : "Unchanged"}</p>
+            </div>
+          )}
         </div>
       </section>
 
       <section className="metrics-strip">
         <article className="metric-card metric-secondary">
           <p className="metric-label">Net Liquidity</p>
-          <p className="metric-value">{fmtUsd(account.net_liq_usd)}</p>
+          <p className="metric-value">{fmtUsd(netLiq)}</p>
           <p className="metric-helper">Portfolio base capital</p>
         </article>
         <article className="metric-card">
           <p className="metric-label">Capital</p>
           <p className="metric-value">{fmtUsd(account.bpr_used_usd)}</p>
-          <p className="metric-helper">{fmtPct(bprPct)} of {fmtPct(bprCapPct)} vol-adjusted cap</p>
-          <div className="bar"><span style={{ width: `${barPct(bprPct, bprCapPct)}%` }} /></div>
+          <p className="metric-helper">
+            {bprPct === null || bprCapPct === null
+              ? "N/A"
+              : `${fmtPct(bprPct)} of ${fmtPct(bprCapPct)} vol-adjusted cap`}
+          </p>
+          <div className={`bar ${bprPct === null || bprCapPct === null ? "bar-na" : ""}`}>
+            <span style={{ width: `${barPct(bprPct, bprCapPct)}%` }} />
+          </div>
         </article>
         <article className="metric-card">
           <p className="metric-label">Direction</p>
-          <p className="metric-value">{delta >= 0 ? "+" : ""}{delta.toFixed(1)}</p>
-          <p className="metric-helper">Dynamic envelope ±{deltaLimitAbs.toFixed(1)}</p>
-          <div className="bar"><span style={{ width: `${barPct(Math.abs(delta), deltaLimitAbs)}%` }} /></div>
+          <p className="metric-value">{fmtSigned(delta, 1)}</p>
+          <p className="metric-helper">
+            {deltaLimitAbs === null ? "Dynamic envelope N/A" : `Dynamic envelope ±${deltaLimitAbs.toFixed(1)}`}
+          </p>
+          <div className={`bar ${delta === null || deltaLimitAbs === null ? "bar-na" : ""}`}>
+            <span style={{ width: `${barPct(Math.abs(delta || 0), deltaLimitAbs)}%` }} />
+          </div>
         </article>
         <article className="metric-card">
           <p className="metric-label">Theta Yield</p>
           <p className="metric-value">{fmtUsd(theta)}</p>
-          <p className="metric-helper">{fmtPctFixed(thetaRatio, 3)} ({thetaZone} zone)</p>
-          <div className="bar"><span style={{ width: `${barPct(theta, thetaBandMaxUsd)}%` }} /></div>
+          <p className="metric-helper">
+            {thetaRatio === null ? "N/A" : `${fmtPct(thetaRatio, { digits: 3 })} (${thetaZone} zone)`}
+          </p>
+          <div className={`bar ${theta === null || thetaBandMaxUsd === null ? "bar-na" : ""}`}>
+            <span style={{ width: `${barPct(theta, thetaBandMaxUsd)}%` }} />
+          </div>
         </article>
       </section>
 
@@ -681,9 +695,15 @@ export default function App() {
                   <div className="pending-mid">
                     <span>DTE {row.dte ?? "N/A"}</span>
                     <span>IVR {row.ivr ?? "N/A"}</span>
-                    <span className="chip">If filled Δ {fmtSigned(row.post_fill_deltas?.after?.net_delta - row.post_fill_deltas?.before?.net_delta, 2)}</span>
-                    <span className="chip">If filled θ {fmtSigned(row.post_fill_deltas?.after?.net_theta - row.post_fill_deltas?.before?.net_theta, 2)}</span>
-                    <span className="chip">If filled BPR {fmtSigned((row.post_fill_deltas?.after?.bpr_used_pct - row.post_fill_deltas?.before?.bpr_used_pct) * 100, 1)}%</span>
+                    <span className="chip">If filled Δ {fmtSigned(deltaChipDelta(row.post_fill_deltas, "net_delta"), 2)}</span>
+                    <span className="chip">If filled θ {fmtSigned(deltaChipDelta(row.post_fill_deltas, "net_theta"), 2)}</span>
+                    <span className="chip">
+                      If filled BPR {(() => {
+                        const deltaBpr = deltaChipDelta(row.post_fill_deltas, "bpr_used_pct");
+                        if (deltaBpr === null) return "N/A";
+                        return `${fmtSigned(deltaBpr * 100, 1)}%`;
+                      })()}
+                    </span>
                   </div>
                   <div className="pending-right">
                     <span>{row.one_liner_reason || row.reasonOneLiner}</span>
@@ -726,7 +746,20 @@ export default function App() {
             const tier = tierFromTickerStatus(ticker.status);
             const isGreenTier = tier === "GREEN";
             const profitPct = clamp(Number(p.profit_pct_of_max_profit || 0));
-            const isProfitLockCandidate = profitPct >= 0.5;
+            const explicitProfitTarget = toFinite(p.profit_target_pct) ?? toFinite(portfolio.metrics?.profit_take_target_pct);
+            const hasProfitMaintenanceItem = [...(p.items || []), ...(p.alerts || [])].some((item) => {
+              const ruleId = String(item?.rule_id || "").toUpperCase();
+              const message = String(item?.message || "").toLowerCase();
+              return (
+                ruleId.includes("CLOSE_WINNER") ||
+                ruleId.includes("PROFIT_TAKE") ||
+                message.includes("50% of max profit") ||
+                message.includes("profit")
+              );
+            });
+            const isProfitLockCandidate = hasProfitMaintenanceItem || (
+              explicitProfitTarget !== null && profitPct >= explicitProfitTarget
+            );
             const primarySignal = primarySignalByTier({
               tier,
               position: p,
@@ -803,9 +836,9 @@ export default function App() {
             <h3>No open positions</h3>
             <p>Your portfolio is currently flat. Risk exposure: None.</p>
             <div className="empty-positions-metrics">
-              <span>Net Delta: {fmtSigned(0, 1)}</span>
-              <span>BPR Used: {fmtPct(0)}</span>
-              <span>Theta: {fmtUsd(0)}</span>
+              <span>Net Delta: {delta === null ? "N/A" : fmtSigned(delta, 1)}</span>
+              <span>BPR Used: {bprPct === null ? "N/A" : fmtPct(bprPct)}</span>
+              <span>Theta: {theta === null ? "N/A" : fmtUsd(theta)}</span>
             </div>
           </article>
         )}
@@ -835,7 +868,10 @@ export default function App() {
           <span>
             <strong>Closest to limit:</strong> {closestGuardrailSummary}
           </span>
-          <span><strong>Rules Passing:</strong> {passCount}/{guardrails.length}</span>
+          <span>
+            <strong>Rules Passing:</strong>{" "}
+            {availableGuardrailCount ? `${passCount}/${availableGuardrailCount}` : "N/A"}
+          </span>
           <span><strong>Volatility Regime:</strong> {volatilityRegime}</span>
         </div>
 
@@ -858,8 +894,10 @@ export default function App() {
                     <span className="metric-helper">{rule.thresholdLabel}</span>
                   </div>
                   <div className="guardrail-right">
-                    <div className="guardrail-meter">
-                      <span className={`meter-${rule.status}`} style={{ width: `${Math.round(rule.meter * 100)}%` }} />
+                    <div className={`guardrail-meter ${rule.meter === null ? "na" : ""}`}>
+                      {rule.meter === null ? null : (
+                        <span className={`meter-${rule.status}`} style={{ width: `${Math.round(rule.meter * 100)}%` }} />
+                      )}
                     </div>
                     <span className="metric-helper">{rule.meterLabel}</span>
                     <span className="guardrail-chevron">{openGuardrailId === rule.id ? "▾" : "▸"}</span>
@@ -893,6 +931,7 @@ export default function App() {
               ? `${watchCount} guardrail(s) are approaching limits. No immediate action required, review in weekly rebalance.`
               : `${failCount} guardrail(s) are over limits. Action is required today.`}
         </p>
+        {data?.guardrails_note ? <p className="guardrail-calm">{data.guardrails_note}</p> : null}
       </section>
     </main>
   );
