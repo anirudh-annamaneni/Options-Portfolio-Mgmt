@@ -1,0 +1,16 @@
+{
+  "peak_net_liq": 50000,
+  "daily": {
+    "2026-02-15": {
+      "net_delta": 0.8999999999999999,
+      "net_theta": 50,
+      "health_score": 95
+    },
+    "2026-02-16": {
+      "net_delta": 0.18,
+      "net_theta": 10,
+      "health_score": 95
+    }
+  },
+  "alert_memory": {}
+}

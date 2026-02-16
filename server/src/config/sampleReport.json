@@ -1,0 +1,77 @@
+{
+  "timestamp": "2026-02-15T12:18:00-06:00",
+  "account": {
+    "net_liq_usd": 50000,
+    "bpr_used_usd": 17600,
+    "bpr_used_pct_netliq": 0.352,
+    "drawdown_pct_from_peak": 0.021
+  },
+  "portfolio": {
+    "health_score": 90,
+    "status": "GREEN",
+    "net_beta_weighted_delta": 12,
+    "net_theta_usd_per_day": 58,
+    "tech_bpr_pct_total_bpr": 0.62,
+    "top_drivers": [
+      {
+        "type": "MAINTENANCE",
+        "tier": "HEALTHY",
+        "rule_id": "M_CLOSE_WINNER_50PCT",
+        "message": "Winner reached 50% of max profit. Close per plan."
+      }
+    ],
+    "action_queue": [
+      {
+        "priority": 3,
+        "action": "close_position",
+        "scope": "position",
+        "symbol": "AAPL",
+        "position_id": "AAPL-2026-03-27-option--1-dte43",
+        "reason_rule_id": "M_CLOSE_WINNER_50PCT"
+      }
+    ],
+    "alerts": [],
+    "maintenance_queue": [
+      {
+        "group": "MAINTENANCE",
+        "tier": "HEALTHY",
+        "rule_id": "M_CLOSE_WINNER_50PCT",
+        "message": "Winner reached 50% of max profit. Close per plan.",
+        "symbol": "AAPL",
+        "position_id": "AAPL-2026-03-27-option--1-dte43"
+      }
+    ],
+    "watch_items": [],
+    "metrics": {
+      "count_act_now_positions": 0,
+      "count_prepare_positions": 1,
+      "count_maintenance_tasks": 1
+    }
+  },
+  "tickers": [
+    {
+      "symbol": "AAPL",
+      "status": "GREEN",
+      "ticker_bpr_usd": 3100,
+      "positions": [
+        {
+          "position_id": "AAPL-2026-03-27-option--1-dte43",
+          "structure": "iron_condor",
+          "dte": 43,
+          "short_strike_abs_delta_max": 0.18,
+          "touch_probability": 0.36,
+          "profit_pct_of_max_profit": 0.52,
+          "items": [
+            {
+              "group": "MAINTENANCE",
+              "tier": "HEALTHY",
+              "rule_id": "M_CLOSE_WINNER_50PCT",
+              "message": "Winner reached 50% of max profit. Close per plan."
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "decision_hash": "sha256:2d7c3f1e6e27f0f4f0b0f4ce62d3b65b1c6a6a7b7a4c2e5d9a2f4c1e9e0b3a21"
+}

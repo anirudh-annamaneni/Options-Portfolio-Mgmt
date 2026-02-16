@@ -1,0 +1,186 @@
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { buildPortfolioReport } from '../src/lib/ruleEngine.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+process.env.OPM_ENGINE_STATE_PATH = path.resolve(__dirname, './tmp_engine_state.json');
+
+function mkPos({
+  symbol = 'XOM',
+  qty = -1,
+  avg = 2,
+  mark = 1,
+  dteDate = '2026-04-01',
+  delta = 0.18,
+  theta = 10,
+  gamma = 0.01,
+  daysToEarnings = 20,
+  entryDte = 45,
+  underlyingMoveVsExpected,
+  oppositeSideDeltaAbs,
+  isItm = false,
+  entryIvr,
+  ivReversionPending,
+  profitAtRiskScore,
+  strategy,
+} = {}) {
+  const row = {
+    symbol,
+    'instrument-type': 'Option',
+    quantity: qty,
+    'average-open-price': avg,
+    'mark-price': mark,
+    'expiration-date': dteDate,
+    delta,
+    theta,
+    gamma,
+    days_to_earnings: daysToEarnings,
+    entry_dte: entryDte,
+  };
+  if (underlyingMoveVsExpected !== undefined) row.underlying_move_vs_expected = underlyingMoveVsExpected;
+  if (oppositeSideDeltaAbs !== undefined) row.opposite_side_delta_abs = oppositeSideDeltaAbs;
+  if (isItm !== undefined) row.is_itm = isItm;
+  if (entryIvr !== undefined) row.entry_ivr = entryIvr;
+  if (ivReversionPending !== undefined) row.iv_reversion_pending = ivReversionPending;
+  if (profitAtRiskScore !== undefined) row.profit_at_risk_score = profitAtRiskScore;
+  if (strategy !== undefined) row.strategy = strategy;
+  return row;
+}
+
+function run({ balances, positions }) {
+  return buildPortfolioReport({ balances, positions }, { disableCooldown: true });
+}
+
+const baseBalances = { equity: 50000, 'buying-power': 35000 };
+
+// 1) All green but one winner at 50%
+{
+  const report = run({
+    balances: baseBalances,
+    positions: [mkPos({ avg: 2, mark: 1 })],
+  });
+  assert.equal(report.portfolio.status, 'GREEN');
+  assert.ok(report.portfolio.maintenance_queue.length > 0);
+  assert.equal(report.portfolio.alerts.length, 0);
+}
+
+// 2) Touch 70% at 45 DTE => MEDIUM only, portfolio stays GREEN
+{
+  const report = run({
+    balances: baseBalances,
+    positions: [mkPos({ delta: 0.35, dteDate: '2026-04-15', mark: 2.2, avg: 2.5 })],
+  });
+  assert.equal(report.portfolio.status, 'GREEN');
+  assert.equal(report.tickers[0].status, 'ORANGE');
+  assert.ok(report.portfolio.alerts.some((a) => a.severity_tier === 'MEDIUM'));
+}
+
+// 3) Touch 70% near 21 DTE => CRITICAL/ACT_NOW => portfolio RED
+{
+  const report = run({
+    balances: baseBalances,
+    positions: [mkPos({ delta: 0.35, dteDate: '2026-03-09', mark: 2.6, avg: 2.5 })],
+  });
+  assert.equal(report.portfolio.status, 'RED');
+  assert.ok(report.portfolio.alerts.some((a) => a.severity_tier === 'CRITICAL'));
+}
+
+// 4) BPR 62% => HIGH => portfolio YELLOW
+{
+  const report = run({
+    balances: { equity: 50000, 'buying-power': 19000 },
+    positions: [mkPos({ mark: 4, avg: 2 })],
+  });
+  assert.equal(report.portfolio.status, 'YELLOW');
+  assert.ok(report.portfolio.alerts.some((a) => a.rule_id === 'R_BPR_ACT_NOW'));
+}
+
+// 5) Delta 28 on a single option creates critical short-delta risk => RED
+{
+  const report = run({
+    balances: baseBalances,
+    positions: [mkPos({ delta: 28, dteDate: '2026-05-01' })],
+  });
+  assert.equal(report.portfolio.status, 'RED');
+}
+
+// 6) Theta 110 => HIGH => portfolio YELLOW
+{
+  const report = run({
+    balances: baseBalances,
+    positions: [mkPos({ theta: 110, dteDate: '2026-05-01', delta: 0.1 })],
+  });
+  assert.equal(report.portfolio.status, 'YELLOW');
+}
+
+// 7) Only INFO warnings => GREEN
+{
+  const report = run({
+    balances: baseBalances,
+    positions: [mkPos({ entryDte: 65, dteDate: '2026-05-01', delta: 0.1, theta: 12 })],
+  });
+  assert.equal(report.portfolio.status, 'GREEN');
+  assert.equal(report.portfolio.alerts.length, 0);
+}
+
+// 8) Normal volatility filter suppresses panic escalation
+{
+  const report = run({
+    balances: baseBalances,
+    positions: [mkPos({ delta: 0.34, dteDate: '2026-04-15', underlyingMoveVsExpected: 0.9 })],
+  });
+  assert.ok(!report.portfolio.alerts.some((a) => a.rule_id === 'R_SHORT_DELTA_ACT_NOW'));
+}
+
+// 9) Contract concentration > 5 triggers HIGH
+{
+  const report = run({
+    balances: baseBalances,
+    positions: [mkPos({ qty: -6, dteDate: '2026-04-15', strategy: 'short_strangle' })],
+  });
+  assert.equal(report.portfolio.status, 'YELLOW');
+  assert.ok(report.portfolio.alerts.some((a) => a.rule_id === 'CR_CONTRACT_COUNT_ACT_NOW'));
+}
+
+// 10) Expiration clustering > 75% triggers HIGH
+{
+  const report = run({
+    balances: baseBalances,
+    positions: [
+      mkPos({ symbol: 'XOM', dteDate: '2026-04-15' }),
+      mkPos({ symbol: 'CVX', dteDate: '2026-04-15' }),
+      mkPos({ symbol: 'BA', dteDate: '2026-04-15' }),
+      mkPos({ symbol: 'IBM', dteDate: '2026-04-15' }),
+      mkPos({ symbol: 'KO', dteDate: '2026-05-20' }),
+    ],
+  });
+  assert.equal(report.portfolio.status, 'YELLOW');
+  assert.ok(report.portfolio.alerts.some((a) => a.rule_id === 'CR_EXPIRATION_CLUSTER_ACT_NOW'));
+}
+
+// 11) 21 DTE violation is CRITICAL => RED
+{
+  const report = run({
+    balances: baseBalances,
+    positions: [mkPos({ delta: 0.25, dteDate: '2026-03-08', mark: 2.4, avg: 2.5 })],
+  });
+  assert.equal(report.portfolio.status, 'RED');
+  assert.ok(report.portfolio.alerts.some((a) => a.rule_id === 'R_POSITION_21DTE_ACT_NOW'));
+  assert.ok(report.portfolio.alerts.some((a) => a.severity_tier === 'CRITICAL'));
+}
+
+// 12) 50% winner must stay LOW/INFO (Maintenance)
+{
+  const report = run({
+    balances: baseBalances,
+    positions: [mkPos({ avg: 2, mark: 1 })],
+  });
+  const winner = report.portfolio.maintenance_queue.find((i) => i.rule_id === 'M_CLOSE_WINNER_50PCT');
+  assert.ok(winner);
+  assert.ok(['LOW', 'INFO'].includes(winner.severity_tier));
+}
+
+console.log('ruleEngine fixtures: all passed');

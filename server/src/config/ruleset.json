@@ -1,0 +1,1026 @@
+{
+  "engine": {
+    "name": "tt_45dte_portfolio_risk_engine",
+    "version": "2.0.0",
+    "account": {
+      "default_net_liq_usd": 0,
+      "assume_dynamic_net_liq": true
+    },
+    "design_principles": [
+      "signal_over_noise",
+      "risk_over_tasks",
+      "actionable_alerts_only_by_default",
+      "calm_dashboard"
+    ]
+  },
+  "enums": {
+    "severity_tier": [
+      "HEALTHY",
+      "WATCH",
+      "PREPARE",
+      "ACT_NOW"
+    ],
+    "dashboard_group": [
+      "RISK",
+      "MAINTENANCE",
+      "INFO"
+    ],
+    "ticker_status": [
+      "GREEN",
+      "YELLOW",
+      "ORANGE",
+      "RED"
+    ],
+    "portfolio_status": [
+      "GREEN",
+      "YELLOW",
+      "ORANGE",
+      "RED"
+    ]
+  },
+  "thresholds": {
+    "bpr": {
+      "green_max_pct_netliq": 0.45,
+      "yellow_range_pct_netliq": [
+        0.45,
+        0.6
+      ],
+      "red_min_pct_netliq": 0.6,
+      "critical_min_pct_netliq": 0.65,
+      "preferred_range_usd": [
+        15000,
+        30000
+      ]
+    },
+    "per_underlying": {
+      "preferred_bpr_usd": [
+        2000,
+        4000
+      ],
+      "max_bpr_usd": 5000
+    },
+    "portfolio_greeks": {
+      "delta_beta_weighted": {
+        "green_abs_max": 20,
+        "yellow_abs_max": 25,
+        "red_abs_min": 25
+      },
+      "theta_usd_per_day": {
+        "underutilized_max": 25,
+        "green_range": [
+          25,
+          75
+        ],
+        "yellow_range": [
+          75,
+          100
+        ],
+        "red_min": 100
+      },
+      "theta_pct_of_netliq": {
+        "red_min": 0.002
+      }
+    },
+    "dte": {
+      "monitoring_escalation_days": 25,
+      "prepare_window_days": [
+        22,
+        25
+      ],
+      "mandatory_action_days": 21
+    },
+    "short_strike_abs_delta": {
+      "watch_range": [
+        0.3,
+        0.35
+      ],
+      "act_now_min": 0.35
+    },
+    "touch_probability": {
+      "method": "2x_short_strike_abs_delta",
+      "watch_range": [
+        0.55,
+        0.65
+      ],
+      "prepare_rule": {
+        "touch_min": 0.65,
+        "dte_min": 30,
+        "tier": "PREPARE"
+      },
+      "act_now_rule": {
+        "touch_min": 0.65,
+        "dte_max": 30,
+        "tier": "ACT_NOW"
+      }
+    },
+    "events": {
+      "earnings": {
+        "watch_within_days": 7,
+        "act_now_within_days": 3
+      },
+      "market": {
+        "intraday_escalate_if_index_move_pct_ge": 3
+      },
+      "vix": {
+        "intraday_escalate_if_daily_change_points_ge": 5,
+        "high_vol_level_ge": 30,
+        "extreme_vol_level_ge": 35
+      }
+    },
+    "concentration": {
+      "tech_bpr_watch_min_pct": 0.6,
+      "tech_bpr_act_now_min_pct": 0.75,
+      "bucket_act_now_min_pct": 0.7
+    },
+    "profit_taking": {
+      "close_at_pct_of_max_profit": 0.5
+    },
+    "drawdown": {
+      "watch_min_pct": 0.05,
+      "act_now_min_pct": 0.08,
+      "critical_min_pct": 0.1
+    }
+  },
+  "severity_scoring": {
+    "max_score": 100,
+    "start_score": 100,
+    "deductions": [
+      {
+        "id": "D_ACT_NOW_POSITION",
+        "category": "ACT_NOW",
+        "cap_points": 40,
+        "applies_to": "portfolio",
+        "points": 40,
+        "when": {
+          "metric": "count_act_now_positions",
+          "op": ">",
+          "value": 0
+        }
+      },
+      {
+        "id": "D_BPR_RED",
+        "category": "BPR",
+        "cap_points": 25,
+        "applies_to": "portfolio",
+        "points": 25,
+        "when": {
+          "metric": "bpr_used_pct_netliq",
+          "op": ">=",
+          "value": 0.6
+        }
+      },
+      {
+        "id": "D_DELTA_RED",
+        "category": "DELTA",
+        "cap_points": 20,
+        "applies_to": "portfolio",
+        "points": 20,
+        "when": {
+          "metric": "net_beta_weighted_delta",
+          "op": "abs_gte",
+          "value": 25
+        }
+      },
+      {
+        "id": "D_THETA_RED",
+        "category": "THETA",
+        "cap_points": 15,
+        "applies_to": "portfolio",
+        "points": 15,
+        "when": {
+          "metric": "net_theta_usd_per_day",
+          "op": ">=",
+          "value": 100
+        }
+      },
+      {
+        "id": "D_CONCENTRATION_RED",
+        "category": "CONCENTRATION",
+        "cap_points": 10,
+        "applies_to": "portfolio",
+        "points": 10,
+        "when": {
+          "metric": "max_bucket_bpr_pct_total_bpr",
+          "op": ">=",
+          "value": 0.7
+        }
+      },
+      {
+        "id": "D_MAINTENANCE_ONLY",
+        "category": "MAINTENANCE",
+        "cap_points": 5,
+        "applies_to": "portfolio",
+        "points": 5,
+        "when": {
+          "metric": "count_maintenance_tasks",
+          "op": ">",
+          "value": 0
+        }
+      }
+    ],
+    "score_bands": [
+      {
+        "status": "GREEN",
+        "min": 90,
+        "max": 100
+      },
+      {
+        "status": "YELLOW",
+        "min": 70,
+        "max": 89
+      },
+      {
+        "status": "ORANGE",
+        "min": 50,
+        "max": 69
+      },
+      {
+        "status": "RED",
+        "min": 0,
+        "max": 49
+      }
+    ]
+  },
+  "rule_groups": {
+    "risk_rules": [
+      {
+        "id": "R_BPR_ACT_NOW",
+        "scope": "portfolio",
+        "tier": "ACT_NOW",
+        "group": "RISK",
+        "when": {
+          "metric": "bpr_used_pct_netliq",
+          "op": ">=",
+          "value": 0.6
+        },
+        "message": "Buying power usage is at or above 60%. Freeze new trades and reduce exposure.",
+        "actions": [
+          "freeze_new_trades",
+          "reduce_largest_positions"
+        ],
+        "blocks_portfolio_green": true,
+        "default_visibility": "shown",
+        "cooldown_minutes": 1440,
+        "dedupe_key": "r_bpr_act_now"
+      },
+      {
+        "id": "R_TICKER_BPR_ACT_NOW",
+        "scope": "ticker",
+        "tier": "ACT_NOW",
+        "group": "RISK",
+        "when": {
+          "metric": "ticker_bpr_usd",
+          "op": ">",
+          "value": 5000
+        },
+        "message": "Ticker exposure exceeds $5,000 BPR maximum.",
+        "actions": [
+          "reduce_ticker_size"
+        ],
+        "blocks_portfolio_green": true,
+        "default_visibility": "shown",
+        "cooldown_minutes": 1440,
+        "dedupe_key": "r_ticker_bpr_act_now"
+      },
+      {
+        "id": "R_PORTFOLIO_DELTA_ACT_NOW",
+        "scope": "portfolio",
+        "tier": "ACT_NOW",
+        "group": "RISK",
+        "when": {
+          "metric": "net_beta_weighted_delta",
+          "op": "abs_gt",
+          "value": 25
+        },
+        "message": "Portfolio delta exceeds ±25. Rebalance required.",
+        "actions": [
+          "rebalance_delta"
+        ],
+        "blocks_portfolio_green": true,
+        "default_visibility": "shown",
+        "cooldown_minutes": 1440,
+        "dedupe_key": "r_portfolio_delta_act_now"
+      },
+      {
+        "id": "R_PORTFOLIO_DELTA_WATCH",
+        "scope": "portfolio",
+        "tier": "WATCH",
+        "group": "RISK",
+        "when": {
+          "metric": "net_beta_weighted_delta",
+          "op": "abs_gt",
+          "value": 20
+        },
+        "message": "Portfolio delta exceeds ±20. Monitor drift.",
+        "actions": [
+          "monitor",
+          "avoid_directional_adds"
+        ],
+        "blocks_portfolio_green": false,
+        "default_visibility": "hidden",
+        "cooldown_minutes": 1440,
+        "dedupe_key": "r_portfolio_delta_watch"
+      },
+      {
+        "id": "R_PORTFOLIO_THETA_ACT_NOW",
+        "scope": "portfolio",
+        "tier": "ACT_NOW",
+        "group": "RISK",
+        "when": {
+          "metric": "net_theta_usd_per_day",
+          "op": ">",
+          "value": 100
+        },
+        "message": "Portfolio theta exceeds $100/day. Reduce exposure.",
+        "actions": [
+          "close_winners_early",
+          "reduce_largest_theta_positions"
+        ],
+        "blocks_portfolio_green": true,
+        "default_visibility": "shown",
+        "cooldown_minutes": 1440,
+        "dedupe_key": "r_portfolio_theta_act_now"
+      },
+      {
+        "id": "R_POSITION_21DTE_ACT_NOW",
+        "scope": "position",
+        "tier": "ACT_NOW",
+        "group": "RISK",
+        "when": {
+          "metric": "dte",
+          "op": "<=",
+          "value": 21
+        },
+        "message": "Position is at or inside 21 DTE. Must close (defined risk) or roll/close (undefined risk).",
+        "actions": [
+          "close_or_roll"
+        ],
+        "blocks_portfolio_green": true,
+        "default_visibility": "shown",
+        "cooldown_minutes": 1440,
+        "dedupe_key": "r_position_21_dte_act_now"
+      },
+      {
+        "id": "R_POSITION_TOUCH_CONTEXTUAL",
+        "scope": "position",
+        "tier": "DYNAMIC",
+        "group": "RISK",
+        "compute": {
+          "metric_out": "touch_probability",
+          "formula": "2 * short_strike_abs_delta_max"
+        },
+        "branches": [
+          {
+            "tier": "ACT_NOW",
+            "when": {
+              "all": [
+                {
+                  "metric": "touch_probability",
+                  "op": ">=",
+                  "value": 0.65
+                },
+                {
+                  "metric": "dte",
+                  "op": "<=",
+                  "value": 30
+                }
+              ]
+            },
+            "message": "Touch probability ≥ 65% with DTE ≤ 30. Adjustment required.",
+            "actions": [
+              "evaluate_roll_out_in_time",
+              "reduce_gamma_risk"
+            ]
+          },
+          {
+            "tier": "PREPARE",
+            "when": {
+              "all": [
+                {
+                  "metric": "touch_probability",
+                  "op": ">=",
+                  "value": 0.65
+                },
+                {
+                  "metric": "dte",
+                  "op": ">",
+                  "value": 30
+                }
+              ]
+            },
+            "message": "Touch probability ≥ 65% with DTE > 30. Prepare adjustment plan.",
+            "actions": [
+              "prepare_roll_plan"
+            ]
+          },
+          {
+            "tier": "WATCH",
+            "when": {
+              "metric": "touch_probability",
+              "op": "between_inclusive",
+              "value": [
+                0.55,
+                0.65
+              ]
+            },
+            "message": "Touch probability between 55%–65%. Monitor.",
+            "actions": [
+              "monitor"
+            ]
+          }
+        ],
+        "blocks_portfolio_green": false,
+        "default_visibility": "hidden",
+        "cooldown_minutes": 1440,
+        "dedupe_key": "r_position_touch_contextual"
+      },
+      {
+        "id": "R_SHORT_DELTA_ACT_NOW",
+        "scope": "position",
+        "tier": "ACT_NOW",
+        "group": "RISK",
+        "when": {
+          "metric": "short_strike_abs_delta_max",
+          "op": ">",
+          "value": 0.35
+        },
+        "message": "Short strike delta > 0.35. Elevated touch risk. Adjust.",
+        "actions": [
+          "evaluate_roll_out_in_time"
+        ],
+        "blocks_portfolio_green": true,
+        "default_visibility": "shown",
+        "cooldown_minutes": 1440,
+        "dedupe_key": "r_short_delta_act_now"
+      },
+      {
+        "id": "R_EARNINGS_ACT_NOW",
+        "scope": "position",
+        "tier": "ACT_NOW",
+        "group": "RISK",
+        "when": {
+          "all": [
+            {
+              "metric": "days_to_earnings",
+              "op": "<=",
+              "value": 3
+            },
+            {
+              "metric": "is_earnings_intentional",
+              "op": "==",
+              "value": false
+            }
+          ]
+        },
+        "message": "Earnings within 3 days and not intentional. Reduce or close.",
+        "actions": [
+          "reduce_or_close_before_earnings"
+        ],
+        "blocks_portfolio_green": true,
+        "default_visibility": "shown",
+        "cooldown_minutes": 1440,
+        "dedupe_key": "r_earnings_act_now"
+      },
+      {
+        "id": "R_TECH_CONCENTRATION_ACT_NOW",
+        "scope": "portfolio",
+        "tier": "ACT_NOW",
+        "group": "RISK",
+        "when": {
+          "metric": "tech_bpr_pct_total_bpr",
+          "op": ">=",
+          "value": 0.75
+        },
+        "message": "Tech concentration ≥ 75% of BPR. Reduce correlation risk.",
+        "actions": [
+          "reduce_correlated_positions",
+          "diversify_underlyings"
+        ],
+        "blocks_portfolio_green": true,
+        "default_visibility": "shown",
+        "cooldown_minutes": 1440,
+        "dedupe_key": "r_tech_concentration_act_now"
+      },
+      {
+        "id": "R_DRAWDOWN_ACT_NOW",
+        "scope": "portfolio",
+        "tier": "ACT_NOW",
+        "group": "RISK",
+        "when": {
+          "metric": "drawdown_pct_from_peak",
+          "op": ">=",
+          "value": 0.08
+        },
+        "message": "Drawdown ≥ 8% from peak. Reduce BPR and cut correlation risk.",
+        "actions": [
+          "reduce_bpr_to_0_30",
+          "close_high_gamma_positions_first"
+        ],
+        "blocks_portfolio_green": true,
+        "default_visibility": "shown",
+        "cooldown_minutes": 1440,
+        "dedupe_key": "r_drawdown_act_now"
+      }
+    ],
+    "maintenance_rules": [
+      {
+        "id": "M_CLOSE_WINNER_50PCT",
+        "scope": "position",
+        "tier": "HEALTHY",
+        "group": "MAINTENANCE",
+        "when": {
+          "metric": "profit_pct_of_max_profit",
+          "op": ">=",
+          "value": 0.5
+        },
+        "message": "Winner reached 50% of max profit. Close per plan.",
+        "actions": [
+          "close_position"
+        ],
+        "dashboard_visibility": "collapsed_by_default",
+        "blocks_portfolio_green": false,
+        "default_visibility": "collapsed",
+        "cooldown_minutes": 1440,
+        "dedupe_key": "m_close_winner_50_pct"
+      },
+      {
+        "id": "M_DTE_PREPARE_WINDOW",
+        "scope": "position",
+        "tier": "PREPARE",
+        "group": "MAINTENANCE",
+        "when": {
+          "metric": "dte",
+          "op": "between_inclusive",
+          "value": [
+            22,
+            25
+          ]
+        },
+        "message": "Position nearing 21 DTE. Prepare close/roll decision.",
+        "actions": [
+          "prepare_close_or_roll"
+        ],
+        "dashboard_visibility": "collapsed_by_default",
+        "blocks_portfolio_green": false,
+        "default_visibility": "collapsed",
+        "cooldown_minutes": 1440,
+        "dedupe_key": "m_dte_prepare_window"
+      },
+      {
+        "id": "M_DTE_OUTSIDE_IDEAL",
+        "scope": "position",
+        "tier": "WATCH",
+        "group": "INFO",
+        "when": {
+          "metric": "entry_dte",
+          "op": "between_inclusive",
+          "value": [
+            61,
+            75
+          ]
+        },
+        "message": "Entry DTE outside ideal 45 DTE window. Efficiency deviation only.",
+        "actions": [
+          "none"
+        ],
+        "dashboard_visibility": "hidden_by_default",
+        "blocks_portfolio_green": false,
+        "default_visibility": "hidden",
+        "cooldown_minutes": 1440,
+        "dedupe_key": "m_dte_outside_ideal"
+      }
+    ],
+    "panic_prevention_rules": [
+      {
+        "id": "PP_DO_NOTHING_PROTECTION",
+        "scope": "position",
+        "tier": "HEALTHY",
+        "group": "INFO",
+        "when": {
+          "all": [
+            {
+              "metric": "dte",
+              "op": ">",
+              "value": 30
+            },
+            {
+              "metric": "short_strike_abs_delta_max",
+              "op": "<",
+              "value": 0.3
+            },
+            {
+              "metric": "touch_probability",
+              "op": "<",
+              "value": 0.55
+            },
+            {
+              "metric": "underlying_move_vs_expected",
+              "op": "<",
+              "value": 1
+            },
+            {
+              "metric": "position_not_ITM",
+              "op": "==",
+              "value": true
+            }
+          ]
+        },
+        "message": "Hold. No adjustment required.",
+        "actions": [
+          "none"
+        ],
+        "blocks_portfolio_green": false,
+        "default_visibility": "hidden",
+        "cooldown_minutes": 1440,
+        "dedupe_key": "pp_do_nothing_protection"
+      },
+      {
+        "id": "PP_ONE_SIDED_TESTED_HOLD",
+        "scope": "position",
+        "tier": "WATCH",
+        "group": "INFO",
+        "when": {
+          "all": [
+            {
+              "metric": "short_strike_abs_delta_max",
+              "op": ">",
+              "value": 0.3
+            },
+            {
+              "metric": "opposite_side_delta_abs",
+              "op": "<",
+              "value": 0.1
+            },
+            {
+              "metric": "is_profitable",
+              "op": "==",
+              "value": true
+            }
+          ]
+        },
+        "message": "One-sided test only. Do nothing unless short delta > 0.35.",
+        "actions": [
+          "monitor"
+        ],
+        "blocks_portfolio_green": false,
+        "default_visibility": "hidden",
+        "cooldown_minutes": 1440,
+        "dedupe_key": "pp_one_sided_tested_hold"
+      },
+      {
+        "id": "PP_HIGH_IV_ENTRY_HOLD",
+        "scope": "position",
+        "tier": "HEALTHY",
+        "group": "INFO",
+        "when": {
+          "all": [
+            {
+              "metric": "entry_ivr",
+              "op": ">=",
+              "value": 50
+            },
+            {
+              "metric": "iv_reversion_pending",
+              "op": "==",
+              "value": true
+            },
+            {
+              "metric": "dte",
+              "op": ">",
+              "value": 30
+            }
+          ]
+        },
+        "message": "Hold for IV mean reversion.",
+        "actions": [
+          "none"
+        ],
+        "blocks_portfolio_green": false,
+        "default_visibility": "hidden",
+        "cooldown_minutes": 1440,
+        "dedupe_key": "pp_high_iv_entry_hold"
+      },
+      {
+        "id": "PP_THETA_TIME_HOLD",
+        "scope": "position",
+        "tier": "HEALTHY",
+        "group": "INFO",
+        "when": {
+          "all": [
+            {
+              "metric": "dte",
+              "op": ">",
+              "value": 30
+            },
+            {
+              "metric": "is_profitable",
+              "op": "==",
+              "value": true
+            },
+            {
+              "metric": "has_breach",
+              "op": "==",
+              "value": false
+            }
+          ]
+        },
+        "message": "Let theta work.",
+        "actions": [
+          "none"
+        ],
+        "blocks_portfolio_green": false,
+        "default_visibility": "hidden",
+        "cooldown_minutes": 1440,
+        "dedupe_key": "pp_theta_time_hold"
+      },
+      {
+        "id": "PP_25PCT_PROFIT_HOLD",
+        "scope": "position",
+        "tier": "HEALTHY",
+        "group": "INFO",
+        "when": {
+          "all": [
+            {
+              "metric": "profit_pct_of_max_profit",
+              "op": "between_inclusive",
+              "value": [
+                0.25,
+                0.49
+              ]
+            },
+            {
+              "metric": "dte",
+              "op": ">",
+              "value": 35
+            },
+            {
+              "metric": "short_strike_abs_delta_max",
+              "op": "<",
+              "value": 0.3
+            },
+            {
+              "metric": "touch_probability",
+              "op": "<",
+              "value": 0.55
+            },
+            {
+              "metric": "profit_at_risk_score",
+              "op": "<",
+              "value": 40
+            }
+          ]
+        },
+        "message": "Do not close early at 25% yet. Hold and let theta work.",
+        "actions": [
+          "none"
+        ],
+        "blocks_portfolio_green": false,
+        "default_visibility": "hidden",
+        "cooldown_minutes": 1440,
+        "dedupe_key": "pp_25pct_profit_hold"
+      }
+    ],
+    "concentration_rules": [
+      {
+        "id": "CR_CONTRACT_COUNT_PREPARE",
+        "scope": "ticker_structure_expiration",
+        "tier": "PREPARE",
+        "group": "RISK",
+        "when": {
+          "metric": "contract_count_same_structure",
+          "op": ">",
+          "value": 3
+        },
+        "message": "Position size exceeds 3 contracts. Consider reducing to manage gamma and concentration risk.",
+        "actions": [
+          "consider_reducing_size"
+        ],
+        "blocks_portfolio_green": false,
+        "default_visibility": "shown",
+        "cooldown_minutes": 1440,
+        "dedupe_key": "cr_contract_count_prepare"
+      },
+      {
+        "id": "CR_CONTRACT_COUNT_ACT_NOW",
+        "scope": "ticker_structure_expiration",
+        "tier": "ACT_NOW",
+        "group": "RISK",
+        "when": {
+          "metric": "contract_count_same_structure",
+          "op": ">",
+          "value": 5
+        },
+        "message": "Position size concentration too high. Reduce exposure.",
+        "actions": [
+          "reduce_position_size"
+        ],
+        "blocks_portfolio_green": true,
+        "default_visibility": "shown",
+        "cooldown_minutes": 720,
+        "dedupe_key": "cr_contract_count_act_now"
+      },
+      {
+        "id": "CR_STRUCTURE_STACK_PREPARE",
+        "scope": "ticker_expiration",
+        "tier": "PREPARE",
+        "group": "RISK",
+        "when": {
+          "all": [
+            {
+              "metric": "multiple_structures_same_ticker_expiration",
+              "op": "==",
+              "value": true
+            },
+            {
+              "metric": "ticker_expiration_bpr_usd",
+              "op": ">",
+              "value": 6000
+            }
+          ]
+        },
+        "message": "Multiple structures stacked on same expiration with high BPR. Prepare reduction.",
+        "actions": [
+          "reduce_expiration_stack"
+        ],
+        "blocks_portfolio_green": false,
+        "default_visibility": "shown",
+        "cooldown_minutes": 1440,
+        "dedupe_key": "cr_structure_stack_prepare"
+      },
+      {
+        "id": "CR_STRUCTURE_STACK_ACT_NOW",
+        "scope": "ticker_expiration",
+        "tier": "ACT_NOW",
+        "group": "RISK",
+        "when": {
+          "all": [
+            {
+              "metric": "multiple_structures_same_ticker_expiration",
+              "op": "==",
+              "value": true
+            },
+            {
+              "metric": "ticker_expiration_bpr_usd",
+              "op": ">",
+              "value": 8000
+            }
+          ]
+        },
+        "message": "Structure stacking concentration is too high for this expiration. Reduce now.",
+        "actions": [
+          "reduce_expiration_stack"
+        ],
+        "blocks_portfolio_green": true,
+        "default_visibility": "shown",
+        "cooldown_minutes": 720,
+        "dedupe_key": "cr_structure_stack_act_now"
+      },
+      {
+        "id": "CR_EXPIRATION_CLUSTER_PREPARE",
+        "scope": "expiration_cycle",
+        "tier": "PREPARE",
+        "group": "RISK",
+        "when": {
+          "all": [
+            {
+              "metric": "position_count_total",
+              "op": ">=",
+              "value": 3
+            },
+            {
+              "metric": "expiration_cluster_pct_positions",
+              "op": ">",
+              "value": 0.6
+            }
+          ]
+        },
+        "message": "More than 60% of positions share the same expiration cycle. Prepare de-clustering.",
+        "actions": [
+          "diversify_expiration_cycles"
+        ],
+        "blocks_portfolio_green": false,
+        "default_visibility": "shown",
+        "cooldown_minutes": 1440,
+        "dedupe_key": "cr_expiration_cluster_prepare"
+      },
+      {
+        "id": "CR_EXPIRATION_CLUSTER_ACT_NOW",
+        "scope": "expiration_cycle",
+        "tier": "ACT_NOW",
+        "group": "RISK",
+        "when": {
+          "all": [
+            {
+              "metric": "position_count_total",
+              "op": ">=",
+              "value": 3
+            },
+            {
+              "metric": "expiration_cluster_pct_positions",
+              "op": ">",
+              "value": 0.75
+            }
+          ]
+        },
+        "message": "More than 75% of positions are clustered in one expiration cycle. Reduce cluster risk now.",
+        "actions": [
+          "reduce_expiration_cluster"
+        ],
+        "blocks_portfolio_green": true,
+        "default_visibility": "shown",
+        "cooldown_minutes": 720,
+        "dedupe_key": "cr_expiration_cluster_act_now"
+      },
+      {
+        "id": "CR_GAMMA_STACK_ACT_NOW",
+        "scope": "ticker_expiration",
+        "tier": "ACT_NOW",
+        "group": "RISK",
+        "when": {
+          "all": [
+            {
+              "metric": "contract_count_same_ticker_expiration",
+              "op": ">",
+              "value": 3
+            },
+            {
+              "metric": "dte_min",
+              "op": "<",
+              "value": 30
+            }
+          ]
+        },
+        "message": "Gamma stack risk increasing.",
+        "actions": [
+          "reduce_gamma_stack"
+        ],
+        "blocks_portfolio_green": true,
+        "default_visibility": "shown",
+        "cooldown_minutes": 720,
+        "dedupe_key": "cr_gamma_stack_act_now"
+      }
+    ]
+  },
+  "dashboard_policy": {
+    "default_view": {
+      "show_groups": [
+        "RISK"
+      ],
+      "show_tiers": [
+        "ACT_NOW",
+        "PREPARE"
+      ],
+      "collapse_groups": [
+        "MAINTENANCE"
+      ],
+      "hide_groups": [
+        "INFO"
+      ]
+    },
+    "portfolio_green_blockers": {
+      "block_if_any": [
+        {
+          "metric": "has_any_act_now_ticker",
+          "op": "==",
+          "value": true
+        },
+        {
+          "metric": "bpr_used_pct_netliq",
+          "op": ">",
+          "value": 0.6
+        },
+        {
+          "metric": "net_beta_weighted_delta",
+          "op": "abs_gt",
+          "value": 20
+        }
+      ],
+      "do_not_block_if_only": [
+        "MAINTENANCE",
+        "INFO",
+        "WATCH"
+      ]
+    }
+  },
+  "outputs": {
+    "required_metrics": [
+      "net_liq_usd",
+      "bpr_used_usd",
+      "bpr_used_pct_netliq",
+      "net_beta_weighted_delta",
+      "net_theta_usd_per_day",
+      "tech_bpr_pct_total_bpr",
+      "max_bucket_bpr_pct_total_bpr",
+      "drawdown_pct_from_peak",
+      "count_act_now_positions",
+      "count_prepare_positions",
+      "count_maintenance_tasks"
+    ],
+    "explanations": {
+      "include_rule_ids": true,
+      "include_top_drivers": 3,
+      "include_action_queue": true,
+      "include_decision_hash": true
+    }
+  }
+}

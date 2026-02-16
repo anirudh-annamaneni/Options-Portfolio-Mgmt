@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1800" height="1100" viewBox="0 0 1800 1100">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#061326"/>
+      <stop offset="100%" stop-color="#0b2a4a"/>
+    </linearGradient>
+    <linearGradient id="card" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f3d64" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#0a2740" stop-opacity="0.95"/>
+    </linearGradient>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L8,4 L0,8 z" fill="#7ec8ff"/>
+    </marker>
+    <style>
+      .title { font: 700 36px -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif; fill: #d8ecff; }
+      .subtitle { font: 500 18px -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif; fill: #9ec7e7; }
+      .h { font: 700 20px -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif; fill: #d7f2ff; }
+      .t { font: 500 16px -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif; fill: #b8d7ee; }
+      .cap { font: 700 14px -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif; fill: #85f0c0; }
+      .line { stroke: #7ec8ff; stroke-width: 3; fill: none; marker-end: url(#arrow); }
+      .box { fill: url(#card); stroke: #2e6d98; stroke-width: 2; rx: 16; }
+      .small { font: 500 14px -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif; fill: #9ec7e7; }
+    </style>
+  </defs>
+
+  <rect x="0" y="0" width="1800" height="1100" fill="url(#bg)"/>
+  <text x="80" y="70" class="title">Options Portfolio Monitor - Full Architecture (Calm Dashboard v2)</text>
+  <text x="80" y="102" class="subtitle">Live data -> Rule metadata engine -> Dedupe/cooldown -> Health scoring -> Action queue -> React dashboard</text>
+
+  <rect x="70" y="150" width="430" height="220" class="box"/>
+  <text x="95" y="190" class="h">1. Data Ingestion Layer</text>
+  <text x="95" y="220" class="t">- OAuth refresh + legacy session fallback</text>
+  <text x="95" y="246" class="t">- Account balances + open option positions</text>
+  <text x="95" y="272" class="t">- Greeks, DTE, P/L, earnings proximity</text>
+  <text x="95" y="312" class="cap">Source: Tastytrade API</text>
+
+  <rect x="560" y="150" width="520" height="280" class="box"/>
+  <text x="585" y="190" class="h">2. Normalization + Enrichment</text>
+  <text x="585" y="220" class="t">- Position canonicalization + strategy inference</text>
+  <text x="585" y="246" class="t">- Computed metrics: touch prob, BPR, drawdown, buckets</text>
+  <text x="585" y="272" class="t">- Rule metadata defaults injected:</text>
+  <text x="605" y="298" class="t">tier, group, blocks_portfolio_green</text>
+  <text x="605" y="324" class="t">default_visibility, cooldown_minutes, dedupe_key</text>
+  <text x="585" y="364" class="cap">Engine: server/src/lib/ruleEngine.js</text>
+
+  <rect x="1140" y="150" width="590" height="330" class="box"/>
+  <text x="1165" y="190" class="h">3. Rule Evaluation Engine</text>
+  <text x="1165" y="220" class="t">- Risk rules (ACT_NOW, PREPARE, WATCH)</text>
+  <text x="1165" y="246" class="t">- Maintenance + Info rules (noise-controlled)</text>
+  <text x="1165" y="272" class="t">- Dynamic branches (touch prob + DTE context)</text>
+  <text x="1165" y="298" class="t">- Ticker status deterministic mapping:</text>
+  <text x="1185" y="324" class="t">ACT_NOW->RED, PREPARE->ORANGE, WATCH->YELLOW</text>
+  <text x="1165" y="350" class="t">- Portfolio override logic from risk tiers</text>
+  <text x="1165" y="390" class="cap">Config: server/src/config/ruleset.json</text>
+
+  <rect x="70" y="450" width="560" height="290" class="box"/>
+  <text x="95" y="490" class="h">4. Alert Noise Control</text>
+  <text x="95" y="520" class="t">- Dedupe by dedupe_key across positions</text>
+  <text x="95" y="546" class="t">- Cooldown memory (24h default) in engine state</text>
+  <text x="95" y="572" class="t">- Escalation bypass (WATCH->PREPARE->ACT_NOW)</text>
+  <text x="95" y="598" class="t">- Default dashboard policy:</text>
+  <text x="115" y="624" class="t">show RISK where tier in {ACT_NOW, PREPARE}</text>
+  <text x="115" y="650" class="t">collapse MAINTENANCE, hide INFO</text>
+  <text x="95" y="690" class="cap">State: server/src/lib/engineState.json</text>
+
+  <rect x="690" y="520" width="500" height="220" class="box"/>
+  <text x="715" y="560" class="h">5. Severity Score + Drivers</text>
+  <text x="715" y="590" class="t">- Category-capped deductions (worst-hit only)</text>
+  <text x="715" y="616" class="t">BPR 25, Delta 20, Theta 15, ACT_NOW 40,</text>
+  <text x="715" y="642" class="t">Concentration 10, Maintenance 5</text>
+  <text x="715" y="668" class="t">- Health score bands -> GREEN/YELLOW/ORANGE/RED</text>
+
+  <rect x="1250" y="520" width="480" height="260" class="box"/>
+  <text x="1275" y="560" class="h">6. Action Queue Prioritization</text>
+  <text x="1275" y="590" class="t">1) Capital risk</text>
+  <text x="1275" y="616" class="t">2) Gamma risk</text>
+  <text x="1275" y="642" class="t">3) Event risk</text>
+  <text x="1275" y="668" class="t">4) Directional</text>
+  <text x="1275" y="694" class="t">5) Theta</text>
+  <text x="1275" y="720" class="t">6) Maintenance</text>
+
+  <rect x="70" y="800" width="1660" height="230" class="box"/>
+  <text x="95" y="840" class="h">7. API + React Dashboard</text>
+  <text x="95" y="870" class="t">- API response includes: account, portfolio health, top drivers, action queue, alerts, maintenance queue, tickers</text>
+  <text x="95" y="896" class="t">- Frontend refreshes every 1 minute + manual Refresh button</text>
+  <text x="95" y="922" class="t">- Labels converted to proper English with color-coded badges + recommendation tooltips</text>
+  <text x="95" y="948" class="t">- Calm view: Act Now + Prepare surfaced first; noise suppressed by default</text>
+  <text x="95" y="986" class="small">Client: client/src/App.jsx, client/src/components/TickerCard.jsx, client/src/components/StatusBadge.jsx</text>
+
+  <path d="M500 260 L560 260" class="line"/>
+  <path d="M1080 300 L1140 300" class="line"/>
+  <path d="M1350 480 L1490 520" class="line"/>
+  <path d="M930 430 L930 520" class="line"/>
+  <path d="M350 370 L350 450" class="line"/>
+  <path d="M1190 740 L1190 800" class="line"/>
+  <path d="M350 740 L350 800" class="line"/>
+</svg>
