@@ -181,7 +181,7 @@ function ensureDynamicLimits(report) {
   const bprUsedPct = asFinite(report?.account?.bpr_used_pct_netliq, null);
   const bprMaxPct = status === "RED" ? 0.5 : 0.6;
   const deltaAbsLimit = Number.isFinite(netLiq) ? Math.max(8, netLiq * 0.0004) : null;
-  const thetaBandMinPct = 0.002;
+  const thetaBandMinPct = 0.001;
   const thetaBandMaxPct = 0.003;
   return {
     risk_mode: status === "RED" ? "DEFENSIVE" : "NORMAL",
@@ -339,7 +339,15 @@ function buildGuardrails(report, fetchState = "OK") {
   const thetaBandMin = asFinite(dynamic?.theta?.band_usd?.min, null);
   const thetaBandMax = asFinite(dynamic?.theta?.band_usd?.max, null);
   const thetaHard = asFinite(dynamic?.theta?.hard_usd, null);
-  const thetaProximity = Number.isFinite(theta) && Number.isFinite(thetaHard) && thetaHard > 0 ? clamp01(theta / thetaHard) : null;
+  const thetaProximity = Number.isFinite(theta) && Number.isFinite(thetaBandMin) && Number.isFinite(thetaBandMax)
+    ? theta < thetaBandMin
+      ? clamp01(theta / thetaBandMin)
+      : theta <= thetaBandMax
+        ? clamp01(theta / thetaBandMax)
+        : Number.isFinite(thetaHard) && thetaHard > 0
+          ? clamp01(theta / thetaHard)
+          : null
+    : null;
   rows.push({
     id: "net_theta",
     label: "Net Theta / Day",

@@ -140,8 +140,8 @@ function primarySignalByTier({ tier, position, profitPct, shortDeltaActNow = 0.3
   }
 
   return {
-    title: "Profit Progress",
-    value: `Profit: ${fmtPct(profitPct)} (Target 50%)${profitPct >= 0.5 ? " ✔" : ""}`,
+    title: "On Plan",
+    value: `Profit: ${fmtPct(profitPct)}`,
   };
 }
 
@@ -162,6 +162,7 @@ function actionButtonByTier({ tier, isProfitLockCandidate }) {
 function statusCopy(status) {
   if (status === "fail") return "Over limit";
   if (status === "watch") return "Approaching limit";
+  if (status === "na") return "Not available";
   return "Within limit";
 }
 
@@ -318,7 +319,6 @@ export default function App() {
   const delta = toFinite(portfolio.net_beta_weighted_delta);
   const theta = toFinite(portfolio.net_theta_usd_per_day);
   const health = toFinite(portfolio.health_score);
-  const healthLabel = health === null ? "N/A" : Math.round(health);
   const deltaChange = toFinite(portfolio.metrics?.delta_change_1d) ?? 0;
   const thetaDrift = toFinite(portfolio.metrics?.theta_change_1d) ?? 0;
   const netLiq = toFinite(account.net_liq_usd);
@@ -370,42 +370,69 @@ export default function App() {
   const deltaGuardrail = guardrailMap.get("portfolio_delta");
   const shortDeltaGuardrail = guardrailMap.get("max_short_delta");
   const dteGuardrail = guardrailMap.get("nearest_dte");
+  const bprState = bprGuardrail?.status || "na";
+  const deltaState = deltaGuardrail?.status || "na";
+  const shortDeltaState = shortDeltaGuardrail?.status || "na";
+  const dteState = dteGuardrail?.status || "na";
 
   const riskPills = [
     {
       label: "Capital",
-      value: bprGuardrail?.status === "fail" ? "Needs Attention" : bprGuardrail?.status === "watch" ? "Approaching Limit" : "Safe",
-      tone: toneFromStatus(bprGuardrail?.status === "fail" ? "RED" : bprGuardrail?.status === "watch" ? "YELLOW" : "GREEN"),
-      icon: bprGuardrail?.status === "fail" || bprGuardrail?.status === "watch" ? "⚠" : "✔",
+      value:
+        bprState === "fail"
+          ? "Needs Attention"
+          : bprState === "watch"
+            ? "Approaching Limit"
+            : bprState === "pass"
+              ? "Safe"
+              : "Unavailable",
+      tone: toneFromStatus(
+        bprState === "fail" ? "RED" : bprState === "watch" ? "YELLOW" : bprState === "pass" ? "GREEN" : "RED"
+      ),
+      icon: bprState === "pass" ? "✔" : "⚠",
     },
     {
       label: "Gamma",
       value:
-        shortDeltaGuardrail?.status === "fail" || dteGuardrail?.status === "fail"
+        shortDeltaState === "fail" || dteState === "fail"
           ? "Rising Risk"
-          : shortDeltaGuardrail?.status === "watch" || dteGuardrail?.status === "watch"
+          : shortDeltaState === "watch" || dteState === "watch"
             ? "Approaching Limit"
-            : "Controlled",
+            : shortDeltaState === "pass" || dteState === "pass"
+              ? "Controlled"
+              : "Unavailable",
       tone: toneFromStatus(
-        shortDeltaGuardrail?.status === "fail" || dteGuardrail?.status === "fail"
+        shortDeltaState === "fail" || dteState === "fail"
           ? "RED"
-          : shortDeltaGuardrail?.status === "watch" || dteGuardrail?.status === "watch"
+          : shortDeltaState === "watch" || dteState === "watch"
             ? "YELLOW"
-            : "GREEN"
+            : shortDeltaState === "pass" || dteState === "pass"
+              ? "GREEN"
+              : "RED"
       ),
       icon:
-        shortDeltaGuardrail?.status === "fail" ||
-        dteGuardrail?.status === "fail" ||
-        shortDeltaGuardrail?.status === "watch" ||
-        dteGuardrail?.status === "watch"
+        shortDeltaState === "fail" ||
+        dteState === "fail" ||
+        shortDeltaState === "watch" ||
+        dteState === "watch" ||
+        shortDeltaState === "na"
           ? "⚠"
           : "✔",
     },
     {
       label: "Direction",
-      value: deltaGuardrail?.status === "fail" ? "Outside Limits" : deltaGuardrail?.status === "watch" ? "Approaching Limit" : "Balanced",
-      tone: toneFromStatus(deltaGuardrail?.status === "fail" ? "RED" : deltaGuardrail?.status === "watch" ? "YELLOW" : "GREEN"),
-      icon: deltaGuardrail?.status === "fail" || deltaGuardrail?.status === "watch" ? "⚠" : "✔",
+      value:
+        deltaState === "fail"
+          ? "Outside Limits"
+          : deltaState === "watch"
+            ? "Approaching Limit"
+            : deltaState === "pass"
+              ? "Balanced"
+              : "Unavailable",
+      tone: toneFromStatus(
+        deltaState === "fail" ? "RED" : deltaState === "watch" ? "YELLOW" : deltaState === "pass" ? "GREEN" : "RED"
+      ),
+      icon: deltaState === "pass" ? "✔" : "⚠",
     },
     {
       label: "Execution",
@@ -438,20 +465,42 @@ export default function App() {
   const systemBreakdown = riskPills.map((pill) => `${pill.label}: ${pill.value}`).join(" • ");
   const systemsWithinPlan = riskPills.every((pill) => pill.tone === "good") && !isPartialFetch && !isFailedFetch;
   const stableSinceYesterday = Math.abs(deltaChange) < 2 && Math.abs(thetaDrift) < 3 && alerts.length === 0;
-  const hasUrgencyQueue = (priorityQueue.act_now?.length || 0) > 0 || (priorityQueue.prepare?.length || 0) > 0;
+  const actNowCount = priorityQueue.act_now?.length || 0;
+  const prepareCount = priorityQueue.prepare?.length || 0;
+  const maintainCount = priorityQueue.maintain?.length || 0;
   const showPriorityColumns =
-    hasUrgencyQueue ||
-    !isGreenPortfolio ||
-    (showMaintenanceLane && (priorityQueue.maintain?.length || 0) > 0);
-  const guardrailsClean = failCount === 0 && watchCount === 0;
+    actNowCount > 0 ||
+    prepareCount > 0 ||
+    ((showMaintenanceLane || !isGreenPortfolio) && maintainCount > 0);
+  const guardrailsClean = !isFailedFetch && availableGuardrailCount > 0 && failCount === 0 && watchCount === 0;
   const closestGuardrailSummary = closestGuardrail
     ? `${closestGuardrail.label} (${Math.round(closestGuardrail.meter * 100)}% of envelope)`
     : "N/A (insufficient data)";
+  const healthDisplay = isFailedFetch || health === null ? "—" : `${Math.round(health)}`;
+  const showHealthOutOf = Number.isFinite(health) && !isFailedFetch;
+  const dataStateTone = demoMode
+    ? "demo"
+    : isFailedFetch
+      ? "failed"
+      : isPartialFetch
+        ? "partial"
+        : "ok";
+  const dataStateText = demoMode
+    ? "DEMO mode active — deterministic sample data."
+    : isFailedFetch
+      ? "LIVE mode — fetch failed. Data unavailable."
+      : isPartialFetch
+        ? "LIVE mode — partial data. Some metrics are unavailable."
+        : "LIVE mode — fetch OK.";
+  const netLiqDisplay = isFailedFetch ? "N/A" : fmtUsd(netLiq);
+  const bprDisplay = isFailedFetch ? "N/A" : fmtUsd(account.bpr_used_usd);
+  const deltaDisplay = isFailedFetch ? "N/A" : fmtSigned(delta, 1);
+  const thetaDisplay = isFailedFetch ? "N/A" : fmtUsd(theta);
 
   useEffect(() => {
-    setShowGuardrailBreakdown(!guardrailsClean);
+    setShowGuardrailBreakdown(!guardrailsClean && guardrails.length > 0);
     if (guardrailsClean) setOpenGuardrailId("");
-  }, [guardrailsClean]);
+  }, [guardrailsClean, guardrails.length]);
 
   if (loading && !data) {
     return <main className="app loading">Loading portfolio view...</main>;
@@ -478,6 +527,10 @@ export default function App() {
         ) : null}
       </div>
 
+      <section className={`data-state-banner ${dataStateTone}`}>
+        {dataStateText}
+      </section>
+
       {error ? (
         <section className="banner banner-collapsible">
           <div className="banner-line">
@@ -496,27 +549,16 @@ export default function App() {
         </section>
       ) : null}
 
-      {isPartialFetch ? (
-        <section className="banner">
-          Partial data: some metrics unavailable.
-        </section>
-      ) : null}
-
-      {isFailedFetch ? (
-        <section className="banner">
-          Live data unavailable. Dashboard is showing UNKNOWN state.
-        </section>
-      ) : null}
-
       <section className={`hero-card ${isGreenPortfolio ? "hero-green" : ""}`}>
         <div className="hero-left">
           <p className="eyebrow">Daily Review Summary</p>
-          <h1>Portfolio Health: {healthLabel}{healthLabel === "N/A" ? "" : " / 100"}</h1>
+          <h1>Portfolio Health: {healthDisplay}{showHealthOutOf ? " / 100" : ""}</h1>
           <p className="meta-line">
             Last updated: {fmtClock(lastUpdatedAt)} · Source: {sourceLabel} · Fetch: {fetchState}
           </p>
           <div className="hero-status-row">
             <StatusBadge status={portfolioStatus} />
+            {demoMode ? <span className="demo-badge">DEMO MODE</span> : null}
             <span className="mode-pill">Mode: {mode}</span>
           </div>
           <p className="hero-decision">
@@ -569,119 +611,135 @@ export default function App() {
       <section className="metrics-strip">
         <article className="metric-card metric-secondary">
           <p className="metric-label">Net Liquidity</p>
-          <p className="metric-value">{fmtUsd(netLiq)}</p>
+          <p className="metric-value">{netLiqDisplay}</p>
           <p className="metric-helper">Portfolio base capital</p>
         </article>
         <article className="metric-card">
           <p className="metric-label">Capital</p>
-          <p className="metric-value">{fmtUsd(account.bpr_used_usd)}</p>
+          <p className="metric-value">{bprDisplay}</p>
           <p className="metric-helper">
-            {bprPct === null || bprCapPct === null
+            {isFailedFetch || bprPct === null || bprCapPct === null
               ? "N/A"
               : `${fmtPct(bprPct)} of ${fmtPct(bprCapPct)} vol-adjusted cap`}
           </p>
-          <div className={`bar ${bprPct === null || bprCapPct === null ? "bar-na" : ""}`}>
+          <div className={`bar ${isFailedFetch || bprPct === null || bprCapPct === null ? "bar-na" : ""}`}>
             <span style={{ width: `${barPct(bprPct, bprCapPct)}%` }} />
           </div>
         </article>
         <article className="metric-card">
           <p className="metric-label">Direction</p>
-          <p className="metric-value">{fmtSigned(delta, 1)}</p>
+          <p className="metric-value">{deltaDisplay}</p>
           <p className="metric-helper">
-            {deltaLimitAbs === null ? "Dynamic envelope N/A" : `Dynamic envelope ±${deltaLimitAbs.toFixed(1)}`}
+            {isFailedFetch || deltaLimitAbs === null ? "Dynamic envelope N/A" : `Dynamic envelope ±${deltaLimitAbs.toFixed(1)}`}
           </p>
-          <div className={`bar ${delta === null || deltaLimitAbs === null ? "bar-na" : ""}`}>
+          <div className={`bar ${isFailedFetch || delta === null || deltaLimitAbs === null ? "bar-na" : ""}`}>
             <span style={{ width: `${barPct(Math.abs(delta || 0), deltaLimitAbs)}%` }} />
           </div>
         </article>
         <article className="metric-card">
           <p className="metric-label">Theta Yield</p>
-          <p className="metric-value">{fmtUsd(theta)}</p>
+          <p className="metric-value">{thetaDisplay}</p>
           <p className="metric-helper">
-            {thetaRatio === null ? "N/A" : `${fmtPct(thetaRatio, { digits: 3 })} (${thetaZone} zone)`}
+            {isFailedFetch || thetaRatio === null ? "N/A" : `${fmtPct(thetaRatio, { digits: 3 })} (${thetaZone} zone)`}
           </p>
-          <div className={`bar ${theta === null || thetaBandMaxUsd === null ? "bar-na" : ""}`}>
+          <div className={`bar ${isFailedFetch || theta === null || thetaBandMaxUsd === null ? "bar-na" : ""}`}>
             <span style={{ width: `${barPct(theta, thetaBandMaxUsd)}%` }} />
           </div>
         </article>
       </section>
 
-      <section className="panel focus-panel priority-panel">
-        <h2>Priority Queue</h2>
-        {showPriorityColumns ? (
-          <div className="priority-lanes">
-            {priorityQueue.act_now?.length ? (
-              <article className="priority-lane priority-act-now">
-                <h3>Act Now</h3>
-                <ul className="priority-items">
-                  {priorityQueue.act_now.slice(0, 4).map((item) => (
-                    <li key={`${item.rule_id}-${item.symbol || ""}-${item.position_id || ""}`}>
-                      <span className={`severity-badge ${severityClass(item.severity_tier)}`}>{item.severity_tier}</span>
-                      <span>{item.rule_trigger}</span>
-                      <span className="metric-helper">Next: {item.recommended_next_step}</span>
-                    </li>
-                  ))}
-                </ul>
-              </article>
-            ) : null}
-
-            {priorityQueue.prepare?.length ? (
-              <article className="priority-lane priority-prepare">
-                <h3>Prepare</h3>
-                <ul className="priority-items">
-                  {priorityQueue.prepare.slice(0, 4).map((item) => (
-                    <li key={`${item.rule_id}-${item.symbol || ""}-${item.position_id || ""}`}>
-                      <span className={`severity-badge ${severityClass(item.severity_tier)}`}>{item.severity_tier}</span>
-                      <span>{item.rule_trigger}</span>
-                      <span className="metric-helper">Next: {item.recommended_next_step}</span>
-                    </li>
-                  ))}
-                </ul>
-              </article>
-            ) : null}
-
-            {(showMaintenanceLane || !isGreenPortfolio) && priorityQueue.maintain?.length ? (
-              <article className="priority-lane priority-maintain">
-                <h3>Maintain</h3>
-                <ul className="priority-items">
-                  {priorityQueue.maintain.slice(0, 4).map((item) => (
-                    <li key={`${item.rule_id}-${item.symbol || ""}-${item.position_id || ""}`}>
-                      <span className={`severity-badge ${severityClass(item.severity_tier)}`}>{item.severity_tier}</span>
-                      <span>{item.rule_trigger}</span>
-                      <span className="metric-helper">Next: {item.recommended_next_step}</span>
-                    </li>
-                  ))}
-                </ul>
-              </article>
-            ) : null}
-          </div>
-        ) : (
-          <div className="priority-stable">
-            <strong>System Stable</strong>
-            <span>No priority actions today.</span>
-            {priorityQueue.maintain?.length ? (
-              <button type="button" className="link-button" onClick={() => setShowMaintenanceLane((v) => !v)}>
-                {showMaintenanceLane ? "Hide Maintenance" : `Show Maintenance (${priorityQueue.maintain.length})`}
+      {isFailedFetch ? (
+        <section className="panel failed-detail-panel">
+          <h2>Live data unavailable</h2>
+          <p>No priority evaluation — live data unavailable.</p>
+          <div className="failed-actions">
+            <button type="button" className="refresh-button" onClick={() => loadReport({ showRefreshing: true })} disabled={refreshing}>
+              {refreshing ? "Retrying..." : "Retry"}
+            </button>
+            {!demoMode ? (
+              <button type="button" className="link-button" onClick={() => setDemoMode(true)}>
+                Switch to Demo Data
               </button>
             ) : null}
           </div>
-        )}
-      </section>
+        </section>
+      ) : (
+        <>
+          <section className="panel focus-panel priority-panel">
+            <h2>Priority Queue</h2>
+            {showPriorityColumns ? (
+              <div className="priority-lanes">
+                {priorityQueue.act_now?.length ? (
+                  <article className="priority-lane priority-act-now">
+                    <h3>Act Now</h3>
+                    <ul className="priority-items">
+                      {priorityQueue.act_now.slice(0, 4).map((item) => (
+                        <li key={`${item.rule_id}-${item.symbol || ""}-${item.position_id || ""}`}>
+                          <span className={`severity-badge ${severityClass(item.severity_tier)}`}>{item.severity_tier}</span>
+                          <span>{item.rule_trigger}</span>
+                          <span className="metric-helper">Next: {item.recommended_next_step}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </article>
+                ) : null}
 
-      <section className="panel pending-panel">
-        <div className="pending-header">
-          <h2>Pending Orders Review (Top 5)</h2>
-          <div className="pending-controls">
-            <button type="button" className="refresh-button" onClick={refreshPendingOrders} disabled={pendingRefreshing}>
-              {pendingRefreshing ? "Refreshing..." : "Refresh"}
-            </button>
-            <span className="metric-helper">Last pulled: {pendingReview.lastPulled ? new Date(pendingReview.lastPulled).toLocaleTimeString() : "N/A"}</span>
-            <span className="metric-helper">Pending: {pendingReview.pendingCount || 0}</span>
-          </div>
-        </div>
-        <div className="pending-scroll">
-          {pendingRows.length ? (
-            pendingRows.map((row) => (
+                {priorityQueue.prepare?.length ? (
+                  <article className="priority-lane priority-prepare">
+                    <h3>Prepare</h3>
+                    <ul className="priority-items">
+                      {priorityQueue.prepare.slice(0, 4).map((item) => (
+                        <li key={`${item.rule_id}-${item.symbol || ""}-${item.position_id || ""}`}>
+                          <span className={`severity-badge ${severityClass(item.severity_tier)}`}>{item.severity_tier}</span>
+                          <span>{item.rule_trigger}</span>
+                          <span className="metric-helper">Next: {item.recommended_next_step}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </article>
+                ) : null}
+
+                {(showMaintenanceLane || !isGreenPortfolio) && priorityQueue.maintain?.length ? (
+                  <article className="priority-lane priority-maintain">
+                    <h3>Maintain</h3>
+                    <ul className="priority-items">
+                      {priorityQueue.maintain.slice(0, 4).map((item) => (
+                        <li key={`${item.rule_id}-${item.symbol || ""}-${item.position_id || ""}`}>
+                          <span className={`severity-badge ${severityClass(item.severity_tier)}`}>{item.severity_tier}</span>
+                          <span>{item.rule_trigger}</span>
+                          <span className="metric-helper">Next: {item.recommended_next_step}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </article>
+                ) : null}
+              </div>
+            ) : (
+              <div className="priority-stable">
+                <strong>No actions.</strong>
+                {maintainCount ? (
+                  <button type="button" className="link-button" onClick={() => setShowMaintenanceLane((v) => !v)}>
+                    {showMaintenanceLane ? "Hide Maintenance" : `Show Maintenance (${maintainCount})`}
+                  </button>
+                ) : null}
+              </div>
+            )}
+          </section>
+
+          <section className="panel pending-panel">
+            <div className="pending-header">
+              <h2>Pending Orders Review (Top 5)</h2>
+              <div className="pending-controls">
+                <button type="button" className="refresh-button" onClick={refreshPendingOrders} disabled={pendingRefreshing}>
+                  {pendingRefreshing ? "Refreshing..." : "Refresh"}
+                </button>
+                <span className="metric-helper">Last pulled: {pendingReview.lastPulled ? new Date(pendingReview.lastPulled).toLocaleTimeString() : "N/A"}</span>
+                <span className="metric-helper">Pending: {pendingReview.pendingCount || 0}</span>
+              </div>
+            </div>
+            <div className="pending-scroll">
+              {pendingRows.length ? (
+                pendingRows.map((row) => (
               <details key={row.groupId} className="pending-row">
                 <summary>
                   <div className="pending-main">
@@ -726,21 +784,21 @@ export default function App() {
                   ) : null}
                 </div>
               </details>
-            ))
-          ) : (
-            <p className="muted">No pending orders.</p>
-          )}
-        </div>
-        {pendingAll.length > 5 ? (
-          <button type="button" className="link-button" onClick={() => setShowAllPending((v) => !v)}>
-            {showAllPending ? `Show top 5` : `View all (${pendingAll.length})`}
-          </button>
-        ) : null}
-      </section>
+                ))
+              ) : (
+                <p className="muted">No pending orders.</p>
+              )}
+            </div>
+            {pendingAll.length > 5 ? (
+              <button type="button" className="link-button" onClick={() => setShowAllPending((v) => !v)}>
+                {showAllPending ? `Show top 5` : `View all (${pendingAll.length})`}
+              </button>
+            ) : null}
+          </section>
 
-      <section className="snapshot-grid">
-        {hasOpenPositions ? (
-          tickers.map((ticker) => {
+          <section className="snapshot-grid">
+            {hasOpenPositions ? (
+              tickers.map((ticker) => {
             const p = ticker.positions?.[0];
             if (!p) return null;
             const tier = tierFromTickerStatus(ticker.status);
@@ -829,110 +887,116 @@ export default function App() {
                 )}
               </article>
             );
-          })
-        ) : (
-          <article className="panel empty-positions-card">
-            <div className="empty-positions-icon">🛡</div>
-            <h3>No open positions</h3>
-            <p>Your portfolio is currently flat. Risk exposure: None.</p>
-            <div className="empty-positions-metrics">
-              <span>Net Delta: {delta === null ? "N/A" : fmtSigned(delta, 1)}</span>
-              <span>BPR Used: {bprPct === null ? "N/A" : fmtPct(bprPct)}</span>
-              <span>Theta: {theta === null ? "N/A" : fmtUsd(theta)}</span>
+              })
+            ) : (
+              <article className="panel empty-positions-card">
+                <div className="empty-positions-icon">🛡</div>
+                <h3>No open positions</h3>
+                <p>Your portfolio is currently flat. Risk exposure: None.</p>
+                <div className="empty-positions-metrics">
+                  <span>Net Delta: {delta === null ? "N/A" : fmtSigned(delta, 1)}</span>
+                  <span>BPR Used: {bprPct === null ? "N/A" : fmtPct(bprPct)}</span>
+                  <span>Theta: {theta === null ? "N/A" : fmtUsd(theta)}</span>
+                </div>
+              </article>
+            )}
+          </section>
+
+          <section className="panel guardrails-panel">
+            <div className="guardrails-head">
+              <div>
+                <h2>Daily Guardrails</h2>
+                <p className="metric-helper">
+                  Your portfolio vs your rules. If anything fails, your dashboard cannot be fully Green.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="link-button guardrails-toggle"
+                onClick={() => setShowGuardrailBreakdown((v) => !v)}
+              >
+                {showGuardrailBreakdown ? "Hide rule breakdown" : "View rule breakdown"}
+              </button>
             </div>
-          </article>
-        )}
-      </section>
 
-      <section className="panel guardrails-panel">
-        <div className="guardrails-head">
-          <div>
-            <h2>Daily Guardrails</h2>
-            <p className="metric-helper">
-              Your portfolio vs your rules. If anything fails, your dashboard cannot be fully Green.
-            </p>
-          </div>
-          <button
-            type="button"
-            className="link-button guardrails-toggle"
-            onClick={() => setShowGuardrailBreakdown((v) => !v)}
-          >
-            {showGuardrailBreakdown ? "Hide rule breakdown" : "View rule breakdown"}
-          </button>
-        </div>
+            <div className="guardrails-summary">
+              <span>
+                <strong>
+                  {guardrailsClean
+                    ? "All guardrails within limits ✓"
+                    : "Guardrails require review"}
+                </strong>
+              </span>
+              <span>
+                <strong>Closest to limit:</strong> {closestGuardrailSummary}
+              </span>
+              <span>
+                <strong>Rules Passing:</strong>{" "}
+                {availableGuardrailCount ? `${passCount}/${availableGuardrailCount}` : "N/A"}
+              </span>
+              <span><strong>Volatility Regime (VIX-based):</strong> {volatilityRegime}</span>
+            </div>
 
-        <div className="guardrails-summary">
-          <span>
-            <strong>{guardrailsClean ? "All guardrails within limits ✓" : "Guardrails require review"}</strong>
-          </span>
-          <span>
-            <strong>Closest to limit:</strong> {closestGuardrailSummary}
-          </span>
-          <span>
-            <strong>Rules Passing:</strong>{" "}
-            {availableGuardrailCount ? `${passCount}/${availableGuardrailCount}` : "N/A"}
-          </span>
-          <span><strong>Volatility Regime:</strong> {volatilityRegime}</span>
-        </div>
+            {guardrails.length && (showGuardrailBreakdown || !guardrailsClean) ? (
+              <div className="guardrails-list">
+                {guardrails.map((rule) => (
+                  <div key={rule.id} className={`guardrail-item ${rule.status}`}>
+                    <button
+                      type="button"
+                      className="guardrail-row"
+                      onClick={() => setOpenGuardrailId((current) => (current === rule.id ? "" : rule.id))}
+                    >
+                      <div className="guardrail-left">
+                        <span className={`guardrail-dot ${rule.status}`} />
+                        <span className="guardrail-label" title={rule.tooltip}>{rule.label}</span>
+                        <span className={`guardrail-state ${rule.status}`}>{statusCopy(rule.status)}</span>
+                      </div>
+                      <div className="guardrail-center">
+                        <strong>{rule.currentLabel}</strong>
+                        <span className="metric-helper">{rule.thresholdLabel}</span>
+                      </div>
+                      <div className="guardrail-right">
+                        <div className={`guardrail-meter ${rule.meter === null ? "na" : ""}`}>
+                          {rule.meter === null ? null : (
+                            <span className={`meter-${rule.status}`} style={{ width: `${Math.round(rule.meter * 100)}%` }} />
+                          )}
+                        </div>
+                        <span className="metric-helper">{rule.meterLabel}</span>
+                        <span className="guardrail-chevron">{openGuardrailId === rule.id ? "▾" : "▸"}</span>
+                      </div>
+                    </button>
 
-        {showGuardrailBreakdown || !guardrailsClean ? (
-          <div className="guardrails-list">
-            {guardrails.map((rule) => (
-              <div key={rule.id} className={`guardrail-item ${rule.status}`}>
-                <button
-                  type="button"
-                  className="guardrail-row"
-                  onClick={() => setOpenGuardrailId((current) => (current === rule.id ? "" : rule.id))}
-                >
-                  <div className="guardrail-left">
-                    <span className={`guardrail-dot ${rule.status}`} />
-                    <span className="guardrail-label" title={rule.tooltip}>{rule.label}</span>
-                    <span className={`guardrail-state ${rule.status}`}>{statusCopy(rule.status)}</span>
-                  </div>
-                  <div className="guardrail-center">
-                    <strong>{rule.currentLabel}</strong>
-                    <span className="metric-helper">{rule.thresholdLabel}</span>
-                  </div>
-                  <div className="guardrail-right">
-                    <div className={`guardrail-meter ${rule.meter === null ? "na" : ""}`}>
-                      {rule.meter === null ? null : (
-                        <span className={`meter-${rule.status}`} style={{ width: `${Math.round(rule.meter * 100)}%` }} />
-                      )}
-                    </div>
-                    <span className="metric-helper">{rule.meterLabel}</span>
-                    <span className="guardrail-chevron">{openGuardrailId === rule.id ? "▾" : "▸"}</span>
-                  </div>
-                </button>
-
-                {openGuardrailId === rule.id ? (
-                  <div className="guardrail-detail">
-                    <p className="metric-helper">Top contributors</p>
-                    <ul className="tiny-list">
-                      {rule.contributors.map((item) => (
-                        <li key={`${rule.id}-${item}`}>{item}</li>
-                      ))}
-                    </ul>
-                    {rule.status !== "pass" ? (
-                      <p className={`guardrail-reco ${rule.status}`}>
-                        Recommendation: {rule.recommendation}
-                      </p>
+                    {openGuardrailId === rule.id ? (
+                      <div className="guardrail-detail">
+                        <p className="metric-helper">Top contributors</p>
+                        <ul className="tiny-list">
+                          {rule.contributors.map((item) => (
+                            <li key={`${rule.id}-${item}`}>{item}</li>
+                          ))}
+                        </ul>
+                        {rule.status !== "pass" ? (
+                          <p className={`guardrail-reco ${rule.status}`}>
+                            Recommendation: {rule.recommendation}
+                          </p>
+                        ) : null}
+                      </div>
                     ) : null}
                   </div>
-                ) : null}
+                ))}
               </div>
-            ))}
-          </div>
-        ) : null}
+            ) : null}
 
-        <p className="guardrail-calm">
-          {failCount === 0 && watchCount === 0
-            ? "Portfolio operating inside defined risk boundaries."
-            : failCount === 0
-              ? `${watchCount} guardrail(s) are approaching limits. No immediate action required, review in weekly rebalance.`
-              : `${failCount} guardrail(s) are over limits. Action is required today.`}
-        </p>
-        {data?.guardrails_note ? <p className="guardrail-calm">{data.guardrails_note}</p> : null}
-      </section>
+            <p className="guardrail-calm">
+              {failCount === 0 && watchCount === 0
+                ? "Portfolio operating inside defined risk boundaries."
+                : failCount === 0
+                  ? `${watchCount} guardrail(s) are approaching limits. No immediate action required, review in weekly rebalance.`
+                  : `${failCount} guardrail(s) are over limits. Action is required today.`}
+            </p>
+            {data?.guardrails_note ? <p className="guardrail-calm">{data.guardrails_note}</p> : null}
+          </section>
+        </>
+      )}
     </main>
   );
 }
