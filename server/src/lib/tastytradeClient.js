@@ -1,36 +1,59 @@
-import fs from "node:fs";
 import https from "node:https";
 import dns from "node:dns";
-import dotenv from "dotenv";
+import { loadTastytradeEnv } from "../config/tastytradeEnv.js";
 
-const DEFAULT_SOURCE_ENV_FILE = "/Users/poojanarayanan/Documents/TastyTrade/.env";
+function envTrim(name, fallback = "") {
+  const raw = process.env[name];
+  if (raw === undefined || raw === null) return fallback;
+  return String(raw).trim();
+}
+
+function normalizeTokenValue(value) {
+  const text = String(value || "").trim();
+  if (!text) return "";
+  return text.replace(/^Bearer\s+/i, "").trim();
+}
+
+function hasHeader(headers, name) {
+  const target = String(name || "").toLowerCase();
+  return Object.keys(headers || {}).some((key) => String(key).toLowerCase() === target);
+}
+
+function readRequestTimeoutMs() {
+  const fromMs = Number(envTrim("TT_REQUEST_TIMEOUT_MS", ""));
+  if (Number.isFinite(fromMs) && fromMs > 0) return fromMs;
+  const fromSec = Number(envTrim("TT_REQUEST_TIMEOUT_SEC", ""));
+  if (Number.isFinite(fromSec) && fromSec > 0) return fromSec * 1000;
+  return 20000;
+}
 
 function loadCredentials() {
-  const sourceEnvFile = process.env.TT_SOURCE_ENV_FILE || DEFAULT_SOURCE_ENV_FILE;
-  if (fs.existsSync(sourceEnvFile)) {
-    dotenv.config({ path: sourceEnvFile, override: true });
-  }
+  loadTastytradeEnv({ silent: true });
 
-  const required = ["TT_CLIENT_ID", "TT_CLIENT_SECRET", "TT_ACCOUNT_NUMBER"];
+  const required = ["TT_ACCOUNT_NUMBER"];
   const missing = required.filter((key) => !process.env[key]);
   if (missing.length > 0) {
     throw new Error(`Missing required credentials: ${missing.join(", ")}`);
   }
 
   return {
-    baseUrl: (process.env.TT_BASE_URL || "https://api.tastytrade.com").replace(/\/$/, ""),
-    oauthTokenUrl: process.env.TT_OAUTH_TOKEN_URL || "",
-    accountNumber: process.env.TT_ACCOUNT_NUMBER,
-    clientId: process.env.TT_CLIENT_ID,
-    clientSecret: process.env.TT_CLIENT_SECRET,
-    refreshToken: process.env.TT_REFRESH_TOKEN || "",
-    accessToken: process.env.TT_ACCESS_TOKEN || "",
-    username: process.env.TT_USERNAME || process.env.USERNAME || "",
-    password: process.env.TT_PASSWORD || process.env.PASSWORD || "",
-    requestTimeoutMs: Number(process.env.TT_REQUEST_TIMEOUT_MS || "20000"),
+    baseUrl: (envTrim("TT_BASE_URL", "https://api.tastytrade.com") || "https://api.tastytrade.com").replace(/\/$/, ""),
+    oauthTokenUrl: envTrim("TT_OAUTH_TOKEN_URL", ""),
+    accountNumber: envTrim("TT_ACCOUNT_NUMBER", ""),
+    clientId: envTrim("TT_CLIENT_ID", ""),
+    clientSecret: envTrim("TT_CLIENT_SECRET", ""),
+    refreshToken: normalizeTokenValue(envTrim("TT_REFRESH_TOKEN", "")),
+    accessToken: normalizeTokenValue(envTrim("TT_ACCESS_TOKEN", "")),
+    username: envTrim("TT_USERNAME", envTrim("USERNAME", "")),
+    password: envTrim("TT_PASSWORD", envTrim("PASSWORD", "")),
+    legacyLoginEnabled: ["1", "true", "yes"].includes(envTrim("TT_ENABLE_LEGACY_LOGIN", "").toLowerCase()),
+    userAgent: envTrim("TT_USER_AGENT", "options-portfolio-monitor/1.0"),
+    acceptVersion: envTrim("TT_ACCEPT_VERSION", ""),
+    requestTimeoutMs: readRequestTimeoutMs(),
     forceIpv4: !["0", "false", "no"].includes(String(process.env.TT_FORCE_IPV4 || "true").toLowerCase()),
     tlsInsecure: ["1", "true", "yes"].includes(String(process.env.TT_TLS_INSECURE || "").toLowerCase()),
-    dnsServers: String(process.env.TT_DNS_SERVERS || "1.1.1.1,8.8.8.8")
+    customDnsLookup: ["1", "true", "yes"].includes(String(process.env.TT_CUSTOM_DNS_LOOKUP || "").toLowerCase()),
+    dnsServers: String(process.env.TT_DNS_SERVERS || "")
       .split(",")
       .map((s) => s.trim())
       .filter(Boolean),
@@ -44,6 +67,58 @@ function firstData(payload) {
   return data || payload || {};
 }
 
+function parseBool(value) {
+  if (typeof value === "boolean") return value;
+  const text = String(value || "").trim().toLowerCase();
+  if (["true", "1", "yes", "y"].includes(text)) return true;
+  if (["false", "0", "no", "n"].includes(text)) return false;
+  return false;
+}
+
+function parseNumber(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : NaN;
+}
+
+function accountNumberFromEntry(entry) {
+  if (!entry || typeof entry !== "object") return "";
+  const acct = entry.account && typeof entry.account === "object" ? entry.account : entry;
+  return String(acct["account-number"] || acct.account_number || "").trim();
+}
+
+function authorityFromEntry(entry) {
+  if (!entry || typeof entry !== "object") return "";
+  const acct = entry.account && typeof entry.account === "object" ? entry.account : entry;
+  return String(
+    entry["authority-level"] ||
+      entry.authority_level ||
+      acct["authority-level"] ||
+      acct.authority_level ||
+      ""
+  )
+    .trim()
+    .toLowerCase();
+}
+
+function isClosedAccount(entry) {
+  if (!entry || typeof entry !== "object") return false;
+  const acct = entry.account && typeof entry.account === "object" ? entry.account : entry;
+  return parseBool(acct["is-closed"] ?? acct.is_closed ?? entry["is-closed"] ?? entry.is_closed);
+}
+
+function authorityRank(level) {
+  switch (String(level || "").toLowerCase()) {
+    case "owner":
+      return 1;
+    case "trade-only":
+      return 2;
+    case "read-only":
+      return 3;
+    default:
+      return 99;
+  }
+}
+
 export class TastytradeClient {
   constructor() {
     this.creds = loadCredentials();
@@ -53,11 +128,16 @@ export class TastytradeClient {
     this.requestTimeoutMs = this.creds.requestTimeoutMs;
     this.forceIpv4 = this.creds.forceIpv4;
     this.tlsInsecure = this.creds.tlsInsecure;
-    this.resolver = new dns.Resolver();
-    if (this.creds.dnsServers.length) {
-      this.resolver.setServers(this.creds.dnsServers);
+    this.resolver = null;
+    this.lookup = undefined;
+    if (this.creds.customDnsLookup) {
+      this.resolver = new dns.Resolver();
+      if (this.creds.dnsServers.length) {
+        this.resolver.setServers(this.creds.dnsServers);
+      }
+      this.lookup = this.createLookup();
     }
-    this.lookup = this.createLookup();
+    this.accountResolution = null;
   }
 
   createLookup() {
@@ -82,12 +162,12 @@ export class TastytradeClient {
           return;
         }
 
-        this.resolver.resolve4(hostname, (resolveErr, records) => {
+        this.resolver?.resolve4(hostname, (resolveErr, records) => {
           if (!resolveErr && records?.length) {
             onResolved(null, records, 4);
             return;
           }
-          this.resolver.resolve6(hostname, (resolveErr6, records6) => onResolved(resolveErr6, records6, 6));
+          this.resolver?.resolve6(hostname, (resolveErr6, records6) => onResolved(resolveErr6, records6, 6));
         });
       });
     };
@@ -96,6 +176,14 @@ export class TastytradeClient {
   async request(url, { method = "GET", headers = {}, body = "" } = {}) {
     const attempts = this.forceIpv4 ? [4, 0] : [0];
     let lastError = "";
+    const normalizedBody = typeof body === "string" ? body : String(body || "");
+    const baseHeaders = { ...headers };
+    if (!hasHeader(baseHeaders, "User-Agent")) {
+      baseHeaders["User-Agent"] = this.creds.userAgent;
+    }
+    if (normalizedBody && !Object.keys(baseHeaders).some((k) => k.toLowerCase() === "content-length")) {
+      baseHeaders["Content-Length"] = Buffer.byteLength(normalizedBody).toString();
+    }
 
     for (const family of attempts) {
       try {
@@ -108,12 +196,12 @@ export class TastytradeClient {
               port: u.port || 443,
               path: `${u.pathname}${u.search}`,
               method,
-              headers,
+              headers: baseHeaders,
               timeout: this.requestTimeoutMs,
               family,
               servername: u.hostname,
               rejectUnauthorized: !this.tlsInsecure,
-              lookup: this.lookup,
+              ...(this.lookup ? { lookup: this.lookup } : {}),
             },
             (res) => {
               const chunks = [];
@@ -121,6 +209,7 @@ export class TastytradeClient {
               res.on("end", () => {
                 resolve({
                   status: res.statusCode || 0,
+                  contentType: String(res.headers["content-type"] || "").toLowerCase(),
                   text: Buffer.concat(chunks).toString("utf-8"),
                 });
               });
@@ -129,7 +218,7 @@ export class TastytradeClient {
 
           req.on("timeout", () => req.destroy(new Error("request_timeout")));
           req.on("error", reject);
-          if (body) req.write(body);
+          if (normalizedBody) req.write(normalizedBody);
           req.end();
         });
         return result;
@@ -153,14 +242,14 @@ export class TastytradeClient {
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         refreshError = message;
-        if (!this.creds.username || !this.creds.password) {
+        if (!this.creds.legacyLoginEnabled || !this.creds.username || !this.creds.password) {
           throw new Error(`OAuth refresh failed (${message}). Check TT_REFRESH_TOKEN / TT_CLIENT_* values.`);
         }
       }
     }
 
-    if (!this.creds.username || !this.creds.password) {
-      throw new Error("No TT_ACCESS_TOKEN or TT_REFRESH_TOKEN found, and legacy username/password login is unavailable.");
+    if (!this.creds.legacyLoginEnabled || !this.creds.username || !this.creds.password) {
+      throw new Error("No usable auth credentials found. Provide TT_ACCESS_TOKEN, or TT_REFRESH_TOKEN (+TT_CLIENT_SECRET), or TT_USERNAME/TT_PASSWORD.");
     }
 
     try {
@@ -177,40 +266,46 @@ export class TastytradeClient {
   }
 
   async authenticateWithRefreshToken() {
-    const tokenUrls = [
-      this.creds.oauthTokenUrl,
-      `${this.creds.baseUrl}/oauth/token`,
-      "https://api.tastytrade.com/oauth/token",
-      "https://api.tastyworks.com/oauth/token",
-    ];
+    const tokenUrls = this.oauthTokenUrls();
     const errors = [];
+    const hasSecret = Boolean(this.creds.clientSecret);
+    const hasClientPair = Boolean(this.creds.clientId && this.creds.clientSecret);
 
-    for (const tokenUrl of [...new Set(tokenUrls)]) {
-      const bodies = [
-        new URLSearchParams({
+    if (!this.creds.refreshToken) {
+      throw new Error("TT_REFRESH_TOKEN is missing");
+    }
+    if (!hasSecret && !hasClientPair) {
+      throw new Error("TT_REFRESH_TOKEN provided without TT_CLIENT_SECRET");
+    }
+
+    for (const tokenUrl of tokenUrls) {
+      const attempts = [];
+      if (hasSecret) {
+        const body = new URLSearchParams({
           grant_type: "refresh_token",
           refresh_token: this.creds.refreshToken,
           client_secret: this.creds.clientSecret,
-        }),
-        new URLSearchParams({
-          grant_type: "refresh_token",
-          refresh_token: this.creds.refreshToken,
-          client_id: this.creds.clientId,
-          client_secret: this.creds.clientSecret,
-        }),
-        new URLSearchParams({
-          grant_type: "refresh_token",
-          refresh_token: this.creds.refreshToken,
-        }),
-      ];
+        });
+        if (this.creds.clientId) body.set("client_id", this.creds.clientId);
+        attempts.push({ body, basic: false });
+      }
+      if (hasClientPair) {
+        attempts.push({
+          body: new URLSearchParams({
+            grant_type: "refresh_token",
+            refresh_token: this.creds.refreshToken,
+          }),
+          basic: true,
+        });
+      }
 
-      for (const body of bodies) {
-        const needsBasicAuth = !String(body).includes("client_secret=");
+      for (const attempt of attempts) {
         const headers = {
           Accept: "application/json",
+          "User-Agent": "options-portfolio-monitor/1.0",
           "Content-Type": "application/x-www-form-urlencoded",
         };
-        if (needsBasicAuth) {
+        if (attempt.basic) {
           headers.Authorization = `Basic ${Buffer.from(`${this.creds.clientId}:${this.creds.clientSecret}`).toString("base64")}`;
         }
         let resp;
@@ -218,7 +313,7 @@ export class TastytradeClient {
           resp = await this.request(tokenUrl, {
             method: "POST",
             headers,
-            body: String(body),
+            body: String(attempt.body),
           });
         } catch (error) {
           const msg = error instanceof Error ? error.message : String(error);
@@ -239,6 +334,7 @@ export class TastytradeClient {
         }
         if (json?.access_token) {
           this.accessToken = json.access_token;
+          this.authMode = "oauth_refresh_token";
           return this.accessToken;
         }
         errors.push(`${tokenUrl} -> no access_token in response`);
@@ -249,39 +345,47 @@ export class TastytradeClient {
   }
 
   async authenticateWithPasswordGrant() {
-    const tokenUrls = [
-      this.creds.oauthTokenUrl,
-      `${this.creds.baseUrl}/oauth/token`,
-      "https://api.tastytrade.com/oauth/token",
-      "https://api.tastyworks.com/oauth/token",
-    ];
+    const tokenUrls = this.oauthTokenUrls();
     const errors = [];
 
-    for (const tokenUrl of [...new Set(tokenUrls.filter(Boolean))]) {
+    for (const tokenUrl of tokenUrls) {
       const attempts = [
-        {
-          body: new URLSearchParams({
-            grant_type: "password",
-            username: this.creds.username,
-            password: this.creds.password,
-            client_id: this.creds.clientId,
-            client_secret: this.creds.clientSecret,
-          }),
-          basic: false,
-        },
-        {
-          body: new URLSearchParams({
-            grant_type: "password",
-            username: this.creds.username,
-            password: this.creds.password,
-          }),
-          basic: true,
-        },
+        ...(this.creds.clientSecret
+          ? [
+              {
+                body: new URLSearchParams({
+                  grant_type: "password",
+                  username: this.creds.username,
+                  password: this.creds.password,
+                  ...(this.creds.clientId ? { client_id: this.creds.clientId } : {}),
+                  client_secret: this.creds.clientSecret,
+                }),
+                basic: false,
+              },
+            ]
+          : []),
+        ...(this.creds.clientId && this.creds.clientSecret
+          ? [
+              {
+                body: new URLSearchParams({
+                  grant_type: "password",
+                  username: this.creds.username,
+                  password: this.creds.password,
+                }),
+                basic: true,
+              },
+            ]
+          : []),
       ];
+
+      if (!attempts.length) {
+        continue;
+      }
 
       for (const attempt of attempts) {
         const headers = {
           Accept: "application/json",
+          "User-Agent": "options-portfolio-monitor/1.0",
           "Content-Type": "application/x-www-form-urlencoded",
         };
         if (attempt.basic) {
@@ -314,6 +418,7 @@ export class TastytradeClient {
         }
         if (json?.access_token) {
           this.accessToken = json.access_token;
+          this.authMode = "oauth_password_grant";
           return this.accessToken;
         }
         errors.push(`${tokenUrl} -> no access_token in response`);
@@ -363,11 +468,46 @@ export class TastytradeClient {
       throw new Error("legacy_session_failed: no session token");
     }
     this.accessToken = token;
+    this.authMode = "legacy_session";
     return this.accessToken;
+  }
+
+  oauthTokenUrls() {
+    const candidates = [
+      this.creds.oauthTokenUrl,
+      `${this.creds.baseUrl}/oauth/token`,
+      "https://api.tastytrade.com/oauth/token",
+      "https://api.tastyworks.com/oauth/token",
+    ];
+    const out = [];
+    for (const candidate of candidates) {
+      const text = String(candidate || "").trim();
+      if (!text) continue;
+      try {
+        const parsed = new URL(text);
+        if (parsed.protocol !== "https:") continue;
+        out.push(parsed.toString().replace(/\/$/, ""));
+      } catch {
+        // ignore invalid configured URLs
+      }
+    }
+    return [...new Set(out)];
+  }
+
+  authHeaderValue() {
+    if (!this.accessToken) return "";
+    return `Bearer ${this.accessToken}`;
+  }
+
+  assertBearerToken() {
+    if (!this.accessToken || typeof this.accessToken !== "string" || this.accessToken.length < 20) {
+      throw new Error("[TT] Missing or invalid access token. Cannot call API.");
+    }
   }
 
   async apiGet(pathname, params = null, allowRetry = true) {
     await this.authenticate();
+    this.assertBearerToken();
     const url = new URL(`${this.creds.baseUrl}${pathname}`);
     if (params) {
       for (const [key, value] of Object.entries(params)) {
@@ -378,11 +518,15 @@ export class TastytradeClient {
     const resp = await this.request(url.toString(), {
       method: "GET",
       headers: {
-        Authorization: `Bearer ${this.accessToken}`,
+        Authorization: this.authHeaderValue(),
         Accept: "application/json",
+        ...(this.creds.acceptVersion ? { "Accept-Version": this.creds.acceptVersion } : {}),
       },
     });
 
+    if (resp.status === 401 && resp.contentType.includes("text/html")) {
+      throw new Error("[TT] 401 returned HTML. Likely wrong TT_BASE_URL or proxy routing.");
+    }
     if (resp.status === 401 && allowRetry) {
       this.accessToken = "";
       await this.authenticate();
@@ -391,7 +535,9 @@ export class TastytradeClient {
 
     if (resp.status >= 400) {
       const text = resp.text;
-      throw new Error(`GET ${pathname} failed: ${resp.status} ${text.slice(0, 200)}`);
+      throw new Error(
+        `[TT] Request failed ${resp.status} ${url.toString()} content-type=${resp.contentType || "unknown"} body=${text.slice(0, 240)}`
+      );
     }
 
     try {
@@ -403,17 +549,22 @@ export class TastytradeClient {
 
   async apiPost(pathname, payload = null, allowRetry = true) {
     await this.authenticate();
+    this.assertBearerToken();
     const url = new URL(`${this.creds.baseUrl}${pathname}`);
     const resp = await this.request(url.toString(), {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${this.accessToken}`,
+        Authorization: this.authHeaderValue(),
         Accept: "application/json",
         "Content-Type": "application/json",
+        ...(this.creds.acceptVersion ? { "Accept-Version": this.creds.acceptVersion } : {}),
       },
       body: JSON.stringify(payload || {}),
     });
 
+    if (resp.status === 401 && resp.contentType.includes("text/html")) {
+      throw new Error("[TT] 401 returned HTML. Likely wrong TT_BASE_URL or proxy routing.");
+    }
     if (resp.status === 401 && allowRetry) {
       this.accessToken = "";
       await this.authenticate();
@@ -421,7 +572,9 @@ export class TastytradeClient {
     }
     if (resp.status >= 400) {
       const text = resp.text;
-      throw new Error(`POST ${pathname} failed: ${resp.status} ${text.slice(0, 200)}`);
+      throw new Error(
+        `[TT] Request failed ${resp.status} ${url.toString()} content-type=${resp.contentType || "unknown"} body=${text.slice(0, 240)}`
+      );
     }
     try {
       return JSON.parse(resp.text || "{}");
@@ -432,17 +585,22 @@ export class TastytradeClient {
 
   async apiPut(pathname, payload = null, allowRetry = true) {
     await this.authenticate();
+    this.assertBearerToken();
     const url = new URL(`${this.creds.baseUrl}${pathname}`);
     const resp = await this.request(url.toString(), {
       method: "PUT",
       headers: {
-        Authorization: `Bearer ${this.accessToken}`,
+        Authorization: this.authHeaderValue(),
         Accept: "application/json",
         "Content-Type": "application/json",
+        ...(this.creds.acceptVersion ? { "Accept-Version": this.creds.acceptVersion } : {}),
       },
       body: JSON.stringify(payload || {}),
     });
 
+    if (resp.status === 401 && resp.contentType.includes("text/html")) {
+      throw new Error("[TT] 401 returned HTML. Likely wrong TT_BASE_URL or proxy routing.");
+    }
     if (resp.status === 401 && allowRetry) {
       this.accessToken = "";
       await this.authenticate();
@@ -450,7 +608,9 @@ export class TastytradeClient {
     }
     if (resp.status >= 400) {
       const text = resp.text;
-      throw new Error(`PUT ${pathname} failed: ${resp.status} ${text.slice(0, 200)}`);
+      throw new Error(
+        `[TT] Request failed ${resp.status} ${url.toString()} content-type=${resp.contentType || "unknown"} body=${text.slice(0, 240)}`
+      );
     }
     try {
       return JSON.parse(resp.text || "{}");
@@ -461,14 +621,19 @@ export class TastytradeClient {
 
   async apiDelete(pathname, allowRetry = true) {
     await this.authenticate();
+    this.assertBearerToken();
     const url = new URL(`${this.creds.baseUrl}${pathname}`);
     const resp = await this.request(url.toString(), {
       method: "DELETE",
       headers: {
-        Authorization: `Bearer ${this.accessToken}`,
+        Authorization: this.authHeaderValue(),
         Accept: "application/json",
+        ...(this.creds.acceptVersion ? { "Accept-Version": this.creds.acceptVersion } : {}),
       },
     });
+    if (resp.status === 401 && resp.contentType.includes("text/html")) {
+      throw new Error("[TT] 401 returned HTML. Likely wrong TT_BASE_URL or proxy routing.");
+    }
     if (resp.status === 401 && allowRetry) {
       this.accessToken = "";
       await this.authenticate();
@@ -476,7 +641,9 @@ export class TastytradeClient {
     }
     if (resp.status >= 400) {
       const text = resp.text;
-      throw new Error(`DELETE ${pathname} failed: ${resp.status} ${text.slice(0, 200)}`);
+      throw new Error(
+        `[TT] Request failed ${resp.status} ${url.toString()} content-type=${resp.contentType || "unknown"} body=${text.slice(0, 240)}`
+      );
     }
     try {
       return JSON.parse(resp.text || "{}");
@@ -495,18 +662,30 @@ export class TastytradeClient {
     const accountNumber = await this.resolveAccountNumber();
     const payload = await this.apiGet(`/accounts/${accountNumber}/positions`);
     const data = firstData(payload);
-    return Array.isArray(data) ? data : [];
+    const rows = Array.isArray(data) ? data : [];
+    return rows.filter((row) => {
+      const direction = String(row?.["quantity-direction"] || row?.quantity_direction || "").toLowerCase();
+      if (direction === "zero") return false;
+      const qty = parseNumber(row?.quantity);
+      if (Number.isFinite(qty) && qty === 0) return false;
+      return true;
+    });
   }
 
   async getAccountProfile() {
     try {
-      const payload = await this.apiGet("/customers/me/accounts");
-      const data = firstData(payload);
-      if (!Array.isArray(data)) return null;
-      return data.find((item) => item?.account?.["account-number"] === this.accountNumber) || null;
+      const accountNumber = await this.resolveAccountNumber();
+      const accounts = await this.getCustomerAccounts();
+      return accounts.find((item) => accountNumberFromEntry(item) === accountNumber) || null;
     } catch {
       return null;
     }
+  }
+
+  async getCustomerAccounts() {
+    const payload = await this.apiGet("/customers/me/accounts");
+    const data = firstData(payload);
+    return Array.isArray(data) ? data : [];
   }
 
   async getApiQuoteToken() {
@@ -644,33 +823,68 @@ export class TastytradeClient {
   }
 
   async resolveAccountNumber() {
-    if (this.accountNumber) {
-      try {
-        await this.apiGet(`/accounts/${this.accountNumber}/balances`);
-        return this.accountNumber;
-      } catch {
-        // Continue to discover a valid account.
-      }
+    if (this.accountResolution?.selectedAccountNumber) {
+      this.accountNumber = this.accountResolution.selectedAccountNumber;
+      return this.accountNumber;
     }
 
-    const payload = await this.apiGet("/customers/me/accounts");
-    const data = firstData(payload);
-    if (!Array.isArray(data) || !data.length) {
+    const configured = String(this.accountNumber || "").trim();
+    const data = await this.getCustomerAccounts();
+    if (!Array.isArray(data) || data.length === 0) {
       throw new Error("No accounts were returned by /customers/me/accounts");
     }
 
-    const discovered = data
-      .map((item) => item?.account?.["account-number"] || item?.["account-number"])
-      .filter(Boolean);
+    const normalized = data
+      .map((item) => ({
+        raw: item,
+        accountNumber: accountNumberFromEntry(item),
+        authorityLevel: authorityFromEntry(item),
+        isClosed: isClosedAccount(item),
+      }))
+      .filter((row) => row.accountNumber);
 
-    if (!discovered.length) {
+    if (!normalized.length) {
       throw new Error("Could not resolve account number from customer accounts");
     }
 
-    if (!discovered.includes(this.accountNumber)) {
-      this.accountNumber = discovered[0];
+    const configuredAny = configured ? normalized.find((row) => row.accountNumber === configured) || null : null;
+    const configuredOpen = configured
+      ? normalized.find((row) => row.accountNumber === configured && !row.isClosed) || null
+      : null;
+
+    const openAccounts = normalized.filter((row) => !row.isClosed);
+    const pool = openAccounts.length ? openAccounts : normalized;
+    const selectedFromRank = [...pool].sort((a, b) => {
+      const rankDiff = authorityRank(a.authorityLevel) - authorityRank(b.authorityLevel);
+      if (rankDiff) return rankDiff;
+      return a.accountNumber.localeCompare(b.accountNumber);
+    })[0];
+
+    const selected = configuredOpen || selectedFromRank;
+    if (!selected?.accountNumber) {
+      throw new Error("Could not resolve an eligible account number");
     }
 
+    this.accountNumber = selected.accountNumber;
+    const warning =
+      configured && configured !== selected.accountNumber
+        ? configuredAny
+          ? `Configured account ${configured} is closed/unavailable. Using ${selected.accountNumber}.`
+          : `Configured account ${configured} not found. Using ${selected.accountNumber}.`
+        : null;
+    this.accountResolution = {
+      configuredAccountNumber: configured || null,
+      configuredFound: Boolean(configuredAny),
+      configuredOpen: Boolean(configuredOpen),
+      selectedAccountNumber: selected.accountNumber,
+      selectedAuthorityLevel: selected.authorityLevel || null,
+      selectedIsClosed: Boolean(selected.isClosed),
+      warning,
+    };
     return this.accountNumber;
+  }
+
+  getAccountResolution() {
+    return this.accountResolution;
   }
 }

@@ -1,17 +1,17 @@
 import express from "express";
 import cors from "cors";
-import dotenv from "dotenv";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import crypto from "node:crypto";
 
+import { getTastytradeEnvDiagnostics, loadTastytradeEnv } from "./config/tastytradeEnv.js";
 import { TastytradeClient } from "./lib/tastytradeClient.js";
 import { buildPortfolioReport, getRulesetSha } from "./lib/ruleEngine.js";
 import { LiveQuoteStream } from "./lib/liveQuoteStream.js";
 import { PendingOrdersReviewService } from "./lib/pendingOrdersReview.js";
 
-dotenv.config();
+loadTastytradeEnv();
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const sampleReport = JSON.parse(
@@ -167,6 +167,56 @@ function asFinite(value, fallback = null) {
   return Number.isFinite(n) ? n : fallback;
 }
 
+function firstFiniteNum(...values) {
+  for (const value of values) {
+    if (value === null || value === undefined) continue;
+    if (typeof value === "string" && value.trim() === "") continue;
+    const n = Number(value);
+    if (Number.isFinite(n)) return n;
+  }
+  return null;
+}
+
+function parseStatusFromError(error) {
+  const text = String(error instanceof Error ? error.message : error || "");
+  const match = text.match(/\b(4\d{2}|5\d{2})\b/);
+  return match ? Number(match[1]) : null;
+}
+
+function extractAccountNumber(value) {
+  return String(
+    value?.["account-number"] ||
+      value?.account_number ||
+      ""
+  ).trim();
+}
+
+function normalizeBalances(rawBalances = {}, selectedAccountNumber = "") {
+  const normalized = {
+    "account-number": extractAccountNumber(rawBalances) || selectedAccountNumber || null,
+    "net-liquidating-value": firstFiniteNum(
+      rawBalances["net-liquidating-value"],
+      rawBalances["net-liquidation-value"],
+      rawBalances["net-liq"],
+      rawBalances.net_liq
+    ),
+    "cash-balance": firstFiniteNum(rawBalances["cash-balance"], rawBalances.cash, rawBalances.cash_balance),
+    "equity-buying-power": firstFiniteNum(rawBalances["equity-buying-power"], rawBalances.equity_buying_power),
+    "derivative-buying-power": firstFiniteNum(rawBalances["derivative-buying-power"], rawBalances.derivative_buying_power),
+    "used-derivative-buying-power": firstFiniteNum(rawBalances["used-derivative-buying-power"], rawBalances.used_derivative_buying_power),
+    "pending-cash": firstFiniteNum(rawBalances["pending-cash"], rawBalances.pending_cash),
+    "pending-cash-effect": firstFiniteNum(rawBalances["pending-cash-effect"], rawBalances.pending_cash_effect),
+  };
+
+  // Preserve original keys for downstream compatibility while injecting parsed numeric sources.
+  return {
+    ...rawBalances,
+    ...Object.fromEntries(
+      Object.entries(normalized).map(([k, v]) => [k, v === null ? rawBalances[k] ?? null : v])
+    ),
+  };
+}
+
 function clamp01(value) {
   if (!Number.isFinite(value)) return null;
   return Math.max(0, Math.min(1, value));
@@ -180,12 +230,17 @@ function ensureDynamicLimits(report) {
   const status = String(report?.portfolio?.status || "").toUpperCase();
   const bprUsedPct = asFinite(report?.account?.bpr_used_pct_netliq, null);
   const bprMaxPct = status === "RED" ? 0.5 : 0.6;
-  const deltaAbsLimit = Number.isFinite(netLiq) ? Math.max(8, netLiq * 0.0004) : null;
+  const deltaAbsLimit = Number.isFinite(netLiq) && netLiq > 0 ? Math.max(8, netLiq * 0.0004) : null;
   const thetaBandMinPct = 0.001;
   const thetaBandMaxPct = 0.003;
+  const thetaRatio = Number.isFinite(netLiq) && Number.isFinite(netTheta) && netLiq > 0 ? netTheta / netLiq : null;
+  const thetaBandUsdMin = Number.isFinite(netLiq) && netLiq > 0 ? netLiq * thetaBandMinPct : 0;
+  const thetaBandUsdMax = Number.isFinite(netLiq) && netLiq > 0 ? netLiq * thetaBandMaxPct : 0;
+  const thetaHardUsd = Number.isFinite(netLiq) && netLiq > 0 ? netLiq * 0.006 : 0;
+
   return {
     risk_mode: status === "RED" ? "DEFENSIVE" : "NORMAL",
-    volatility_regime: "NORMAL",
+    volatility_regime: Number.isFinite(netLiq) && netLiq > 0 ? "NORMAL" : "UNKNOWN",
     avg_entry_ivr: null,
     bpr_max_pct: bprMaxPct,
     bpr_watch_pct: bprMaxPct - 0.1,
@@ -196,18 +251,18 @@ function ensureDynamicLimits(report) {
     dte_prepare_max: 25,
     dte_hard_min: 21,
     theta: {
-      zone: "MODERATE",
-      ratio: Number.isFinite(netLiq) && Number.isFinite(netTheta) && netLiq > 0 ? netTheta / netLiq : null,
+      zone: Number.isFinite(netLiq) && netLiq > 0 ? "MODERATE" : "N/A",
+      ratio: thetaRatio,
       band_pct: { min: thetaBandMinPct, max: thetaBandMaxPct },
       band_usd: {
-        min: Number.isFinite(netLiq) ? netLiq * thetaBandMinPct : null,
-        max: Number.isFinite(netLiq) ? netLiq * thetaBandMaxPct : null,
+        min: thetaBandUsdMin,
+        max: thetaBandUsdMax,
       },
       hard_pct: 0.006,
-      hard_usd: Number.isFinite(netLiq) ? netLiq * 0.006 : null,
+      hard_usd: thetaHardUsd,
       realized_capture_factor: 0.25,
       estimated_realized_usd_per_day:
-        Number.isFinite(netTheta) ? netTheta * 0.25 : null,
+        Number.isFinite(netTheta) ? netTheta * 0.25 : 0,
       theta_per_bpr: Number.isFinite(netTheta) && Number.isFinite(bprUsedPct) && Number.isFinite(netLiq) && bprUsedPct > 0
         ? netTheta / (bprUsedPct * netLiq)
         : null,
@@ -250,13 +305,14 @@ function buildGuardrails(report, fetchState = "OK") {
   const fetchFailed = fetchState === "FAILED";
   const deltaLimit = asFinite(dynamic?.delta_abs_limit, null);
   const deltaWatch = asFinite(dynamic?.delta_watch_abs, null);
-  const absDelta = Number.isFinite(delta) ? Math.abs(delta) : null;
+  const deltaCurrent = hasPositions ? delta : 0;
+  const absDelta = Number.isFinite(deltaCurrent) ? Math.abs(deltaCurrent) : null;
   rows.push({
     id: "portfolio_delta",
     label: "Portfolio Delta",
-    currentValue: delta,
+    currentValue: deltaCurrent,
     unit: "abs",
-    status: fetchFailed || !Number.isFinite(delta) || !Number.isFinite(deltaLimit)
+    status: fetchFailed || !hasPositions || !Number.isFinite(deltaCurrent) || !Number.isFinite(deltaLimit)
       ? "NA"
       : absDelta > deltaLimit
         ? "FAIL"
@@ -265,8 +321,8 @@ function buildGuardrails(report, fetchState = "OK") {
           : "PASS",
     target: Number.isFinite(deltaLimit) ? { max: deltaLimit } : null,
     proximity: Number.isFinite(absDelta) && Number.isFinite(deltaLimit) && deltaLimit > 0 ? clamp01(absDelta / deltaLimit) : null,
-    reason: !hasPositions && Number.isFinite(delta) ? "Cash-only directional exposure." : "Directional exposure vs dynamic envelope.",
-    dependenciesMissing: !(Number.isFinite(delta) && Number.isFinite(deltaLimit)),
+    reason: !hasPositions ? "N/A (no positions)." : "Directional exposure vs dynamic envelope.",
+    dependenciesMissing: !hasPositions || !(Number.isFinite(deltaCurrent) && Number.isFinite(deltaLimit)),
   });
 
   const bprMax = asFinite(dynamic?.bpr_max_pct, null);
@@ -291,24 +347,25 @@ function buildGuardrails(report, fetchState = "OK") {
 
   const shortWatch = asFinite(dynamic?.short_delta_watch, null);
   const shortHard = asFinite(dynamic?.short_delta_act_now, null);
+  const shortDeltaCurrent = hasPositions ? maxShortDelta : 0;
   rows.push({
     id: "max_short_delta",
     label: "Max Short Delta",
-    currentValue: maxShortDelta,
+    currentValue: shortDeltaCurrent,
     unit: "abs",
-    status: fetchFailed || !Number.isFinite(maxShortDelta) || !Number.isFinite(shortHard)
+    status: fetchFailed || !hasPositions || !Number.isFinite(shortDeltaCurrent) || !Number.isFinite(shortHard)
       ? "NA"
-      : maxShortDelta > shortHard
+      : shortDeltaCurrent > shortHard
         ? "FAIL"
-        : Number.isFinite(shortWatch) && maxShortDelta >= shortWatch
+        : Number.isFinite(shortWatch) && shortDeltaCurrent >= shortWatch
           ? "WATCH"
           : "PASS",
     target: Number.isFinite(shortHard)
       ? { max: shortHard, watch: Number.isFinite(shortWatch) ? shortWatch : null }
       : null,
-    proximity: Number.isFinite(maxShortDelta) && Number.isFinite(shortHard) && shortHard > 0 ? clamp01(maxShortDelta / shortHard) : null,
-    reason: hasPositions ? "Short-leg touch risk proxy." : "No short option exposure.",
-    dependenciesMissing: !(Number.isFinite(maxShortDelta) && Number.isFinite(shortHard)),
+    proximity: Number.isFinite(shortDeltaCurrent) && Number.isFinite(shortHard) && shortHard > 0 ? clamp01(shortDeltaCurrent / shortHard) : null,
+    reason: hasPositions ? "Short-leg touch risk proxy." : "N/A (no positions).",
+    dependenciesMissing: !hasPositions || !(Number.isFinite(shortDeltaCurrent) && Number.isFinite(shortHard)),
   });
 
   const dteHardMin = asFinite(dynamic?.dte_hard_min, null);
@@ -339,33 +396,34 @@ function buildGuardrails(report, fetchState = "OK") {
   const thetaBandMin = asFinite(dynamic?.theta?.band_usd?.min, null);
   const thetaBandMax = asFinite(dynamic?.theta?.band_usd?.max, null);
   const thetaHard = asFinite(dynamic?.theta?.hard_usd, null);
-  const thetaProximity = Number.isFinite(theta) && Number.isFinite(thetaBandMin) && Number.isFinite(thetaBandMax)
-    ? theta < thetaBandMin
-      ? clamp01(theta / thetaBandMin)
-      : theta <= thetaBandMax
-        ? clamp01(theta / thetaBandMax)
+  const thetaCurrent = hasPositions ? theta : 0;
+  const thetaProximity = Number.isFinite(thetaCurrent) && Number.isFinite(thetaBandMin) && Number.isFinite(thetaBandMax)
+    ? thetaCurrent < thetaBandMin
+      ? clamp01(thetaCurrent / thetaBandMin)
+      : thetaCurrent <= thetaBandMax
+        ? clamp01(thetaCurrent / thetaBandMax)
         : Number.isFinite(thetaHard) && thetaHard > 0
-          ? clamp01(theta / thetaHard)
+          ? clamp01(thetaCurrent / thetaHard)
           : null
     : null;
   rows.push({
     id: "net_theta",
     label: "Net Theta / Day",
-    currentValue: theta,
+    currentValue: thetaCurrent,
     unit: "$",
-    status: fetchFailed || !Number.isFinite(theta) || !Number.isFinite(thetaBandMin) || !Number.isFinite(thetaBandMax)
+    status: fetchFailed || !hasPositions || !Number.isFinite(thetaCurrent) || !Number.isFinite(thetaBandMin) || !Number.isFinite(thetaBandMax)
       ? "NA"
-      : Number.isFinite(thetaHard) && theta > thetaHard
+      : Number.isFinite(thetaHard) && thetaCurrent > thetaHard
         ? "FAIL"
-        : theta < thetaBandMin || theta > thetaBandMax
+        : thetaCurrent < thetaBandMin || thetaCurrent > thetaBandMax
           ? "WATCH"
           : "PASS",
     target: Number.isFinite(thetaBandMin) && Number.isFinite(thetaBandMax)
       ? { range: { min: thetaBandMin, max: thetaBandMax }, max: thetaHard }
       : null,
     proximity: thetaProximity,
-    reason: hasPositions ? "Income engine output vs volatility-adjusted band." : "Cash-only theta exposure.",
-    dependenciesMissing: !(Number.isFinite(theta) && Number.isFinite(thetaBandMin) && Number.isFinite(thetaBandMax)),
+    reason: hasPositions ? "Income engine output vs volatility-adjusted band." : "N/A (no positions).",
+    dependenciesMissing: !hasPositions || !(Number.isFinite(thetaCurrent) && Number.isFinite(thetaBandMin) && Number.isFinite(thetaBandMax)),
   });
 
   return rows;
@@ -381,6 +439,9 @@ function makeUnknownBaseReport(mode, errorMessage = "") {
       bpr_used_usd: null,
       bpr_used_pct_netliq: null,
       drawdown_pct_from_peak: null,
+      option_bp_usd: null,
+      stock_bp_usd: null,
+      option_bp_used_usd: null,
     },
     portfolio: {
       health_score: null,
@@ -400,7 +461,7 @@ function makeUnknownBaseReport(mode, errorMessage = "") {
     tickers: [],
     pendingOrdersReview: {
       lastPulled: null,
-      pendingCount: 0,
+      pendingCount: null,
       pendingOrdersTop5: [],
       pendingOrdersAll: [],
     },
@@ -418,7 +479,7 @@ function makeUnknownBaseReport(mode, errorMessage = "") {
     errors: errorMessage ? [errorMessage] : [],
   };
   unknown.guardrails = buildGuardrails(unknown, "FAILED");
-  unknown.guardrails_note = "No open positions. Guardrails reflect cash-only state.";
+  unknown.guardrails_note = "Data unavailable. Guardrails could not be evaluated.";
   unknown.positions = [];
   unknown.ordersPending = [];
   unknown.meta = {
@@ -451,6 +512,9 @@ function withDashboardContract(baseReport, { mode, fetchState, errors = [] } = {
       bpr_used_usd: null,
       bpr_used_pct_netliq: null,
       drawdown_pct_from_peak: null,
+      option_bp_usd: null,
+      stock_bp_usd: null,
+      option_bp_used_usd: null,
     };
     report.portfolio = {
       ...(report.portfolio || {}),
@@ -546,6 +610,18 @@ app.get("/api/health", (_req, res) => {
   res.json({ status: "ok", now: new Date().toISOString() });
 });
 
+app.get("/api/debug/tt-auth", (_req, res) => {
+  try {
+    const diagnostics = getTastytradeEnvDiagnostics();
+    res.json({
+      ok: true,
+      ...diagnostics,
+    });
+  } catch (error) {
+    res.status(500).json({ ok: false, error: error instanceof Error ? error.message : String(error) });
+  }
+});
+
 app.get("/api/report", async (req, res) => {
   const mode = normalizeMode(req.query.mode);
   if (mode === "demo") {
@@ -557,13 +633,18 @@ app.get("/api/report", async (req, res) => {
   try {
     const { report, meta } = await computeLiveReport();
     const sectionErrors = Object.values(meta?.section_errors || {}).filter(Boolean);
+    const fetchState = meta?.fetch_state || (report?.partial ? "PARTIAL" : "OK");
     const contract = withDashboardContract(report, {
       mode: "live",
-      fetchState: report?.partial ? "PARTIAL" : "OK",
+      fetchState,
       errors: sectionErrors,
     });
-    lastGoodLiveReport = contract;
-    lastError = "";
+    if (String(fetchState).toUpperCase() === "FAILED") {
+      lastError = contract.errors?.[0] || "Live data unavailable";
+    } else {
+      lastGoodLiveReport = contract;
+      lastError = "";
+    }
     return res.json(contract);
   } catch (error) {
     const message = error instanceof Error ? error.message : "unknown error";
@@ -1122,30 +1203,125 @@ async function computeLiveReport() {
   const client = new TastytradeClient();
   await client.authenticate();
   const resolvedAccount = await client.resolveAccountNumber();
+  const accountResolution = client.getAccountResolution?.() || null;
   const missingSections = [];
   const sectionErrors = {};
+  const endpointDiagnostics = {};
   const now = new Date();
 
-  async function safeFetch(section, fn, fallback) {
+  async function safeFetch(section, pathLabel, fn, fallback) {
+    const started = Date.now();
     try {
       const data = await fn();
+      endpointDiagnostics[section] = {
+        path: pathLabel,
+        status: 200,
+        ok: true,
+        duration_ms: Date.now() - started,
+        error: null,
+      };
       return data;
     } catch (error) {
       missingSections.push(section);
-      sectionErrors[section] = error instanceof Error ? error.message : String(error);
+      const errorText = error instanceof Error ? error.message : String(error);
+      sectionErrors[section] = errorText;
+      endpointDiagnostics[section] = {
+        path: pathLabel,
+        status: parseStatusFromError(error),
+        ok: false,
+        duration_ms: Date.now() - started,
+        error: errorText,
+      };
       return fallback;
     }
   }
 
-  const [balances, positions, accountProfile, tradingStatus, marginReport, currentSession, nextSession] = await Promise.all([
-    safeFetch("balances", () => client.getBalances(), {}),
-    safeFetch("positions", () => client.getPositions(), []),
-    safeFetch("account_profile", () => client.getAccountProfile(), null),
-    safeFetch("trading_status", () => client.getTradingStatus(), null),
-    safeFetch("margin_requirements", () => client.getMarginRequirementsReport(), null),
-    safeFetch("market_time_current", () => client.getCurrentEquitySession(), null),
-    safeFetch("market_time_next", () => client.getNextEquitySession(), null),
+  const [balancesRaw, positions, accountProfile, tradingStatus, marginReport, currentSession, nextSession] = await Promise.all([
+    safeFetch("balances", `/accounts/${resolvedAccount}/balances`, () => client.getBalances(), {}),
+    safeFetch("positions", `/accounts/${resolvedAccount}/positions`, () => client.getPositions(), []),
+    safeFetch("account_profile", "/customers/me/accounts", () => client.getAccountProfile(), null),
+    safeFetch("trading_status", `/accounts/${resolvedAccount}/trading-status`, () => client.getTradingStatus(), null),
+    safeFetch("margin_requirements", `/margin/accounts/${resolvedAccount}/requirements`, () => client.getMarginRequirementsReport(), null),
+    safeFetch("market_time_current", "/market-time/equities/sessions/current", () => client.getCurrentEquitySession(), null),
+    safeFetch("market_time_next", "/market-time/equities/sessions/next", () => client.getNextEquitySession(), null),
   ]);
+  const balances = normalizeBalances(balancesRaw || {}, resolvedAccount);
+  const balancesAccountNumber = extractAccountNumber(balances);
+  const accountResolutionWarning = accountResolution?.warning ? String(accountResolution.warning) : "";
+  const balancesReady =
+    !missingSections.includes("balances") &&
+    (!balancesAccountNumber || balancesAccountNumber === resolvedAccount);
+  if (!balancesReady) {
+    if (!missingSections.includes("balances")) {
+      missingSections.push("balances");
+      sectionErrors.balances = `Balances account mismatch. expected=${resolvedAccount} actual=${balancesAccountNumber || "unknown"}`;
+    }
+    const failureMessage = `Live balances unavailable for selected account ${resolvedAccount}. ${
+      sectionErrors.balances || "Check account mapping and credentials."
+    }`;
+    const failedReport = makeUnknownBaseReport("live", failureMessage);
+    failedReport.account.selected_account_number = resolvedAccount;
+    failedReport.account.selected_account_warning = accountResolutionWarning || null;
+    failedReport.account_resolution = accountResolution;
+    failedReport.missing_sections = [...new Set([...(failedReport.missing_sections || []), ...missingSections])];
+    failedReport.data_quality = {
+      ...(failedReport.data_quality || {}),
+      missing_sections: [...new Set([...(failedReport.data_quality?.missing_sections || []), ...missingSections])],
+    };
+    failedReport.errors = [
+      ...(Array.isArray(failedReport.errors) ? failedReport.errors : []),
+      ...(accountResolutionWarning ? [accountResolutionWarning] : []),
+    ];
+    failedReport.debug = {
+      selectedAccountNumber: resolvedAccount,
+      accountResolution,
+      endpoints: endpointDiagnostics,
+      balancesParsed: {
+        netLiq: firstFiniteNum(balances["net-liquidating-value"], balances["net-liquidation-value"], balances["net-liq"]),
+        cash: firstFiniteNum(balances["cash-balance"]),
+        equityBP: firstFiniteNum(balances["equity-buying-power"]),
+        derivativeBP: firstFiniteNum(balances["derivative-buying-power"]),
+        usedDerivativeBP: firstFiniteNum(balances["used-derivative-buying-power"]),
+        pendingCash: firstFiniteNum(balances["pending-cash"]),
+        pendingCashEffect: firstFiniteNum(balances["pending-cash-effect"]),
+      },
+      openPositionsCount: 0,
+      tradingStatusSummary: {
+        is_closing_only: Boolean(tradingStatus?.["is-closing-only"] ?? tradingStatus?.is_closing_only),
+        is_frozen: Boolean(tradingStatus?.["is-frozen"] ?? tradingStatus?.is_frozen),
+        has_margin_call: Boolean(
+          tradingStatus?.["is-in-margin-call"] ??
+            tradingStatus?.is_in_margin_call ??
+            tradingStatus?.["is-in-maintenance-call"] ??
+            tradingStatus?.is_in_maintenance_call
+        ),
+      },
+    };
+    const failedMeta = {
+      account_number: resolvedAccount,
+      positions_count: 0,
+      auth_mode: client.authMode,
+      account_profile_found: Boolean(accountProfile),
+      trading_status: tradingStatus,
+      margin_requirements_report: marginReport,
+      market_session: deriveSessionContext(currentSession, nextSession),
+      stream_connected: liveQuoteStream.connected,
+      stream_last_tick_at: streamLastTickAt,
+      live_quotes: liveQuoteStream.quoteMap.size,
+      bundle_id: null,
+      evaluation_id: null,
+      report_version: lastGoodLiveReport?.report_version || reportVersion,
+      section_errors: sectionErrors,
+      partial: false,
+      fetch_state: "FAILED",
+      selected_account_number: resolvedAccount,
+      account_resolution: accountResolution,
+      account_resolution_warning: accountResolutionWarning || null,
+      endpoint_diagnostics: endpointDiagnostics,
+    };
+    return { report: failedReport, meta: failedMeta };
+  }
+
   const underlyings = [
     ...new Set(
       (positions || [])
@@ -1153,8 +1329,8 @@ async function computeLiveReport() {
         .filter(Boolean)
     ),
   ];
-  const marketMetrics = await safeFetch("market_metrics", () => client.getMarketMetrics(underlyings), []);
-  const eventsBySymbol = await safeFetch("events", () => buildEventsBySymbol(client, underlyings), new Map());
+  const marketMetrics = await safeFetch("market_metrics", "/market-metrics", () => client.getMarketMetrics(underlyings), []);
+  const eventsBySymbol = await safeFetch("events", "/market-metrics/historic-corporate-events/*", () => buildEventsBySymbol(client, underlyings), new Map());
 
   let metricsBySymbol = new Map();
   let quoteSymbols = [];
@@ -1162,9 +1338,24 @@ async function computeLiveReport() {
     const streamSetup = await bootstrapQuoteStream(client, positions || [], marketMetrics || []);
     metricsBySymbol = streamSetup.metricsBySymbol || new Map();
     quoteSymbols = streamSetup.quoteSymbols || [];
+    endpointDiagnostics.quote_stream = {
+      path: "/api-quote-tokens + dxlink",
+      status: 200,
+      ok: true,
+      duration_ms: null,
+      error: null,
+    };
   } catch (error) {
     missingSections.push("quote_stream");
-    sectionErrors.quote_stream = error instanceof Error ? error.message : String(error);
+    const errorText = error instanceof Error ? error.message : String(error);
+    sectionErrors.quote_stream = errorText;
+    endpointDiagnostics.quote_stream = {
+      path: "/api-quote-tokens + dxlink",
+      status: null,
+      ok: false,
+      duration_ms: null,
+      error: errorText,
+    };
   }
 
   const liveEnriched = enrichPositionsWithLiveMoves(positions || [], liveQuoteStream.quoteMap, metricsBySymbol);
@@ -1175,9 +1366,13 @@ async function computeLiveReport() {
 
   const quoteAgeSeconds = quoteStalenessSeconds();
   const greeksAgeMinutes = quoteAgeSeconds / 60;
+  const liveFetchState =
+    missingSections.includes("positions") || missingSections.length > 0
+      ? "PARTIAL"
+      : "OK";
   const dataQualityInput = {
     stale_quotes: Number.isFinite(quoteAgeSeconds) ? quoteAgeSeconds > QUOTE_STALE_SEC : true,
-    missing_greeks: (enrichedPositions || []).some(
+    missing_greeks: (enrichedPositions || []).length > 0 && (enrichedPositions || []).some(
       (p) => !Number.isFinite(Number(p.delta)) || !Number.isFinite(Number(p.theta)) || !Number.isFinite(Number(p.gamma))
     ),
     positions_incomplete: (enrichedPositions || []).some((p) => !p.symbol || !(p["expiration-date"] || p["expires-at"])),
@@ -1191,6 +1386,8 @@ async function computeLiveReport() {
   const evaluationBundle = {
     ruleset_sha: RULESET_SHA,
     account_number: resolvedAccount,
+    account_resolution: accountResolution,
+    account_resolution_warning: accountResolutionWarning || null,
     balances: balances || {},
     positions: (enrichedPositions || []).slice().sort((a, b) => String(a.symbol || "").localeCompare(String(b.symbol || ""))),
     market_metrics: (marketMetrics || []).slice().sort((a, b) => String(a.symbol || "").localeCompare(String(b.symbol || ""))),
@@ -1199,6 +1396,8 @@ async function computeLiveReport() {
       .sort((a, b) => a.symbol.localeCompare(b.symbol)),
     quote_symbols: quoteSymbols.slice().sort(),
     section_errors: sectionErrors,
+    endpoint_diagnostics: endpointDiagnostics,
+    fetch_state: liveFetchState,
   };
   const bundleId = buildBundleId(evaluationBundle);
   const evaluationId = buildEvaluationId(bundleId);
@@ -1217,7 +1416,7 @@ async function computeLiveReport() {
 
   const report = buildPortfolioReport(
     { balances: balances || {}, positions: enrichedPositions || [] },
-    { now: now.toISOString(), cycle_key: bundleId, data_quality: dataQualityInput }
+    { now: now.toISOString(), cycle_key: bundleId, data_quality: dataQualityInput, allow_default_net_liq: false }
   );
   const sessionContext = deriveSessionContext(currentSession, nextSession);
   const positionIndex = buildPositionIndex(enrichedPositions);
@@ -1246,6 +1445,7 @@ async function computeLiveReport() {
   };
   const pendingOrdersReview = await safeFetch(
     "pending_orders",
+    `/accounts/${resolvedAccount}/orders/live`,
     () =>
       pendingOrdersService.evaluate({
         client,
@@ -1256,7 +1456,7 @@ async function computeLiveReport() {
       }),
     {
       lastPulled: now.toISOString(),
-      pendingCount: 0,
+      pendingCount: null,
       pendingOrdersTop5: [],
       pendingOrdersAll: [],
       hash: "",
@@ -1302,6 +1502,51 @@ async function computeLiveReport() {
   report.evaluation_id = evaluationId;
   report.ruleset_sha = RULESET_SHA;
 
+  report.account.selected_account_number = resolvedAccount;
+  report.account.selected_account_warning = accountResolutionWarning || null;
+  report.account.option_bp_usd = firstFiniteNum(
+    balances["derivative-buying-power"],
+    balances.derivative_buying_power
+  );
+  report.account.stock_bp_usd = firstFiniteNum(
+    balances["equity-buying-power"],
+    balances.equity_buying_power
+  );
+  report.account.option_bp_used_usd = firstFiniteNum(
+    balances["used-derivative-buying-power"],
+    balances.used_derivative_buying_power
+  );
+  report.account_resolution = accountResolution;
+  report.errors = [
+    ...(Array.isArray(report.errors) ? report.errors : []),
+    ...(accountResolutionWarning ? [accountResolutionWarning] : []),
+  ];
+  report.debug = {
+    selectedAccountNumber: resolvedAccount,
+    accountResolution,
+    endpoints: endpointDiagnostics,
+    balancesParsed: {
+      netLiq: firstFiniteNum(balances["net-liquidating-value"], balances["net-liquidation-value"], balances["net-liq"]),
+      cash: firstFiniteNum(balances["cash-balance"]),
+      equityBP: firstFiniteNum(balances["equity-buying-power"]),
+      derivativeBP: firstFiniteNum(balances["derivative-buying-power"]),
+      usedDerivativeBP: firstFiniteNum(balances["used-derivative-buying-power"]),
+      pendingCash: firstFiniteNum(balances["pending-cash"]),
+      pendingCashEffect: firstFiniteNum(balances["pending-cash-effect"]),
+    },
+    openPositionsCount: (enrichedPositions || []).length,
+    tradingStatusSummary: {
+      is_closing_only: Boolean(tradingStatus?.["is-closing-only"] ?? tradingStatus?.is_closing_only),
+      is_frozen: Boolean(tradingStatus?.["is-frozen"] ?? tradingStatus?.is_frozen),
+      has_margin_call: Boolean(
+        tradingStatus?.["is-in-margin-call"] ??
+        tradingStatus?.is_in_margin_call ??
+        tradingStatus?.["is-in-maintenance-call"] ??
+        tradingStatus?.is_in_maintenance_call
+      ),
+    },
+  };
+
   const meta = {
     account_number: resolvedAccount,
     positions_count: (positions || []).length,
@@ -1318,6 +1563,11 @@ async function computeLiveReport() {
     report_version: reportVersion,
     section_errors: sectionErrors,
     partial: report.partial,
+    fetch_state: liveFetchState,
+    selected_account_number: resolvedAccount,
+    account_resolution: accountResolution,
+    account_resolution_warning: accountResolutionWarning || null,
+    endpoint_diagnostics: endpointDiagnostics,
   };
   const cachedReport = JSON.parse(JSON.stringify(report));
   deterministicReportCache.set(bundleId, { report: cachedReport, meta });

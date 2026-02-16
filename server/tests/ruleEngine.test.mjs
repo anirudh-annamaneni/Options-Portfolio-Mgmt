@@ -183,4 +183,17 @@ const baseBalances = { equity: 50000, 'buying-power': 35000 };
   assert.ok(['LOW', 'INFO'].includes(winner.severity_tier));
 }
 
+// 13) No positions + no restrictions should stay GREEN with empty queues
+{
+  const report = run({
+    balances: { 'net-liquidating-value': 0, 'equity-buying-power': 0 },
+    positions: [],
+  });
+  assert.equal(report.portfolio.status, 'GREEN');
+  assert.equal(report.portfolio.health_score, 100);
+  assert.equal(report.portfolio.alerts.length, 0);
+  assert.equal(report.portfolio.action_queue.length, 0);
+  assert.equal(report.tickers.length, 0);
+}
+
 console.log('ruleEngine fixtures: all passed');

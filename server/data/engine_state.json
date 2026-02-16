@@ -5,6 +5,39 @@
       "net_delta": 0.52,
       "net_theta": 23,
       "health_score": 45
+    },
+    "2026-02-16": {
+      "net_delta": 0,
+      "net_theta": 0,
+      "health_score": 100,
+      "portfolio_confidence": "MED"
+    }
+  },
+  "alert_memory": {
+    "r_drawdown_act_now|RISK": {
+      "last_emitted_at": "2026-02-16T23:04:13.715Z",
+      "tier": "ACT_NOW"
+    }
+  },
+  "signal_memory": {
+    "r_drawdown_act_now|R_DRAWDOWN_ACT_NOW||": {
+      "active": false,
+      "count": 0,
+      "severity_tier": "CRITICAL",
+      "last_cycle_key": "bundle_1e81bb6557664adbe1a4"
+    },
+    "r_bpr_act_now|R_BPR_ACT_NOW||": {
+      "active": false,
+      "count": 0,
+      "severity_tier": "HIGH",
+      "last_cycle_key": "bundle_1e81bb6557664adbe1a4"
+    }
+  },
+  "hysteresis": {
+    "XOM|XOM-2026-04-01-option--1-dte43|short_delta": {
+      "active": false,
+      "value": 0.18,
+      "cycle_key": "2026-02-16T12:00:00"
     }
   }
 }

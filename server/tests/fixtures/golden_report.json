@@ -4,7 +4,7 @@
     "net_liq_usd": 50000,
     "bpr_used_usd": 17500,
     "bpr_used_pct_netliq": 0.35,
-    "drawdown_pct_from_peak": 0
+    "drawdown_pct_from_peak": null
   },
   "data_quality": {
     "stale_quotes": false,
@@ -65,6 +65,15 @@
         "status": "SKIPPED_MISSING_DATA",
         "missing_metrics": [
           "entry_ivr"
+        ]
+      },
+      {
+        "rule_id": "R_DRAWDOWN_ACT_NOW",
+        "symbol": null,
+        "position_id": null,
+        "status": "SKIPPED_MISSING_DATA",
+        "missing_metrics": [
+          "drawdown_pct_from_peak"
         ]
       }
     ],
@@ -319,7 +328,7 @@
       "net_theta_usd_per_day": 22,
       "tech_bpr_pct_total_bpr": 1,
       "max_bucket_bpr_pct_total_bpr": 1,
-      "drawdown_pct_from_peak": 0,
+      "drawdown_pct_from_peak": null,
       "delta_change_1d": 0,
       "has_any_act_now_ticker": false,
       "count_act_now_positions": 0,

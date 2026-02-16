@@ -36,9 +36,9 @@ No credentials are printed in logs or hard-coded in this project.
 3. Open `http://localhost:5173`.
 
 ## Notes
-- If API auth fails, the backend serves the last good report or sample report and includes an `error` field.
+- In `mode=live`, if API auth/data fails, the backend returns `status=UNKNOWN` with explicit error state (no silent demo fallback).
 - You can override credentials by setting env vars in `server/.env` (see `server/.env.example`).
-- Dashboard header now shows `Data source: LIVE` or `Data source: FALLBACK`.
+- Dashboard header shows data source and fetch state (`OK` / `PARTIAL` / `FAILED`).
 - Dashboard subscribes to tick stream and refreshes automatically on quote updates; 1-minute polling remains as fallback safety.
 
 ## New API routes
@@ -52,12 +52,15 @@ No credentials are printed in logs or hard-coded in this project.
 If you see fallback data, check these:
 - Start backend first and verify `http://localhost:8787/api/health` is reachable.
 - Check `http://localhost:8787/api/debug/connection` for the latest error.
+- Check `http://localhost:8787/api/debug/tt-auth` for host/env diagnostics (no secrets).
 - Ensure `TT_SOURCE_ENV_FILE` points to a valid `.env` with:
-  - `TT_CLIENT_ID`
-  - `TT_CLIENT_SECRET`
   - `TT_ACCOUNT_NUMBER`
-  - `TT_REFRESH_TOKEN` (recommended) or `TT_ACCESS_TOKEN`
+  - `TT_REFRESH_TOKEN` + `TT_CLIENT_SECRET` (recommended), optionally `TT_CLIENT_ID`
+  - or `TT_ACCESS_TOKEN`
+  - optional legacy fallback: `TT_USERNAME` + `TT_PASSWORD` + `TT_ENABLE_LEGACY_LOGIN=true`
 - Confirm the OAuth grant has account-read scopes and is not stale.
+
+The server now validates Tastytrade hosts at boot and fails fast if `TT_BASE_URL`/`TT_OAUTH_TOKEN_URL` are not API hosts.
 
 ## Architecture diagram
 - PNG: `/Users/poojanarayanan/Documents/GitHub/Options-Portfolio-Mgmt/docs/architecture.png`

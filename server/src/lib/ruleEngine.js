@@ -121,6 +121,16 @@ function asNumber(value, fallback = 0) {
   return Number.isFinite(n) ? n : fallback;
 }
 
+function firstFiniteNumber(...values) {
+  for (const value of values) {
+    if (value === null || value === undefined) continue;
+    if (typeof value === "string" && value.trim() === "") continue;
+    const n = Number(value);
+    if (Number.isFinite(n)) return n;
+  }
+  return null;
+}
+
 function clamp(value, min = 0, max = 1) {
   if (!Number.isFinite(value)) return min;
   return Math.max(min, Math.min(max, value));
@@ -832,6 +842,33 @@ function volatilityRegimeFromState({ avgEntryIvr, bprUsedPct }) {
 }
 
 function computeDynamicLimits({ netLiq, bprUsed, bprUsedPct, netTheta, mapped }) {
+  if (!Number.isFinite(netLiq) || netLiq <= 0) {
+    return {
+      risk_mode: "NORMAL",
+      volatility_regime: "UNKNOWN",
+      avg_entry_ivr: null,
+      bpr_max_pct: 0.6,
+      bpr_watch_pct: 0.5,
+      delta_abs_limit: null,
+      delta_watch_abs: null,
+      short_delta_watch: Number(asNumber(ruleset.thresholds?.short_strike_abs_delta?.watch_range?.[0], 0.3).toFixed(3)),
+      short_delta_act_now: Number(asNumber(ruleset.thresholds?.short_strike_abs_delta?.act_now_min, 0.35).toFixed(3)),
+      dte_prepare_max: Number(asNumber(ruleset.thresholds?.dte?.prepare_window_days?.[1], 25)),
+      dte_hard_min: Number(asNumber(ruleset.thresholds?.dte?.mandatory_action_days, 21)),
+      theta: {
+        zone: "N/A",
+        ratio: null,
+        band_pct: { min: null, max: null },
+        band_usd: { min: 0, max: 0 },
+        hard_pct: null,
+        hard_usd: 0,
+        realized_capture_factor: 0.25,
+        estimated_realized_usd_per_day: 0,
+        theta_per_bpr: null,
+      },
+    };
+  }
+
   const entryIvrAvg = average(mapped.map((row) => asNumber(row.entry_ivr, NaN)));
   const nearestDte = mapped.length ? Math.min(...mapped.map((row) => asNumber(row.dte, 9999))) : null;
   const maxShortDelta = mapped.reduce((max, row) => Math.max(max, Math.abs(asNumber(row.delta, 0))), 0);
@@ -1026,23 +1063,35 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
   const now = options.now ? new Date(options.now) : new Date();
   const cycleKey = String(options.cycle_key || now.toISOString().slice(0, 19));
   const inputDataQuality = options.data_quality && typeof options.data_quality === "object" ? options.data_quality : {};
-  const netLiq =
-    asNumber(balances["net-liquidating-value"], NaN) ||
-    asNumber(balances["net-liquidation-value"], NaN) ||
-    asNumber(balances["net-liq"], NaN) ||
-    asNumber(balances.equity, ruleset.engine.account.default_net_liq_usd);
+  const fallbackNetLiq = options.allow_default_net_liq === false ? null : asNumber(ruleset.engine.account.default_net_liq_usd, 50000);
+  const netLiq = firstFiniteNumber(
+    balances["net-liquidating-value"],
+    balances["net-liquidation-value"],
+    balances["net-liq"],
+    balances.equity,
+    fallbackNetLiq
+  ) ?? 0;
 
-  const buyingPower =
-    asNumber(balances["equity-buying-power"], NaN) ||
-    asNumber(balances["day-trading-buying-power"], NaN) ||
-    asNumber(balances["buying-power"], NaN) ||
-    asNumber(balances["available-trading-funds"], NaN) ||
-    0;
+  const buyingPowerRaw = firstFiniteNumber(
+    balances["equity-buying-power"],
+    balances["day-trading-buying-power"],
+    balances["buying-power"],
+    balances["available-trading-funds"]
+  );
+  const buyingPower = buyingPowerRaw ?? 0;
+  const usedDerivativeBpr = firstFiniteNumber(
+    balances["used-derivative-buying-power"],
+    balances.used_derivative_buying_power
+  );
 
   const today = now.toISOString().slice(0, 10);
   const state = readEngineState();
-  const peakNetLiq = Math.max(state.peak_net_liq || 0, netLiq);
-  const drawdownPct = peakNetLiq > 0 ? (peakNetLiq - netLiq) / peakNetLiq : 0;
+  const dailyHistoryDays = Object.keys(state.daily || {}).length;
+  const peakNetLiq = netLiq > 0 ? Math.max(state.peak_net_liq || 0, netLiq) : (state.peak_net_liq || 0);
+  const drawdownPct =
+    netLiq > 0 && peakNetLiq > 0 && dailyHistoryDays >= 5
+      ? (peakNetLiq - netLiq) / peakNetLiq
+      : null;
   const runtime = {
     skipped_rules: [],
   };
@@ -1163,8 +1212,8 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
         position_id: pid,
         structure: strategy,
         dte,
-        short_strike_abs_delta_max: Number(shortDeltaAbs.toFixed(3)),
-        touch_probability: Number(touchProb.toFixed(3)),
+      short_strike_abs_delta_max: shortDeltaAbs === null ? null : Number(shortDeltaAbs.toFixed(3)),
+      touch_probability: Number(touchProb.toFixed(3)),
         profit_pct_of_max_profit: metrics.profit_pct_of_max_profit === null ? null : Number(metrics.profit_pct_of_max_profit.toFixed(3)),
         items: filteredItems,
       },
@@ -1262,7 +1311,13 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
   }
 
   const totalBpr = tickers.reduce((s, t) => s + t.ticker_bpr_usd, 0);
-  const bprUsed = Math.max(0, netLiq - buyingPower) || totalBpr;
+  const bprUsed =
+    firstFiniteNumber(
+      usedDerivativeBpr,
+      Number.isFinite(buyingPowerRaw) ? Math.max(0, netLiq - buyingPowerRaw) : null,
+      totalBpr,
+      0
+    ) ?? 0;
   const netDelta = mapped.reduce((s, r) => s + r.delta, 0);
   const netTheta = Math.abs(mapped.reduce((s, r) => s + r.theta, 0));
   const techBpr = mapped.filter((r) => r.tech_bucket).reduce((s, r) => s + r.bpr, 0);
@@ -1349,6 +1404,10 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
     dedupedRiskForStatus.some((i) => i.severity_tier === "CRITICAL") ||
     dedupedRiskForStatus.some((i) => i.category === "Capital" && (i.rule_id === "R_BPR_ACT_NOW" || i.rule_id === "R_TICKER_BPR_ACT_NOW"));
   const hasHighSeverity = dedupedRiskForStatus.some((i) => i.severity_tier === "HIGH");
+
+  if (hasCriticalSeverity && healthScore > 60) healthScore = 60;
+  else if (hasHighSeverity && healthScore > 89) healthScore = 89;
+
   let portfolioStatus = "GREEN";
   if (hasCriticalSeverity) portfolioStatus = "RED";
   else if (hasHighSeverity) portfolioStatus = "YELLOW";
@@ -1481,7 +1540,7 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
       net_liq_usd: Number(netLiq.toFixed(2)),
       bpr_used_usd: Number(bprUsed.toFixed(2)),
       bpr_used_pct_netliq: Number((netLiq > 0 ? bprUsed / netLiq : 0).toFixed(3)),
-      drawdown_pct_from_peak: Number(drawdownPct.toFixed(3)),
+      drawdown_pct_from_peak: Number.isFinite(drawdownPct) ? Number(drawdownPct.toFixed(3)) : null,
     },
     data_quality: dataQuality,
     portfolio: {

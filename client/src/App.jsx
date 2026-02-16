@@ -322,6 +322,7 @@ export default function App() {
   const deltaChange = toFinite(portfolio.metrics?.delta_change_1d) ?? 0;
   const thetaDrift = toFinite(portfolio.metrics?.theta_change_1d) ?? 0;
   const netLiq = toFinite(account.net_liq_usd);
+  const optionBp = toFinite(account.option_bp_usd) ?? toFinite(data?.debug?.balancesParsed?.derivativeBP);
   const dynamicLimits = portfolio.dynamic_limits || portfolio.metrics?.dynamic_limits || {};
   const deltaLimitAbs = toFinite(dynamicLimits.delta_abs_limit);
 
@@ -377,7 +378,7 @@ export default function App() {
 
   const riskPills = [
     {
-      label: "Capital",
+      label: "BP Usage",
       value:
         bprState === "fail"
           ? "Needs Attention"
@@ -493,6 +494,7 @@ export default function App() {
         ? "LIVE mode — partial data. Some metrics are unavailable."
         : "LIVE mode — fetch OK.";
   const netLiqDisplay = isFailedFetch ? "N/A" : fmtUsd(netLiq);
+  const optionBpDisplay = isFailedFetch ? "N/A" : fmtUsd(optionBp);
   const bprDisplay = isFailedFetch ? "N/A" : fmtUsd(account.bpr_used_usd);
   const deltaDisplay = isFailedFetch ? "N/A" : fmtSigned(delta, 1);
   const thetaDisplay = isFailedFetch ? "N/A" : fmtUsd(theta);
@@ -615,7 +617,7 @@ export default function App() {
           <p className="metric-helper">Portfolio base capital</p>
         </article>
         <article className="metric-card">
-          <p className="metric-label">Capital</p>
+          <p className="metric-label">BP Usage</p>
           <p className="metric-value">{bprDisplay}</p>
           <p className="metric-helper">
             {isFailedFetch || bprPct === null || bprCapPct === null
@@ -627,10 +629,17 @@ export default function App() {
           </div>
         </article>
         <article className="metric-card">
-          <p className="metric-label">Direction</p>
+          <p className="metric-label">Option BP</p>
+          <p className="metric-value">{optionBpDisplay}</p>
+          <p className="metric-helper">
+            {isFailedFetch || optionBp === null ? "N/A" : "Options buying power available"}
+          </p>
+        </article>
+        <article className="metric-card">
+          <p className="metric-label">Direction (Net Delta)</p>
           <p className="metric-value">{deltaDisplay}</p>
           <p className="metric-helper">
-            {isFailedFetch || deltaLimitAbs === null ? "Dynamic envelope N/A" : `Dynamic envelope ±${deltaLimitAbs.toFixed(1)}`}
+            {isFailedFetch || deltaLimitAbs === null ? "Net delta envelope N/A" : `Net delta envelope ±${deltaLimitAbs.toFixed(1)}`}
           </p>
           <div className={`bar ${isFailedFetch || delta === null || deltaLimitAbs === null ? "bar-na" : ""}`}>
             <span style={{ width: `${barPct(Math.abs(delta || 0), deltaLimitAbs)}%` }} />

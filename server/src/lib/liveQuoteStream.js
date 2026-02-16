@@ -16,7 +16,61 @@ function pickPrice(value) {
   return Number.isFinite(n) ? n : null;
 }
 
+const FEED_CHANNEL = 3;
+const EVENT_FIELDS = {
+  Quote: ["eventType", "eventSymbol", "bidPrice", "askPrice"],
+  Trade: ["eventType", "eventSymbol", "price"],
+};
+
+function chunkArray(values, size) {
+  if (!Array.isArray(values) || size <= 0) return [];
+  const out = [];
+  for (let i = 0; i + size <= values.length; i += size) {
+    out.push(values.slice(i, i + size));
+  }
+  return out;
+}
+
+function extractTicksFromFeedData(payload) {
+  const ticks = [];
+  if (!payload || payload.type !== "FEED_DATA" || !Array.isArray(payload.data)) return ticks;
+
+  const raw = payload.data;
+  for (let i = 0; i + 1 < raw.length; i += 2) {
+    const eventType = String(raw[i] || "");
+    const fields = EVENT_FIELDS[eventType];
+    if (!fields) continue;
+    const rowData = raw[i + 1];
+    if (!Array.isArray(rowData)) continue;
+
+    const rows = Array.isArray(rowData[0]) ? rowData : chunkArray(rowData, fields.length);
+    for (const row of rows) {
+      if (!Array.isArray(row) || row.length < fields.length) continue;
+      const valueByField = {};
+      for (let f = 0; f < fields.length; f += 1) {
+        valueByField[fields[f]] = row[f];
+      }
+      const symbol = String(valueByField.eventSymbol || "").toUpperCase();
+      if (!symbol) continue;
+      if (eventType === "Quote") {
+        const bid = pickPrice(valueByField.bidPrice);
+        const ask = pickPrice(valueByField.askPrice);
+        const mid = bid !== null && ask !== null ? (bid + ask) / 2 : bid ?? ask;
+        if (mid !== null) ticks.push({ symbol, price: Number(mid) });
+      } else if (eventType === "Trade") {
+        const px = pickPrice(valueByField.price);
+        if (px !== null) ticks.push({ symbol, price: Number(px) });
+      }
+    }
+  }
+
+  return ticks;
+}
+
 function extractTicksFromPayload(payload) {
+  const fromFeed = extractTicksFromFeedData(payload);
+  if (fromFeed.length) return fromFeed;
+
   const ticks = [];
   if (!payload || typeof payload !== "object") return ticks;
 
@@ -69,6 +123,10 @@ export class LiveQuoteStream extends EventEmitter {
     this.closedManually = false;
     this.keepaliveTimer = null;
     this.lastTickAtMs = 0;
+    this.authenticated = false;
+    this.feedChannelOpen = false;
+    this.feedConfigured = false;
+    this.subscribedSymbols = new Set();
   }
 
   setClient(client) {
@@ -76,31 +134,50 @@ export class LiveQuoteStream extends EventEmitter {
   }
 
   async ensureConnected(symbols = []) {
+    const normalized = [];
     for (const s of symbols) {
-      if (s) this.symbols.add(String(s).toUpperCase());
+      if (!s) continue;
+      const upper = String(s).toUpperCase();
+      this.symbols.add(upper);
+      normalized.push(upper);
     }
-    if (this.ws && this.connected) {
-      this.sendSubscriptions([...this.symbols]);
+    const readyState = this.ws?.readyState;
+    if (this.ws && (this.connected || readyState === 0)) {
+      if (this.feedConfigured) {
+        this.sendSubscriptions(normalized);
+      }
       return;
     }
     await this.connect();
   }
 
+  resetSessionState() {
+    this.authenticated = false;
+    this.feedChannelOpen = false;
+    this.feedConfigured = false;
+    this.subscribedSymbols = new Set();
+  }
+
   async connect() {
     if (!this.client) throw new Error("LiveQuoteStream requires a client");
     this.closedManually = false;
+    this.resetSessionState();
     await this.client.authenticate();
     const tokenPayload = await this.client.getApiQuoteToken();
     this.token = tokenPayload?.token || tokenPayload?.["token"] || "";
     this.wsUrl = normalizeWsUrl(tokenPayload);
     if (!this.wsUrl) throw new Error("No websocket URL in /api-quote-tokens response");
+    if (!this.token) throw new Error("No token in /api-quote-tokens response");
+    const WebSocketImpl = globalThis.WebSocket;
+    if (!WebSocketImpl) {
+      throw new Error("WebSocket runtime is not available in this Node version");
+    }
 
-    this.ws = new WebSocket(this.wsUrl);
+    this.ws = new WebSocketImpl(this.wsUrl);
     this.ws.addEventListener("open", () => {
       this.connected = true;
       this.emit("status", { connected: true });
-      this.sendAuthAndSetup();
-      this.sendSubscriptions([...this.symbols]);
+      this.sendSetup();
       if (this.keepaliveTimer) clearInterval(this.keepaliveTimer);
       this.keepaliveTimer = setInterval(() => {
         this.sendRaw({ type: "KEEPALIVE", channel: 0 });
@@ -117,6 +194,7 @@ export class LiveQuoteStream extends EventEmitter {
         } catch {
           return;
         }
+        this.handleProtocolMessage(payload);
         const ticks = extractTicksFromPayload(payload);
         for (const tick of ticks) {
           this.quoteMap.set(tick.symbol, tick.price);
@@ -130,6 +208,7 @@ export class LiveQuoteStream extends EventEmitter {
 
     this.ws.addEventListener("close", () => {
       this.connected = false;
+      this.resetSessionState();
       this.emit("status", { connected: false });
       if (this.keepaliveTimer) {
         clearInterval(this.keepaliveTimer);
@@ -153,31 +232,75 @@ export class LiveQuoteStream extends EventEmitter {
     }
   }
 
-  sendAuthAndSetup() {
+  sendSetup() {
     this.sendRaw({ type: "SETUP", channel: 0, keepaliveTimeout: 60, acceptKeepaliveTimeout: 60, version: "0.1-js/1.0.0" });
+  }
+
+  sendAuthorize() {
     if (this.token) this.sendRaw({ type: "AUTH", channel: 0, token: this.token });
+  }
+
+  requestFeedChannel() {
     this.sendRaw({
       type: "CHANNEL_REQUEST",
-      channel: 1,
+      channel: FEED_CHANNEL,
       service: "FEED",
       parameters: { contract: "AUTO" },
     });
+  }
+
+  setupFeed() {
     this.sendRaw({
       type: "FEED_SETUP",
-      channel: 1,
-      acceptAggregationPeriod: 1.0,
+      channel: FEED_CHANNEL,
+      acceptAggregationPeriod: 0.1,
       acceptDataFormat: "COMPACT",
-      acceptEventFields: { Quote: ["eventSymbol", "bidPrice", "askPrice"], Trade: ["eventSymbol", "price"] },
+      acceptEventFields: EVENT_FIELDS,
     });
+  }
+
+  handleProtocolMessage(payload) {
+    const type = String(payload?.type || "");
+    if (!type) return;
+
+    if (type === "AUTH_STATE") {
+      const state = String(payload?.state || "").toUpperCase();
+      if (state === "UNAUTHORIZED") {
+        this.sendAuthorize();
+      } else if (state === "AUTHORIZED") {
+        this.authenticated = true;
+        this.requestFeedChannel();
+      }
+      return;
+    }
+
+    if (type === "CHANNEL_OPENED" && Number(payload?.channel) === FEED_CHANNEL) {
+      this.feedChannelOpen = true;
+      this.setupFeed();
+      return;
+    }
+
+    if (type === "FEED_CONFIG" && Number(payload?.channel) === FEED_CHANNEL) {
+      this.feedConfigured = true;
+      this.sendSubscriptions([...this.symbols]);
+    }
   }
 
   sendSubscriptions(symbols) {
     const normalized = symbols.filter(Boolean).map((s) => String(s).toUpperCase());
-    if (!normalized.length) return;
-    this.sendRaw({ action: "subscribe", symbols: normalized });
-    this.sendRaw({ type: "subscribe", symbols: normalized });
-    this.sendRaw({ type: "FEED_SUBSCRIPTION", channel: 1, add: normalized.map((s) => ({ type: "Quote", symbol: s })) });
-    this.sendRaw({ type: "FEED_SUBSCRIPTION", channel: 1, add: normalized.map((s) => ({ type: "Trade", symbol: s })) });
+    const add = normalized.filter((s) => !this.subscribedSymbols.has(s));
+    if (!add.length || !this.feedConfigured) return;
+    const firstSubscription = this.subscribedSymbols.size === 0;
+    add.forEach((s) => this.subscribedSymbols.add(s));
+    this.sendRaw({
+      type: "FEED_SUBSCRIPTION",
+      channel: FEED_CHANNEL,
+      ...(firstSubscription ? { reset: true } : {}),
+      add: add.flatMap((s) => [
+        { type: "Quote", symbol: s },
+        { type: "Trade", symbol: s },
+      ]),
+    });
   }
 
   scheduleReconnect() {
