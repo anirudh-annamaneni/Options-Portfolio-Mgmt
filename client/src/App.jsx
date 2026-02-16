@@ -4,6 +4,7 @@ import StatusBadge from "./components/StatusBadge.jsx";
 
 const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:8787";
 const DEMO_MODE_STORAGE_KEY = "portfolioHealth_demoMode";
+const LIVE_REFRESH_INTERVAL_MS = 15000;
 
 function clamp(value, min = 0, max = 1) {
   if (!Number.isFinite(value)) return min;
@@ -259,7 +260,7 @@ export default function App() {
 
   useEffect(() => {
     loadReport();
-    const interval = setInterval(() => loadReport(), 60000);
+    const interval = setInterval(() => loadReport(), LIVE_REFRESH_INTERVAL_MS);
     return () => clearInterval(interval);
   }, [loadReport]);
 
