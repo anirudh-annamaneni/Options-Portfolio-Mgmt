@@ -6,7 +6,7 @@ import { buildPortfolioReport } from '../src/lib/ruleEngine.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-process.env.OPM_ENGINE_STATE_PATH = path.resolve(__dirname, './tmp_engine_state.json');
+process.env.OPM_ENGINE_STATE_PATH = path.resolve(__dirname, './tmp_engine_state_rule_tests.json');
 
 function mkPos({
   symbol = 'XOM',
@@ -51,7 +51,7 @@ function mkPos({
 }
 
 function run({ balances, positions }) {
-  return buildPortfolioReport({ balances, positions }, { disableCooldown: true });
+  return buildPortfolioReport({ balances, positions }, { disableCooldown: true, min_stable_cycles: 1, now: "2026-02-16T12:00:00.000Z" });
 }
 
 const baseBalances = { equity: 50000, 'buying-power': 35000 };
@@ -88,13 +88,13 @@ const baseBalances = { equity: 50000, 'buying-power': 35000 };
   assert.ok(report.portfolio.alerts.some((a) => a.severity_tier === 'CRITICAL'));
 }
 
-// 4) BPR 62% => HIGH => portfolio YELLOW
+// 4) BPR 62% is a hard capital breach => portfolio RED
 {
   const report = run({
     balances: { equity: 50000, 'buying-power': 19000 },
     positions: [mkPos({ mark: 4, avg: 2 })],
   });
-  assert.equal(report.portfolio.status, 'YELLOW');
+  assert.equal(report.portfolio.status, 'RED');
   assert.ok(report.portfolio.alerts.some((a) => a.rule_id === 'R_BPR_ACT_NOW'));
 }
 

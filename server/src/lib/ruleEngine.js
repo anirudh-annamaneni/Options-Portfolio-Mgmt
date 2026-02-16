@@ -7,6 +7,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const rulesetPath = path.resolve(__dirname, "../config/ruleset.json");
 const rawRuleset = JSON.parse(fs.readFileSync(rulesetPath, "utf-8"));
+const RULESET_SHA = crypto.createHash("sha256").update(JSON.stringify(rawRuleset)).digest("hex");
 
 const TIER_PRIORITY = {
   ACT_NOW: 1,
@@ -35,6 +36,12 @@ const SEVERITY_RANK = {
   MEDIUM: 3,
   LOW: 2,
   INFO: 1,
+};
+
+const TIME_SENSITIVITY_RANK = {
+  IMMEDIATE: 3,
+  TODAY: 2,
+  THIS_WEEK: 1,
 };
 
 const ACT_NOW_SEVERITIES = new Set(["CRITICAL", "HIGH"]);
@@ -284,6 +291,36 @@ function conditionMatch(condition, metrics) {
   return opMatch(metrics[condition.metric], condition.op, condition.value);
 }
 
+function findMissingMetrics(condition, metrics, out = new Set()) {
+  if (!condition) return out;
+  if (condition.all && Array.isArray(condition.all)) {
+    for (const branch of condition.all) findMissingMetrics(branch, metrics, out);
+    return out;
+  }
+  if (condition.any && Array.isArray(condition.any)) {
+    for (const branch of condition.any) findMissingMetrics(branch, metrics, out);
+    return out;
+  }
+  const metricName = condition.metric;
+  const value = metrics?.[metricName];
+  if (value === null || value === undefined || Number.isNaN(value)) {
+    out.add(metricName);
+  }
+  return out;
+}
+
+function compareRuleItems(a, b) {
+  const sev = (SEVERITY_RANK[b.severity_tier] || 0) - (SEVERITY_RANK[a.severity_tier] || 0);
+  if (sev) return sev;
+  const ts = (TIME_SENSITIVITY_RANK[b.time_sensitivity] || 0) - (TIME_SENSITIVITY_RANK[a.time_sensitivity] || 0);
+  if (ts) return ts;
+  const impact = asNumber(b.impact_score, 0) - asNumber(a.impact_score, 0);
+  if (impact) return impact;
+  const sym = String(a.symbol || "").localeCompare(String(b.symbol || ""));
+  if (sym) return sym;
+  return String(a.rule_id || "").localeCompare(String(b.rule_id || ""));
+}
+
 function positionStructure(position) {
   const type = String(position["instrument-type"] || position.instrument_type || "").toLowerCase();
   if (type.includes("option")) return "option";
@@ -363,6 +400,9 @@ function makeItem({
   group,
   symbol,
   positionIdValue,
+  expiry,
+  strategy,
+  legSignature,
   metrics = {},
   conditionOverride = null,
   messageOverride = "",
@@ -380,6 +420,7 @@ function makeItem({
     riskEstimate,
   });
   const timeSensitivity = timeSensitivityFromSeverity(severityTier, metrics);
+  const impactScore = clamp((clamp(proximityRaw, 0, 2) / 2) * riskEstimate, 0, 1);
 
   return {
     group,
@@ -390,11 +431,15 @@ function makeItem({
     ui_lane: laneFromSeverity(severityTier),
     proximity_score: Number(clamp(proximityRaw, 0, 2).toFixed(3)),
     risk_estimate: Number(riskEstimate.toFixed(3)),
+    impact_score: Number(impactScore.toFixed(3)),
     rule_id: rule.id,
     message: messageOverride || rule.message || `Rule triggered: ${rule.id}`,
     actions: Array.isArray(actionsOverride) ? actionsOverride : Array.isArray(rule.actions) ? rule.actions : [],
     symbol: symbol || undefined,
     position_id: positionIdValue || undefined,
+    expiry: expiry || undefined,
+    strategy: strategy || undefined,
+    leg_signature: legSignature || undefined,
     blocks_portfolio_green: Boolean(rule.blocks_portfolio_green),
     default_visibility: rule.default_visibility || "hidden",
     cooldown_minutes: asNumber(rule.cooldown_minutes, 1440),
@@ -402,14 +447,52 @@ function makeItem({
   };
 }
 
-function evaluateRule(rule, metrics, context) {
+function evaluateRule(rule, metrics, context, runtime) {
   const items = [];
+  const missingMetrics = [...findMissingMetrics(rule.when, metrics)];
+  if (rule.tier !== "DYNAMIC" && missingMetrics.length) {
+    if (runtime?.skipped_rules) {
+      runtime.skipped_rules.push({
+        rule_id: rule.id,
+        symbol: context?.symbol || null,
+        position_id: context?.position_id || null,
+        status: "SKIPPED_MISSING_DATA",
+        missing_metrics: missingMetrics,
+      });
+    }
+    return items;
+  }
   if (rule.tier === "DYNAMIC" && Array.isArray(rule.branches)) {
     if (rule.compute?.metric_out && rule.compute?.formula === "2 * short_strike_abs_delta_max") {
+      if (metrics.short_strike_abs_delta_max === null || metrics.short_strike_abs_delta_max === undefined) {
+        if (runtime?.skipped_rules) {
+          runtime.skipped_rules.push({
+            rule_id: rule.id,
+            symbol: context?.symbol || null,
+            position_id: context?.position_id || null,
+            status: "SKIPPED_MISSING_DATA",
+            missing_metrics: ["short_strike_abs_delta_max"],
+          });
+        }
+        return items;
+      }
       metrics[rule.compute.metric_out] = Math.min(1, 2 * asNumber(metrics.short_strike_abs_delta_max, 0));
     }
 
     for (const branch of rule.branches) {
+      const branchMissing = [...findMissingMetrics(branch.when, metrics)];
+      if (branchMissing.length) {
+        if (runtime?.skipped_rules) {
+          runtime.skipped_rules.push({
+            rule_id: rule.id,
+            symbol: context?.symbol || null,
+            position_id: context?.position_id || null,
+            status: "SKIPPED_MISSING_DATA",
+            missing_metrics: branchMissing,
+          });
+        }
+        continue;
+      }
       if (!conditionMatch(branch.when, metrics)) continue;
       items.push(
         makeItem({
@@ -418,6 +501,9 @@ function evaluateRule(rule, metrics, context) {
           group: rule.group,
           symbol: context.symbol,
           positionIdValue: context.position_id,
+          expiry: context.expiry,
+          strategy: context.strategy,
+          legSignature: context.leg_signature,
           metrics,
           conditionOverride: branch.when,
           messageOverride: branch.message,
@@ -437,6 +523,9 @@ function evaluateRule(rule, metrics, context) {
         group: rule.group,
         symbol: context.symbol,
         positionIdValue: context.position_id,
+        expiry: context.expiry,
+        strategy: context.strategy,
+        legSignature: context.leg_signature,
         metrics,
       })
     );
@@ -511,16 +600,22 @@ function applyPanicSuppression(items, metrics) {
 function readEngineState() {
   const engineStatePath = getEngineStatePath();
   try {
-    if (!fs.existsSync(engineStatePath)) return { peak_net_liq: 0, daily: {}, alert_memory: {} };
+    if (!fs.existsSync(engineStatePath)) {
+      return { peak_net_liq: 0, daily: {}, alert_memory: {}, signal_memory: {}, hysteresis: {} };
+    }
     const raw = JSON.parse(fs.readFileSync(engineStatePath, "utf-8"));
-    if (!raw || typeof raw !== "object") return { peak_net_liq: 0, daily: {}, alert_memory: {} };
+    if (!raw || typeof raw !== "object") {
+      return { peak_net_liq: 0, daily: {}, alert_memory: {}, signal_memory: {}, hysteresis: {} };
+    }
     return {
       peak_net_liq: asNumber(raw.peak_net_liq, 0),
       daily: raw.daily && typeof raw.daily === "object" ? raw.daily : {},
       alert_memory: raw.alert_memory && typeof raw.alert_memory === "object" ? raw.alert_memory : {},
+      signal_memory: raw.signal_memory && typeof raw.signal_memory === "object" ? raw.signal_memory : {},
+      hysteresis: raw.hysteresis && typeof raw.hysteresis === "object" ? raw.hysteresis : {},
     };
   } catch {
-    return { peak_net_liq: 0, daily: {}, alert_memory: {} };
+    return { peak_net_liq: 0, daily: {}, alert_memory: {}, signal_memory: {}, hysteresis: {} };
   }
 }
 
@@ -612,6 +707,207 @@ function applyCooldown(items, state, now, { disableCooldown = false } = {}) {
   return emitted;
 }
 
+function applySignalStability(items, state, cycleKey, { minCycles = 2 } = {}) {
+  state.signal_memory = state.signal_memory || {};
+  const nowSeenKeys = new Set();
+  const stabilized = [];
+
+  for (const item of items) {
+    const identity = `${item.dedupe_key}|${item.rule_id}|${item.symbol || ""}|${item.position_id || ""}`;
+    nowSeenKeys.add(identity);
+    const prev = state.signal_memory[identity] || {
+      active: false,
+      count: 0,
+      severity_tier: "INFO",
+      last_cycle_key: "",
+    };
+
+    const sameCycle = prev.last_cycle_key === cycleKey;
+    const nextCount = sameCycle ? (prev.active ? prev.count : Math.max(1, prev.count)) : prev.active ? prev.count + 1 : 1;
+    const critical = String(item.severity_tier || "").toUpperCase() === "CRITICAL";
+    const meetsMin = critical || nextCount >= minCycles || prev.count >= minCycles;
+
+    state.signal_memory[identity] = {
+      active: true,
+      count: nextCount,
+      severity_tier: item.severity_tier,
+      last_cycle_key: cycleKey,
+    };
+
+    if (meetsMin) stabilized.push(item);
+  }
+
+  for (const [key, prev] of Object.entries(state.signal_memory)) {
+    if (nowSeenKeys.has(key)) continue;
+    state.signal_memory[key] = {
+      ...prev,
+      active: false,
+      count: 0,
+      last_cycle_key: cycleKey,
+    };
+  }
+
+  return stabilized;
+}
+
+function suppressOverlappingSignals(items) {
+  const byPosition = new Map();
+  for (const item of items) {
+    if (!item.position_id) continue;
+    if (!byPosition.has(item.position_id)) byPosition.set(item.position_id, []);
+    byPosition.get(item.position_id).push(item);
+  }
+
+  const suppressed = new Set();
+  for (const rows of byPosition.values()) {
+    const hasDteHard = rows.some((row) => row.rule_id === "R_POSITION_21DTE_ACT_NOW");
+    if (hasDteHard) {
+      for (const row of rows) {
+        if (["R_POSITION_TOUCH_CONTEXTUAL", "R_SHORT_DELTA_ACT_NOW"].includes(row.rule_id)) {
+          suppressed.add(row);
+        }
+      }
+    }
+  }
+
+  const hasBprHard = items.some((row) => ["R_BPR_ACT_NOW", "R_TICKER_BPR_ACT_NOW"].includes(row.rule_id));
+  if (hasBprHard) {
+    for (const row of items) {
+      if (row.category === "Capital" && !["R_BPR_ACT_NOW", "R_TICKER_BPR_ACT_NOW"].includes(row.rule_id)) {
+        suppressed.add(row);
+      }
+    }
+  }
+
+  return items.filter((item) => !suppressed.has(item));
+}
+
+function primaryDriver(items = []) {
+  const sorted = [...items].sort(compareRuleItems);
+  const top = sorted[0] || null;
+  const otherSignals = Math.max(0, sorted.length - (top ? 1 : 0));
+  return {
+    primary: top
+      ? {
+          rule_id: top.rule_id,
+          severity_tier: top.severity_tier,
+          category: top.category,
+          time_sensitivity: top.time_sensitivity,
+          message: top.message,
+          symbol: top.symbol || null,
+        }
+      : null,
+    other_signals_count: otherSignals,
+  };
+}
+
+function confidenceFromDataQuality(dataQuality = {}) {
+  const penalties =
+    (dataQuality?.stale_quotes ? 1 : 0) +
+    (dataQuality?.missing_greeks ? 1 : 0) +
+    (dataQuality?.missing_ivr ? 1 : 0) +
+    (dataQuality?.positions_incomplete ? 1 : 0) +
+    (Array.isArray(dataQuality?.missing_sections) && dataQuality.missing_sections.length ? 1 : 0);
+  if (penalties >= 3) return "LOW";
+  if (penalties >= 1) return "MED";
+  return "HIGH";
+}
+
+function average(values = []) {
+  const nums = values.filter((v) => Number.isFinite(v));
+  if (!nums.length) return null;
+  const total = nums.reduce((sum, v) => sum + v, 0);
+  return total / nums.length;
+}
+
+function volatilityRegimeFromState({ avgEntryIvr, bprUsedPct }) {
+  if (Number.isFinite(avgEntryIvr)) {
+    if (avgEntryIvr >= 45) return "HIGH";
+    if (avgEntryIvr <= 20) return "LOW";
+    return "NORMAL";
+  }
+  if (bprUsedPct >= 0.55) return "HIGH";
+  if (bprUsedPct <= 0.3) return "LOW";
+  return "NORMAL";
+}
+
+function computeDynamicLimits({ netLiq, bprUsed, bprUsedPct, netTheta, mapped }) {
+  const entryIvrAvg = average(mapped.map((row) => asNumber(row.entry_ivr, NaN)));
+  const nearestDte = mapped.length ? Math.min(...mapped.map((row) => asNumber(row.dte, 9999))) : null;
+  const maxShortDelta = mapped.reduce((max, row) => Math.max(max, Math.abs(asNumber(row.delta, 0))), 0);
+  const regime = volatilityRegimeFromState({ avgEntryIvr: entryIvrAvg, bprUsedPct });
+
+  const bprCapByRegime = {
+    LOW: 0.65,
+    NORMAL: 0.6,
+    HIGH: 0.5,
+  };
+  const bprMaxPct = asNumber(bprCapByRegime[regime], 0.6);
+  const bprWatchPct = Math.max(0.35, bprMaxPct - 0.1);
+
+  const deltaAbsLimit = Math.max(8, netLiq * 0.0004);
+  const deltaWatchAbs = deltaAbsLimit * 0.8;
+
+  const shortDeltaWatch = asNumber(ruleset.thresholds?.short_strike_abs_delta?.watch_range?.[0], 0.3);
+  const shortDeltaActNow = asNumber(ruleset.thresholds?.short_strike_abs_delta?.act_now_min, 0.35);
+  const dtePrepareMax = asNumber(ruleset.thresholds?.dte?.prepare_window_days?.[1], 25);
+  const dteHardMin = asNumber(ruleset.thresholds?.dte?.mandatory_action_days, 21);
+
+  const thetaBandsByRegime = {
+    LOW: { min: 0.001, max: 0.002, zone: "CONSERVATIVE" },
+    NORMAL: { min: 0.002, max: 0.003, zone: "MODERATE" },
+    HIGH: { min: 0.003, max: 0.005, zone: "AGGRESSIVE" },
+  };
+  const thetaBand = thetaBandsByRegime[regime] || thetaBandsByRegime.NORMAL;
+  const thetaRedPctBaseline = asNumber(ruleset.thresholds?.portfolio_greeks?.theta_pct_of_netliq?.red_min, 0.002);
+  const thetaHardPct = Math.max(thetaBand.max * 1.2, thetaRedPctBaseline);
+  const thetaRatio = netLiq > 0 ? netTheta / netLiq : 0;
+  const realizedCaptureFactor = 0.25;
+  const thetaPerBpr = bprUsed > 0 ? netTheta / bprUsed : null;
+
+  let riskMode = "NORMAL";
+  if (bprUsedPct >= bprMaxPct || (Number.isFinite(nearestDte) && nearestDte <= dtePrepareMax) || maxShortDelta >= shortDeltaActNow) {
+    riskMode = "DEFENSIVE";
+  } else if (
+    bprUsedPct <= Math.max(0.3, bprWatchPct - 0.1) &&
+    (!Number.isFinite(nearestDte) || nearestDte > 35) &&
+    maxShortDelta < shortDeltaWatch
+  ) {
+    riskMode = "AGGRESSIVE";
+  }
+
+  return {
+    risk_mode: riskMode,
+    volatility_regime: regime,
+    avg_entry_ivr: Number.isFinite(entryIvrAvg) ? Number(entryIvrAvg.toFixed(2)) : null,
+    bpr_max_pct: Number(bprMaxPct.toFixed(3)),
+    bpr_watch_pct: Number(bprWatchPct.toFixed(3)),
+    delta_abs_limit: Number(deltaAbsLimit.toFixed(2)),
+    delta_watch_abs: Number(deltaWatchAbs.toFixed(2)),
+    short_delta_watch: Number(shortDeltaWatch.toFixed(3)),
+    short_delta_act_now: Number(shortDeltaActNow.toFixed(3)),
+    dte_prepare_max: Number(dtePrepareMax),
+    dte_hard_min: Number(dteHardMin),
+    theta: {
+      zone: thetaBand.zone,
+      ratio: Number(thetaRatio.toFixed(6)),
+      band_pct: {
+        min: Number(thetaBand.min.toFixed(6)),
+        max: Number(thetaBand.max.toFixed(6)),
+      },
+      band_usd: {
+        min: Number((netLiq * thetaBand.min).toFixed(2)),
+        max: Number((netLiq * thetaBand.max).toFixed(2)),
+      },
+      hard_pct: Number(thetaHardPct.toFixed(6)),
+      hard_usd: Number((netLiq * thetaHardPct).toFixed(2)),
+      realized_capture_factor: realizedCaptureFactor,
+      estimated_realized_usd_per_day: Number((netTheta * realizedCaptureFactor).toFixed(2)),
+      theta_per_bpr: Number.isFinite(thetaPerBpr) ? Number(thetaPerBpr.toFixed(6)) : null,
+    },
+  };
+}
+
 function scoreBand(score) {
   const bands = ruleset.severity_scoring.score_bands || [];
   for (const band of bands) {
@@ -634,15 +930,26 @@ function tickerStatusFromItems(items) {
 }
 
 function actionPriorityFromItem(item) {
-  if (String(item.severity_tier || "").toUpperCase() === "CRITICAL") return 0;
-  const id = String(item.rule_id || "");
-  if (["R_BPR_ACT_NOW", "R_TICKER_BPR_ACT_NOW", "CR_STRUCTURE_STACK_ACT_NOW"].includes(id)) return 1;
-  if (["R_POSITION_21DTE_ACT_NOW", "R_POSITION_TOUCH_CONTEXTUAL", "R_SHORT_DELTA_ACT_NOW", "CR_GAMMA_STACK_ACT_NOW", "CR_CONTRACT_COUNT_ACT_NOW"].includes(id)) return 2;
-  if (["R_EARNINGS_ACT_NOW", "R_EX_DIV_ASSIGNMENT_ACT_NOW"].includes(id)) return 3;
-  if (["R_PORTFOLIO_DELTA_ACT_NOW"].includes(id)) return 4;
-  if (["R_PORTFOLIO_THETA_ACT_NOW", "R_PORTFOLIO_THETA_LOW_VIX_ACT_NOW"].includes(id)) return 5;
-  if (id.startsWith("M_")) return 6;
+  const category = String(item.category || "");
+  const id = String(item.rule_id || "").toUpperCase();
+  if (category === "Capital" || id.includes("BPR") || id.includes("MARGIN")) return 1;
+  if (category === "Gamma" || id.includes("DTE") || id.includes("TOUCH") || id.includes("SHORT_DELTA")) return 2;
+  if (category === "Concentration") return 3;
+  if (category === "Liquidity" || id.includes("LIQUIDITY") || id.includes("ORDER")) return 4;
+  if (category === "Execution" || id.startsWith("M_")) return 5;
   return 6;
+}
+
+function actionIdentity(item, action) {
+  const payload = [
+    item.rule_id || "",
+    item.symbol || "",
+    item.expiry || "",
+    item.strategy || "",
+    item.leg_signature || "",
+    action || "",
+  ].join("|");
+  return crypto.createHash("sha256").update(payload).digest("hex");
 }
 
 function computeActionQueue(items) {
@@ -661,6 +968,8 @@ function computeActionQueue(items) {
         category: item.category,
         time_sensitivity: item.time_sensitivity,
         ui_lane: laneFromSeverity(item.severity_tier),
+        impact_score: asNumber(item.impact_score, 0),
+        action_id: actionIdentity(item, action),
       });
     }
   }
@@ -668,7 +977,7 @@ function computeActionQueue(items) {
   const seen = new Set();
   const deduped = [];
   for (const row of out) {
-    const key = `${row.action}|${row.scope}|${row.symbol || ""}|${row.position_id || ""}|${row.reason_rule_id}`;
+    const key = row.action_id;
     if (seen.has(key)) continue;
     seen.add(key);
     deduped.push(row);
@@ -677,6 +986,14 @@ function computeActionQueue(items) {
   return deduped
     .sort((a, b) => {
       if (a.priority !== b.priority) return a.priority - b.priority;
+      const sev = (SEVERITY_RANK[b.severity_tier] || 0) - (SEVERITY_RANK[a.severity_tier] || 0);
+      if (sev) return sev;
+      const ts = (TIME_SENSITIVITY_RANK[b.time_sensitivity] || 0) - (TIME_SENSITIVITY_RANK[a.time_sensitivity] || 0);
+      if (ts) return ts;
+      const impact = asNumber(b.impact_score, 0) - asNumber(a.impact_score, 0);
+      if (impact) return impact;
+      const sym = String(a.symbol || "").localeCompare(String(b.symbol || ""));
+      if (sym) return sym;
       return (a.reason_rule_id || "").localeCompare(b.reason_rule_id || "");
     })
     .slice(0, 20);
@@ -692,16 +1009,7 @@ function actionToText(action) {
 
 function topDrivers(items, limit = 3) {
   return [...items]
-    .sort((a, b) => {
-      const saSeverity = SEVERITY_RANK[a.severity_tier] || 0;
-      const sbSeverity = SEVERITY_RANK[b.severity_tier] || 0;
-      if (sbSeverity !== saSeverity) return sbSeverity - saSeverity;
-      const sa = TIER_SCORE[a.tier] || 0;
-      const sb = TIER_SCORE[b.tier] || 0;
-      if (sb !== sa) return sb - sa;
-      if ((a.group === "RISK") !== (b.group === "RISK")) return a.group === "RISK" ? -1 : 1;
-      return a.rule_id.localeCompare(b.rule_id);
-    })
+    .sort(compareRuleItems)
     .slice(0, limit)
     .map((i) => ({
       type: i.group,
@@ -715,6 +1023,9 @@ function topDrivers(items, limit = 3) {
 }
 
 export function buildPortfolioReport({ balances, positions }, options = {}) {
+  const now = options.now ? new Date(options.now) : new Date();
+  const cycleKey = String(options.cycle_key || now.toISOString().slice(0, 19));
+  const inputDataQuality = options.data_quality && typeof options.data_quality === "object" ? options.data_quality : {};
   const netLiq =
     asNumber(balances["net-liquidating-value"], NaN) ||
     asNumber(balances["net-liquidation-value"], NaN) ||
@@ -728,23 +1039,46 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
     asNumber(balances["available-trading-funds"], NaN) ||
     0;
 
-  const today = new Date().toISOString().slice(0, 10);
+  const today = now.toISOString().slice(0, 10);
   const state = readEngineState();
   const peakNetLiq = Math.max(state.peak_net_liq || 0, netLiq);
   const drawdownPct = peakNetLiq > 0 ? (peakNetLiq - netLiq) / peakNetLiq : 0;
+  const runtime = {
+    skipped_rules: [],
+  };
+  const missingGreeksCount = { value: 0 };
+  const incompletePositionsCount = { value: 0 };
 
   const mapped = positions.map((raw) => {
     const symbol = underlyingSymbol(raw);
     const dte = toDte(raw["expiration-date"] || raw["expires-at"] || raw.expiration_date);
     const entryDte = asNumber(raw.entry_dte ?? raw["entry-dte"], dte);
-    const delta = asNumber(raw.delta ?? raw["delta"], 0);
-    const theta = asNumber(raw.theta ?? raw["theta"], 0);
-    const gamma = asNumber(raw.gamma ?? raw["gamma"], 0);
-    const shortDeltaAbs = Math.abs(delta);
+    const deltaRaw = Number(raw.delta ?? raw["delta"]);
+    const thetaRaw = Number(raw.theta ?? raw["theta"]);
+    const gammaRaw = Number(raw.gamma ?? raw["gamma"]);
+    const delta = Number.isFinite(deltaRaw) ? deltaRaw : null;
+    const theta = Number.isFinite(thetaRaw) ? thetaRaw : null;
+    const gamma = Number.isFinite(gammaRaw) ? gammaRaw : null;
+    if (!Number.isFinite(deltaRaw) || !Number.isFinite(thetaRaw) || !Number.isFinite(gammaRaw)) {
+      missingGreeksCount.value += 1;
+    }
+    if (!symbol || !Number.isFinite(dte) || dte < 0) {
+      incompletePositionsCount.value += 1;
+    }
+    const shortDeltaAbs = delta === null ? null : Math.abs(delta);
     const touchProb = Math.min(1, shortDeltaAbs * 2);
     const bpr = calcPositionBpr(raw);
     const strategy = inferStrategy(raw);
     const pid = positionId(raw, dte, symbol);
+    const legSignature = String(raw.symbol || raw["position-description"] || "").toUpperCase();
+    const hysteresisKey = `${symbol}|${pid}|short_delta`;
+    const prevHysteresis = state.hysteresis?.[hysteresisKey] || {};
+    const shortDeltaForRules =
+      shortDeltaAbs === null
+        ? null
+        : prevHysteresis.active && shortDeltaAbs >= 0.28
+          ? Math.max(shortDeltaAbs, 0.3)
+          : shortDeltaAbs;
 
     const underlyingMove = asNumber(raw.underlying_move ?? raw["underlying-move"], NaN);
     const expectedMove = asNumber(raw.expected_move ?? raw["expected-move"], NaN);
@@ -764,7 +1098,7 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
     const metrics = {
       dte,
       entry_dte: entryDte,
-      short_strike_abs_delta_max: shortDeltaAbs,
+      short_strike_abs_delta_max: shortDeltaForRules,
       touch_probability: touchProb,
       profit_pct_of_max_profit: profitPct,
       days_to_earnings: asNumber(raw.days_to_earnings, null),
@@ -778,25 +1112,46 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
       position_not_ITM: !isItm,
       opposite_side_delta_abs: Math.abs(asNumber(raw.opposite_side_delta_abs ?? raw["opposite-side-delta-abs"], 0)),
       is_profitable: profitPct !== null ? profitPct > 0 : false,
-      has_breach: shortDeltaAbs > 0.35 || touchProb >= 0.65 || dte <= 21,
-      entry_ivr: asNumber(raw.entry_ivr ?? raw["entry-ivr"], 0),
+      has_breach: asNumber(shortDeltaAbs, 0) > 0.35 || touchProb >= 0.65 || dte <= 21,
+      entry_ivr: asNumber(raw.entry_ivr ?? raw["entry-ivr"], null),
       iv_reversion_pending: Boolean(raw.iv_reversion_pending ?? raw["iv-reversion-pending"] ?? false),
       profit_at_risk_score: asNumber(raw.profit_at_risk_score ?? raw["profit-at-risk-score"], 0),
     };
 
     const items = [];
     for (const rule of rulesByScope("position")) {
-      items.push(...evaluateRule(rule, metrics, { symbol, position_id: pid }));
+      items.push(
+        ...evaluateRule(
+          rule,
+          metrics,
+          {
+            symbol,
+            position_id: pid,
+            expiry: raw["expiration-date"] || raw["expires-at"] || raw.expiration_date || null,
+            strategy,
+            leg_signature: legSignature,
+          },
+          runtime
+        )
+      );
     }
     const filteredItems = applyPanicSuppression(items, metrics);
+    const shortDeltaRuleActive = filteredItems.some((item) => item.rule_id === "R_SHORT_DELTA_ACT_NOW");
+    state.hysteresis = state.hysteresis || {};
+    state.hysteresis[hysteresisKey] = {
+      active: shortDeltaRuleActive || (shortDeltaAbs !== null && shortDeltaAbs >= 0.3),
+      value: shortDeltaAbs,
+      cycle_key: cycleKey,
+    };
 
     return {
       symbol,
       strategy,
       bpr,
-      delta,
-      theta,
-      gamma,
+      delta: asNumber(delta, 0),
+      theta: asNumber(theta, 0),
+      gamma: asNumber(gamma, 0),
+      entry_ivr: asNumber(metrics.entry_ivr, NaN),
       dte,
       expiration_cycle: raw["expiration-date"] || raw["expires-at"] || raw.expiration_date || "UNKNOWN",
       contracts: Math.max(1, Math.abs(asNumber(raw.quantity, 0))),
@@ -837,7 +1192,7 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
         contract_count_same_structure: gRows.reduce((sum, r) => sum + r.contracts, 0),
       };
       for (const rule of rulesByScope("ticker_structure_expiration")) {
-        const items = evaluateRule(rule, metrics, { symbol, position_id: key });
+        const items = evaluateRule(rule, metrics, { symbol, position_id: key, strategy: gRows[0]?.strategy }, runtime);
         if (!items.length) continue;
         if (!tickerConcentrationItems.has(symbol)) tickerConcentrationItems.set(symbol, []);
         tickerConcentrationItems.get(symbol).push(...items);
@@ -859,7 +1214,7 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
         dte_min: Math.min(...gRows.map((r) => asNumber(r.dte, 9999))),
       };
       for (const rule of rulesByScope("ticker_expiration")) {
-        const items = evaluateRule(rule, metrics, { symbol, position_id: key });
+        const items = evaluateRule(rule, metrics, { symbol, position_id: key }, runtime);
         if (!items.length) continue;
         if (!tickerConcentrationItems.has(symbol)) tickerConcentrationItems.set(symbol, []);
         tickerConcentrationItems.get(symbol).push(...items);
@@ -879,7 +1234,7 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
     position_count_total: mapped.length,
   };
   for (const rule of rulesByScope("expiration_cycle")) {
-    portfolioScopeItems.push(...evaluateRule(rule, expirationMetrics, {}));
+    portfolioScopeItems.push(...evaluateRule(rule, expirationMetrics, {}, runtime));
   }
 
   const tickers = [];
@@ -889,7 +1244,7 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
     const tickerMetrics = { ticker_bpr_usd: tickerBpr };
     const tickerItems = [];
 
-    for (const rule of tickerRules) tickerItems.push(...evaluateRule(rule, tickerMetrics, { symbol }));
+    for (const rule of tickerRules) tickerItems.push(...evaluateRule(rule, tickerMetrics, { symbol }, runtime));
     tickerItems.push(...(tickerConcentrationItems.get(symbol) || []));
 
     const positionsView = rows.map((row) => {
@@ -929,17 +1284,25 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
     delta_change_1d: deltaChangeDay,
     has_any_act_now_ticker: tickers.some((t) => t.status === "RED"),
   };
+  const dynamicLimits = computeDynamicLimits({
+    netLiq,
+    bprUsed,
+    bprUsedPct: portfolioMetrics.bpr_used_pct_netliq,
+    netTheta,
+    mapped,
+  });
 
   const portfolioRiskItems = [];
   for (const rule of rulesByScope("portfolio")) {
-    portfolioRiskItems.push(...evaluateRule(rule, portfolioMetrics, {}));
+    portfolioRiskItems.push(...evaluateRule(rule, portfolioMetrics, {}, runtime));
   }
   portfolioRiskItems.push(...portfolioScopeItems);
 
   const allPositionItems = tickers.flatMap((t) => t.positions.flatMap((p) => p.items));
-  const riskItemsAll = [...portfolioRiskItems, ...allPositionItems.filter((i) => i.group === "RISK")];
-  const maintenanceItemsAll = allPositionItems.filter((i) => i.group === "MAINTENANCE");
-  const infoItemsAll = allPositionItems.filter((i) => i.group === "INFO");
+  const rawRiskItems = [...portfolioRiskItems, ...allPositionItems.filter((i) => i.group === "RISK")];
+  const riskItemsAll = suppressOverlappingSignals(rawRiskItems).sort(compareRuleItems);
+  const maintenanceItemsAll = allPositionItems.filter((i) => i.group === "MAINTENANCE").sort(compareRuleItems);
+  const infoItemsAll = allPositionItems.filter((i) => i.group === "INFO").sort(compareRuleItems);
 
   const countActNowPositions = mapped.filter((row) => row.items.some((i) => i.group === "RISK" && i.tier === "ACT_NOW")).length;
   const countPreparePositions = mapped.filter((row) => row.items.some((i) => i.tier === "PREPARE")).length;
@@ -975,27 +1338,38 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
   }
   healthScore = Math.max(0, Math.min(asNumber(ruleset.severity_scoring.max_score, 100), healthScore));
 
-  const dedupedRiskForStatus = dedupeByKey(riskItemsAll);
-  const hasCriticalSeverity = dedupedRiskForStatus.some((i) => i.severity_tier === "CRITICAL");
+  const stabilizedRiskItems = applySignalStability(
+    dedupeByKey(riskItemsAll).sort(compareRuleItems),
+    state,
+    cycleKey,
+    { minCycles: asNumber(options.min_stable_cycles, options.disableCooldown ? 1 : 2) }
+  );
+  const dedupedRiskForStatus = stabilizedRiskItems.sort(compareRuleItems);
+  const hasCriticalSeverity =
+    dedupedRiskForStatus.some((i) => i.severity_tier === "CRITICAL") ||
+    dedupedRiskForStatus.some((i) => i.category === "Capital" && (i.rule_id === "R_BPR_ACT_NOW" || i.rule_id === "R_TICKER_BPR_ACT_NOW"));
   const hasHighSeverity = dedupedRiskForStatus.some((i) => i.severity_tier === "HIGH");
   let portfolioStatus = "GREEN";
   if (hasCriticalSeverity) portfolioStatus = "RED";
   else if (hasHighSeverity) portfolioStatus = "YELLOW";
 
   const defaultGroups = new Set(ruleset.dashboard_policy?.default_view?.show_groups || ["RISK"]);
-  const defaultAlertsRaw = riskItemsAll.filter(
+  const defaultAlertsRaw = dedupedRiskForStatus.filter(
     (i) => defaultGroups.has(i.group) && ["CRITICAL", "HIGH", "MEDIUM"].includes(String(i.severity_tier || "").toUpperCase())
   );
   const defaultAlerts = applyCooldown(
-    dedupeByKey(defaultAlertsRaw),
+    defaultAlertsRaw.sort(compareRuleItems),
     state,
-    new Date(),
+    now,
     { disableCooldown: Boolean(options.disableCooldown) }
   );
 
-  const topDriversOut = topDrivers([...defaultAlerts, ...maintenanceItemsAll], ruleset.outputs?.explanations?.include_top_drivers || 3);
-  const actionQueue = computeActionQueue([...defaultAlertsRaw, ...maintenanceItemsAll]);
-  const prioritySource = dedupeByKey([...riskItemsAll, ...maintenanceItemsAll, ...infoItemsAll]);
+  const topDriversOut = topDrivers(
+    [...defaultAlerts, ...maintenanceItemsAll].sort(compareRuleItems),
+    ruleset.outputs?.explanations?.include_top_drivers || 3
+  );
+  const actionQueue = computeActionQueue([...defaultAlertsRaw, ...maintenanceItemsAll].sort(compareRuleItems));
+  const prioritySource = dedupeByKey([...dedupedRiskForStatus, ...maintenanceItemsAll, ...infoItemsAll]).sort(compareRuleItems);
   const priorityQueue = {
     act_now: [],
     prepare: [],
@@ -1019,9 +1393,58 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
   }
   for (const lane of Object.keys(priorityQueue)) {
     priorityQueue[lane] = priorityQueue[lane]
-      .sort((a, b) => (SEVERITY_RANK[b.severity_tier] || 0) - (SEVERITY_RANK[a.severity_tier] || 0))
+      .sort((a, b) => {
+        const sev = (SEVERITY_RANK[b.severity_tier] || 0) - (SEVERITY_RANK[a.severity_tier] || 0);
+        if (sev) return sev;
+        const ts = (TIME_SENSITIVITY_RANK[b.time_sensitivity] || 0) - (TIME_SENSITIVITY_RANK[a.time_sensitivity] || 0);
+        if (ts) return ts;
+        const sym = String(a.symbol || "").localeCompare(String(b.symbol || ""));
+        if (sym) return sym;
+        return String(a.rule_id || "").localeCompare(String(b.rule_id || ""));
+      })
       .slice(0, 8);
   }
+
+  const dataQuality = {
+    stale_quotes: Boolean(inputDataQuality.stale_quotes),
+    missing_greeks: Boolean(inputDataQuality.missing_greeks) || missingGreeksCount.value > 0,
+    missing_ivr: Boolean(inputDataQuality.missing_ivr),
+    orders_partial: Boolean(inputDataQuality.orders_partial),
+    positions_incomplete: Boolean(inputDataQuality.positions_incomplete) || incompletePositionsCount.value > 0,
+    skipped_rules: runtime.skipped_rules,
+    missing_sections: Array.isArray(inputDataQuality.missing_sections) ? inputDataQuality.missing_sections : [],
+  };
+  const portfolioConfidence = confidenceFromDataQuality(dataQuality);
+
+  const tickerSignalMap = new Map();
+  for (const row of dedupedRiskForStatus) {
+    const key = row.symbol || "";
+    if (!key) continue;
+    if (!tickerSignalMap.has(key)) tickerSignalMap.set(key, []);
+    tickerSignalMap.get(key).push(row);
+  }
+  const tickerRows = tickers.map((ticker) => {
+    const signals = (tickerSignalMap.get(ticker.symbol) || []).sort(compareRuleItems);
+    const highest = signals[0];
+    let status = "GREEN";
+    if (highest) {
+      if (highest.severity_tier === "CRITICAL") status = "RED";
+      else if (highest.severity_tier === "HIGH") status = "YELLOW";
+      else if (highest.severity_tier === "MEDIUM") status = "ORANGE";
+    }
+    const driver = primaryDriver(signals);
+    return {
+      ...ticker,
+      status,
+      primary_driver: driver.primary,
+      other_signals_count: driver.other_signals_count,
+      _sort_severity: highest ? SEVERITY_RANK[highest.severity_tier] || 0 : 0,
+      _sort_time: highest ? TIME_SENSITIVITY_RANK[highest.time_sensitivity] || 0 : 0,
+      _sort_impact: highest ? asNumber(highest.impact_score, 0) : 0,
+    };
+  });
+
+  const portfolioDriver = primaryDriver(dedupedRiskForStatus);
 
   state.peak_net_liq = peakNetLiq;
   state.daily = state.daily || {};
@@ -1029,12 +1452,15 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
     net_delta: netDelta,
     net_theta: netTheta,
     health_score: healthScore,
+    portfolio_confidence: portfolioConfidence,
   };
   writeEngineState(state);
 
   const decisionPayload = {
+    ruleset_sha: RULESET_SHA,
     health_score: healthScore,
     status: portfolioStatus,
+    portfolio_confidence: portfolioConfidence,
     deductions: deductionsApplied,
     alerts: defaultAlerts.map((a) => ({
       rule_id: a.rule_id,
@@ -1044,41 +1470,60 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
       symbol: a.symbol || "",
     })),
     action_queue: actionQueue,
+    data_quality: dataQuality,
   };
   const decisionHash = `sha256:${crypto.createHash("sha256").update(JSON.stringify(decisionPayload)).digest("hex")}`;
 
   return {
-    timestamp: new Date().toISOString(),
+    timestamp: now.toISOString(),
+    ruleset_sha: RULESET_SHA,
     account: {
       net_liq_usd: Number(netLiq.toFixed(2)),
       bpr_used_usd: Number(bprUsed.toFixed(2)),
       bpr_used_pct_netliq: Number((netLiq > 0 ? bprUsed / netLiq : 0).toFixed(3)),
       drawdown_pct_from_peak: Number(drawdownPct.toFixed(3)),
     },
+    data_quality: dataQuality,
     portfolio: {
       health_score: healthScore,
       status: portfolioStatus,
+      portfolio_confidence: portfolioConfidence,
       net_beta_weighted_delta: Number(netDelta.toFixed(2)),
       net_theta_usd_per_day: Number(netTheta.toFixed(2)),
       tech_bpr_pct_total_bpr: Number(techBprPct.toFixed(3)),
+      dynamic_limits: dynamicLimits,
+      primary_driver: portfolioDriver.primary,
+      other_signals_count: portfolioDriver.other_signals_count,
       top_drivers: topDriversOut,
       action_queue: actionQueue,
       priority_queue: priorityQueue,
-      alerts: defaultAlerts,
+      alerts: defaultAlerts.sort(compareRuleItems),
       maintenance_queue: maintenanceItemsAll,
       watch_items: riskItemsAll.filter((i) => ["LOW", "INFO"].includes(String(i.severity_tier || "").toUpperCase())),
       metrics: {
         ...scoringMetrics,
+        dynamic_limits: dynamicLimits,
       },
     },
-    tickers: tickers
-      .sort((a, b) => a.symbol.localeCompare(b.symbol))
+    tickers: tickerRows
+      .sort((a, b) => {
+        if (b._sort_severity !== a._sort_severity) return b._sort_severity - a._sort_severity;
+        if (b._sort_time !== a._sort_time) return b._sort_time - a._sort_time;
+        if (b._sort_impact !== a._sort_impact) return b._sort_impact - a._sort_impact;
+        return a.symbol.localeCompare(b.symbol);
+      })
       .map((t) => ({
         symbol: t.symbol,
         status: t.status,
         ticker_bpr_usd: t.ticker_bpr_usd,
         positions: t.positions,
+        primary_driver: t.primary_driver,
+        other_signals_count: t.other_signals_count,
       })),
     decision_hash: decisionHash,
   };
+}
+
+export function getRulesetSha() {
+  return RULESET_SHA;
 }

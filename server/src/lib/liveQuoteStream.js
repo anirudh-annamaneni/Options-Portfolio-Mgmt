@@ -67,6 +67,8 @@ export class LiveQuoteStream extends EventEmitter {
     this.reconnectTimer = null;
     this.reconnectMs = 4000;
     this.closedManually = false;
+    this.keepaliveTimer = null;
+    this.lastTickAtMs = 0;
   }
 
   setClient(client) {
@@ -99,6 +101,10 @@ export class LiveQuoteStream extends EventEmitter {
       this.emit("status", { connected: true });
       this.sendAuthAndSetup();
       this.sendSubscriptions([...this.symbols]);
+      if (this.keepaliveTimer) clearInterval(this.keepaliveTimer);
+      this.keepaliveTimer = setInterval(() => {
+        this.sendRaw({ type: "KEEPALIVE", channel: 0 });
+      }, 30000);
     });
 
     this.ws.addEventListener("message", (evt) => {
@@ -114,6 +120,7 @@ export class LiveQuoteStream extends EventEmitter {
         const ticks = extractTicksFromPayload(payload);
         for (const tick of ticks) {
           this.quoteMap.set(tick.symbol, tick.price);
+          this.lastTickAtMs = Date.now();
           this.emit("tick", tick);
         }
       } catch (error) {
@@ -124,6 +131,10 @@ export class LiveQuoteStream extends EventEmitter {
     this.ws.addEventListener("close", () => {
       this.connected = false;
       this.emit("status", { connected: false });
+      if (this.keepaliveTimer) {
+        clearInterval(this.keepaliveTimer);
+        this.keepaliveTimer = null;
+      }
       this.ws = null;
       if (!this.closedManually) this.scheduleReconnect();
     });
@@ -194,6 +205,10 @@ export class LiveQuoteStream extends EventEmitter {
       } catch {
         // best effort
       }
+    }
+    if (this.keepaliveTimer) {
+      clearInterval(this.keepaliveTimer);
+      this.keepaliveTimer = null;
     }
     this.ws = null;
     this.connected = false;

@@ -1,10 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import StatusBadge from "./components/StatusBadge.jsx";
 
 const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:8787";
-const BPR_CAP_PCT = 0.6;
-const BPR_WARN_PCT = 0.55;
 
 function clamp(value, min = 0, max = 1) {
   if (!Number.isFinite(value)) return min;
@@ -19,9 +17,20 @@ function fmtPct(v) {
   return `${(Number(v || 0) * 100).toFixed(1)}%`;
 }
 
+function fmtPctFixed(v, digits = 1) {
+  return `${(Number(v || 0) * 100).toFixed(digits)}%`;
+}
+
 function fmtSigned(value, digits = 2) {
   const n = Number(value || 0);
   return `${n >= 0 ? "+" : ""}${n.toFixed(digits)}`;
+}
+
+function summarizeError(errorText, max = 180) {
+  const text = String(errorText || "").replace(/\s+/g, " ").trim();
+  if (!text) return "";
+  if (text.length <= max) return text;
+  return `${text.slice(0, max - 1)}…`;
 }
 
 function barPct(value, cap) {
@@ -29,13 +38,11 @@ function barPct(value, cap) {
   return Math.max(0, Math.min(100, (value / cap) * 100));
 }
 
-function tierLabel(ticker, position) {
-  const profit = Number(position?.profit_pct_of_max_profit || 0);
-  if (profit >= 0.5) return { label: "LOCK PROFIT", tone: "watch" };
-  if (ticker.status === "RED") return { label: "ADJUST", tone: "adjust" };
-  if (ticker.status === "ORANGE") return { label: "PREPARE", tone: "prepare" };
-  if (ticker.status === "YELLOW") return { label: "WATCH", tone: "watch" };
-  return { label: "HOLD", tone: "hold" };
+function tierFromTickerStatus(status) {
+  const normalized = String(status || "").toUpperCase();
+  if (normalized === "RED") return "RED";
+  if (normalized === "ORANGE" || normalized === "YELLOW") return "YELLOW";
+  return "GREEN";
 }
 
 function toneFromStatus(status) {
@@ -47,10 +54,6 @@ function toneFromStatus(status) {
 
 function checklistLine(ok, text) {
   return `${ok ? "✓" : "•"} ${text}`;
-}
-
-function isSafeDte(position) {
-  return Number(position?.dte || 999) > 21;
 }
 
 function gammaLevel(position) {
@@ -67,12 +70,61 @@ function trendArrow(value) {
   return "→";
 }
 
-function topSymbolAction(queue, symbol) {
-  const hit = (queue || []).find((item) => String(item.symbol || "").toUpperCase() === String(symbol || "").toUpperCase());
-  if (!hit) return "Hold. No immediate action required.";
-  return String(hit.action || "")
-    .replaceAll("_", " ")
-    .replace(/\b\w/g, (c) => c.toUpperCase());
+function primarySignalByTier({ tier, position, profitPct, shortDeltaActNow = 0.35, shortDeltaWatch = 0.3 }) {
+  const shortDelta = Number(position?.short_strike_abs_delta_max || 0);
+  const dte = Number(position?.dte || 999);
+  const touch = Number(position?.touch_probability || 0);
+
+  if (tier === "RED") {
+    if (dte <= 21) {
+      return {
+        title: "DTE Below Rule (21)",
+        value: `DTE ${dte}`,
+      };
+    }
+    if (shortDelta > shortDeltaActNow) {
+      return {
+        title: "Short Delta Above Rule",
+        value: `${shortDelta.toFixed(2)} above ${shortDeltaActNow.toFixed(2)} limit`,
+      };
+    }
+    return {
+      title: "Risk Breach",
+      value: `Touch ${fmtPct(touch)} requires intervention`,
+    };
+  }
+
+  if (tier === "YELLOW") {
+    if (shortDelta >= shortDeltaWatch) {
+      return {
+        title: "Short Delta Rising",
+        value: `${shortDelta.toFixed(2)} approaching ${shortDeltaActNow.toFixed(2)} limit`,
+      };
+    }
+    return {
+      title: "Risk Near Threshold",
+      value: `Touch ${fmtPct(touch)} and DTE ${dte}`,
+    };
+  }
+
+  return {
+    title: "Profit Progress",
+    value: `Profit: ${fmtPct(profitPct)} (Target 50%)${profitPct >= 0.5 ? " ✔" : ""}`,
+  };
+}
+
+function decisionByTier({ tier, isProfitLockCandidate }) {
+  if (tier === "RED") return "Roll or close position immediately.";
+  if (tier === "YELLOW") return "Monitor delta drift and prepare adjustment.";
+  if (isProfitLockCandidate) return "On plan. Profit rule triggered.";
+  return "On plan. No adjustment required.";
+}
+
+function actionButtonByTier({ tier, isProfitLockCandidate }) {
+  if (tier === "RED") return { label: "ADJUST POSITION", tone: "danger" };
+  if (tier === "YELLOW") return { label: "PREPARE ADJUSTMENT", tone: "warning" };
+  if (isProfitLockCandidate) return { label: "LOCK PROFIT", tone: "primary" };
+  return { label: "HOLD POSITION", tone: "neutral" };
 }
 
 function statusCopy(status) {
@@ -95,9 +147,47 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
+  const [showErrorDetails, setShowErrorDetails] = useState(false);
   const [pendingRefreshing, setPendingRefreshing] = useState(false);
   const [showAllPending, setShowAllPending] = useState(false);
   const [openGuardrailId, setOpenGuardrailId] = useState("");
+  const [showGuardrailBreakdown, setShowGuardrailBreakdown] = useState(false);
+  const [showMaintenanceLane, setShowMaintenanceLane] = useState(false);
+  const latestReportVersionRef = useRef(0);
+  const latestBundleIdRef = useRef("");
+
+  const applyIncomingReport = useCallback((payload) => {
+    const wrappedReport = payload?.report && typeof payload.report === "object" ? payload.report : payload;
+    if (!wrappedReport || typeof wrappedReport !== "object") return;
+    const incomingVersion = Number(payload?.report_version ?? wrappedReport.report_version ?? 0);
+    const incomingBundleId = String(payload?.bundle_id ?? wrappedReport.bundle_id ?? "");
+    if (incomingVersion && incomingVersion < latestReportVersionRef.current) return;
+    if (
+      incomingVersion &&
+      incomingVersion === latestReportVersionRef.current &&
+      latestBundleIdRef.current &&
+      incomingBundleId &&
+      incomingBundleId !== latestBundleIdRef.current
+    ) {
+      return;
+    }
+    if (incomingVersion) latestReportVersionRef.current = incomingVersion;
+    if (incomingBundleId) latestBundleIdRef.current = incomingBundleId;
+    setData(wrappedReport);
+    setError(wrappedReport.error || "");
+  }, []);
+
+  const exportDebugReport = useCallback(() => {
+    if (!data) return;
+    const evaluationId = data.evaluation_id || "latest";
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `portfolio-report-${evaluationId}.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+  }, [data]);
 
   const loadReport = useCallback(async ({ showRefreshing = false } = {}) => {
     if (showRefreshing) setRefreshing(true);
@@ -105,15 +195,14 @@ export default function App() {
       const resp = await fetch(`${API_BASE}/api/report`);
       if (!resp.ok) throw new Error(`Request failed (${resp.status})`);
       const json = await resp.json();
-      setData(json);
-      setError(json.error || "");
+      applyIncomingReport(json);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to fetch report");
     } finally {
       setLoading(false);
       if (showRefreshing) setRefreshing(false);
     }
-  }, []);
+  }, [applyIncomingReport]);
 
   useEffect(() => {
     loadReport();
@@ -123,25 +212,30 @@ export default function App() {
 
   useEffect(() => {
     const stream = new EventSource(`${API_BASE}/api/stream/report`);
-    stream.onmessage = (evt) => {
+    const handleReport = (evt) => {
       try {
         const json = JSON.parse(evt.data || "{}");
-        if (json && typeof json === "object") {
-          setData(json);
-          setError(json.error || "");
-        }
+        applyIncomingReport(json);
       } catch {
         // ignore malformed payload
       }
     };
+    stream.addEventListener("report", handleReport);
+    stream.onmessage = handleReport;
+    stream.addEventListener("heartbeat", () => {
+      // heartbeat intentionally ignored by UI state to avoid unnecessary renders
+    });
     return () => stream.close();
-  }, []);
+  }, [applyIncomingReport]);
+
+  useEffect(() => {
+    setShowErrorDetails(false);
+  }, [error]);
 
   const account = data?.account || {};
   const portfolio = data?.portfolio || {};
   const tickers = data?.tickers || [];
   const alerts = portfolio.alerts || [];
-  const actionQueue = portfolio.action_queue || [];
   const pendingReview = data?.pendingOrdersReview || {};
   const pendingTop5 = pendingReview.pendingOrdersTop5 || [];
   const pendingAll = pendingReview.pendingOrdersAll || [];
@@ -152,9 +246,27 @@ export default function App() {
   const theta = Number(portfolio.net_theta_usd_per_day || 0);
   const health = Number(portfolio.health_score || 0);
   const deltaChange = Number(portfolio.metrics?.delta_change_1d || 0);
+  const netLiq = Number(account.net_liq_usd || 0);
+  const dynamicLimits = portfolio.dynamic_limits || {};
+
+  const bprCapPct = Number(dynamicLimits.bpr_max_pct || 0.6);
+  const bprWatchPct = Number(dynamicLimits.bpr_watch_pct || Math.max(0.45, bprCapPct - 0.1));
+  const deltaLimitAbs = Number(dynamicLimits.delta_abs_limit || Math.max(10, netLiq * 0.0004 || 20));
+  const deltaWatchAbs = Number(dynamicLimits.delta_watch_abs || deltaLimitAbs * 0.8);
+  const shortDeltaWatch = Number(dynamicLimits.short_delta_watch || 0.3);
+  const shortDeltaActNow = Number(dynamicLimits.short_delta_act_now || 0.35);
+  const dtePrepareMax = Number(dynamicLimits.dte_prepare_max || 25);
+  const dteHardMin = Number(dynamicLimits.dte_hard_min || 21);
+  const thetaLimits = dynamicLimits.theta || {};
+  const thetaBandMinUsd = Number(thetaLimits?.band_usd?.min || netLiq * 0.002);
+  const thetaBandMaxUsd = Number(thetaLimits?.band_usd?.max || netLiq * 0.003);
+  const thetaHardUsd = Number(thetaLimits?.hard_usd || Math.max(netLiq * 0.006, thetaBandMaxUsd * 1.2));
+  const thetaRatio = Number(thetaLimits?.ratio || (netLiq > 0 ? theta / netLiq : 0));
+  const thetaZone = String(thetaLimits?.zone || "MODERATE").toUpperCase();
+  const volatilityRegime = String(dynamicLimits.volatility_regime || "NORMAL").toUpperCase();
   const positions = tickers.flatMap((t) => (t.positions || []).map((p) => ({ ...p, symbol: t.symbol })));
   const profitCandidates = positions.filter((p) => Number(p.profit_pct_of_max_profit || 0) >= 0.5);
-  const nearExpiry = positions.filter((p) => Number(p.dte || 999) <= 21);
+  const nearExpiry = positions.filter((p) => Number(p.dte || 999) <= dteHardMin);
   const techConcentrationPct = Number(portfolio.tech_bpr_pct_total_bpr || 0);
   const dteCompliantCount = positions.filter((p) => Number(p.dte || 0) >= 30 && Number(p.dte || 0) <= 60).length;
   const dteCompliancePct = positions.length ? dteCompliantCount / positions.length : 1;
@@ -164,13 +276,14 @@ export default function App() {
     .filter((dteVal) => Number.isFinite(dteVal))
     .reduce((min, dteVal) => Math.min(min, dteVal), Infinity);
   const nearestDteValue = Number.isFinite(nearestDte) ? nearestDte : null;
-  const hasNearTermDte = nearestDteValue !== null && nearestDteValue <= 25;
+  const hasNearTermDte = nearestDteValue !== null && nearestDteValue <= dtePrepareMax;
 
   const mode = useMemo(() => {
-    if (portfolio.status === "RED" || bprPct >= BPR_CAP_PCT || hasNearTermDte || techConcentrationPct >= 0.75) return "DEFENSIVE";
-    if (bprPct <= 0.35 && !hasNearTermDte && techConcentrationPct < 0.6) return "AGGRESSIVE";
+    if (dynamicLimits.risk_mode) return String(dynamicLimits.risk_mode).toUpperCase();
+    if (portfolio.status === "RED" || bprPct >= bprCapPct || hasNearTermDte || techConcentrationPct >= 0.75) return "DEFENSIVE";
+    if (bprPct <= Math.max(0.3, bprWatchPct - 0.1) && !hasNearTermDte && techConcentrationPct < 0.6) return "AGGRESSIVE";
     return "NORMAL";
-  }, [portfolio.status, bprPct, hasNearTermDte, techConcentrationPct]);
+  }, [dynamicLimits.risk_mode, portfolio.status, bprPct, bprCapPct, bprWatchPct, hasNearTermDte, techConcentrationPct]);
 
   const refreshPendingOrders = useCallback(async () => {
     setPendingRefreshing(true);
@@ -185,9 +298,9 @@ export default function App() {
   const riskPills = [
     {
       label: "Capital",
-      value: bprPct <= BPR_CAP_PCT ? "Safe" : "Needs Attention",
-      tone: toneFromStatus(bprPct <= BPR_CAP_PCT ? "GREEN" : "RED"),
-      icon: bprPct <= BPR_CAP_PCT ? "✔" : "⚠",
+      value: bprPct <= bprCapPct ? "Safe" : "Needs Attention",
+      tone: toneFromStatus(bprPct <= bprCapPct ? "GREEN" : "RED"),
+      icon: bprPct <= bprCapPct ? "✔" : "⚠",
     },
     {
       label: "Gamma",
@@ -197,9 +310,9 @@ export default function App() {
     },
     {
       label: "Direction",
-      value: Math.abs(delta) <= 20 ? "Balanced" : "Outside Limits",
-      tone: toneFromStatus(Math.abs(delta) <= 20 ? "GREEN" : "ORANGE"),
-      icon: Math.abs(delta) <= 20 ? "✔" : "⚠",
+      value: Math.abs(delta) <= deltaLimitAbs ? "Balanced" : "Outside Limits",
+      tone: toneFromStatus(Math.abs(delta) <= deltaLimitAbs ? "GREEN" : "ORANGE"),
+      icon: Math.abs(delta) <= deltaLimitAbs ? "✔" : "⚠",
     },
     {
       label: "Execution",
@@ -224,39 +337,39 @@ export default function App() {
       .map((p) => `${p.symbol} ${String(p.structure || "").replaceAll("_", " ")} (${p.dte ?? "N/A"} DTE)`);
 
     const absDelta = Math.abs(delta);
-    const deltaStatus = absDelta > 20 ? "fail" : absDelta >= 16 ? "watch" : "pass";
-    const deltaMeter = clamp(absDelta / 20);
+    const deltaStatus = absDelta > deltaLimitAbs ? "fail" : absDelta >= deltaWatchAbs ? "watch" : "pass";
+    const deltaMeter = clamp(absDelta / deltaLimitAbs);
 
-    const bprStatus = bprPct > BPR_CAP_PCT ? "fail" : bprPct >= 0.5 ? "watch" : "pass";
-    const bprMeter = clamp(bprPct / BPR_CAP_PCT);
+    const bprStatus = bprPct > bprCapPct ? "fail" : bprPct >= bprWatchPct ? "watch" : "pass";
+    const bprMeter = clamp(bprPct / bprCapPct);
 
-    const shortDeltaStatus = maxShortDelta > 0.35 ? "fail" : maxShortDelta >= 0.3 ? "watch" : "pass";
-    const shortDeltaMeter = clamp(maxShortDelta / 0.35);
+    const shortDeltaStatus = maxShortDelta > shortDeltaActNow ? "fail" : maxShortDelta >= shortDeltaWatch ? "watch" : "pass";
+    const shortDeltaMeter = clamp(maxShortDelta / shortDeltaActNow);
 
     const dteStatus =
-      nearestDteValue === null ? "pass" : nearestDteValue <= 21 ? "fail" : nearestDteValue <= 25 ? "watch" : "pass";
+      nearestDteValue === null ? "pass" : nearestDteValue <= dteHardMin ? "fail" : nearestDteValue <= dtePrepareMax ? "watch" : "pass";
     const dteMeter =
       nearestDteValue === null
         ? 0
-        : nearestDteValue <= 21
+        : nearestDteValue <= dteHardMin
           ? 1
-          : nearestDteValue <= 25
-            ? 0.8 + clamp((25 - nearestDteValue) / 4) * 0.2
+          : nearestDteValue <= dtePrepareMax
+            ? 0.8 + clamp((dtePrepareMax - nearestDteValue) / Math.max(1, dtePrepareMax - dteHardMin)) * 0.2
             : clamp((45 - nearestDteValue) / 40, 0, 0.79);
 
-    const thetaStatus = theta > 100 ? "fail" : theta < 25 || theta > 75 ? "watch" : "pass";
-    const thetaMeter = theta < 25 ? clamp((25 - theta) / 25) : clamp(theta / 100);
+    const thetaStatus = theta > thetaHardUsd ? "fail" : theta < thetaBandMinUsd || theta > thetaBandMaxUsd ? "watch" : "pass";
+    const thetaMeter = thetaHardUsd > 0 ? clamp(theta / thetaHardUsd) : 0;
 
     return [
       {
         id: "delta",
         label: "Portfolio Delta",
-        tooltip: "Beta-weighted portfolio delta. Keep absolute value below 20.",
+        tooltip: "Beta-weighted portfolio delta measured against a net-liquidity-scaled envelope.",
         status: deltaStatus,
         currentLabel: `${delta >= 0 ? "+" : ""}${delta.toFixed(1)}`,
-        thresholdLabel: "Limit ±20",
+        thresholdLabel: `Dynamic envelope ±${deltaLimitAbs.toFixed(1)}`,
         meter: deltaMeter,
-        meterLabel: `${Math.round(deltaMeter * 100)}% of limit`,
+        meterLabel: `${Math.round(deltaMeter * 100)}% of envelope`,
         contributors: topShortDeltaPositions.length ? topShortDeltaPositions : ["No major directional contributors detected."],
         recommendation:
           deltaStatus === "fail"
@@ -268,12 +381,12 @@ export default function App() {
       {
         id: "bpr",
         label: "BPR Used",
-        tooltip: "Buying power used relative to net liquidity. Keep below 60% to avoid margin stress.",
+        tooltip: "Buying power used relative to net liquidity with volatility-adjusted cap.",
         status: bprStatus,
         currentLabel: fmtPct(bprPct),
-        thresholdLabel: "Limit 60%",
+        thresholdLabel: `Vol-adjusted cap ${fmtPct(bprCapPct)}`,
         meter: bprMeter,
-        meterLabel: `${Math.round(bprMeter * 100)}% of limit`,
+        meterLabel: `${Math.round(bprMeter * 100)}% of envelope`,
         contributors: topTickerBpr.length ? topTickerBpr : ["No open ticker-level BPR contributors."],
         recommendation:
           bprStatus === "fail"
@@ -288,9 +401,9 @@ export default function App() {
         tooltip: "Absolute delta of short option legs, a proxy for touch risk.",
         status: shortDeltaStatus,
         currentLabel: maxShortDelta.toFixed(2),
-        thresholdLabel: "Limit 0.35",
+        thresholdLabel: `Watch ${shortDeltaWatch.toFixed(2)} / Hard ${shortDeltaActNow.toFixed(2)}`,
         meter: shortDeltaMeter,
-        meterLabel: `${Math.round(shortDeltaMeter * 100)}% of limit`,
+        meterLabel: `${Math.round(shortDeltaMeter * 100)}% of envelope`,
         contributors: topShortDeltaPositions.length ? topShortDeltaPositions : ["No short-option delta contributors found."],
         recommendation:
           shortDeltaStatus === "fail"
@@ -302,12 +415,12 @@ export default function App() {
       {
         id: "nearest_dte",
         label: "Nearest DTE",
-        tooltip: "Closest expiration across positions. Gamma risk accelerates below 21 DTE.",
+        tooltip: "Closest expiration across positions. Gamma risk accelerates inside the active acceleration zone.",
         status: dteStatus,
         currentLabel: nearestDteValue === null ? "N/A" : String(nearestDteValue),
-        thresholdLabel: "Min 21 DTE",
+        thresholdLabel: `Acceleration zone ≤ ${dteHardMin} DTE`,
         meter: dteMeter,
-        meterLabel: nearestDteValue === null ? "No expirations" : `${Math.round(dteMeter * 100)}% to limit`,
+        meterLabel: nearestDteValue === null ? "No expirations" : `${Math.round(dteMeter * 100)}% to envelope`,
         contributors: nearestDtePositions.length ? nearestDtePositions : ["No open option expirations tracked."],
         recommendation:
           dteStatus === "fail"
@@ -318,20 +431,20 @@ export default function App() {
       },
       {
         id: "theta",
-        label: "Net Theta / Day",
-        tooltip: "Estimated daily time decay. Optimal in your plan is $25-$75/day.",
+        label: "Theta Yield",
+        tooltip: "Net theta measured as a net-liquidity yield with volatility-regime target bands.",
         status: thetaStatus,
-        currentLabel: fmtUsd(theta),
-        thresholdLabel: "Target $25-$75, Hard $100",
+        currentLabel: `${fmtPctFixed(thetaRatio, 3)} (${thetaZone})`,
+        thresholdLabel: `Band ${fmtUsd(thetaBandMinUsd)}-${fmtUsd(thetaBandMaxUsd)} | Hard ${fmtUsd(thetaHardUsd)}`,
         meter: thetaMeter,
         meterLabel:
           thetaStatus === "pass"
             ? "Inside target range"
-            : theta < 25
-              ? `${Math.round(clamp((25 - theta) / 25) * 100)}% below target`
-              : theta > 100
-                ? `${Math.round(clamp((theta - 100) / 100) * 100)}% over hard limit`
-                : `${Math.round(clamp((theta - 75) / 25) * 100)}% above target`,
+            : theta < thetaBandMinUsd
+              ? `${Math.round(clamp((thetaBandMinUsd - theta) / Math.max(thetaBandMinUsd, 1)) * 100)}% below band`
+              : theta > thetaHardUsd
+                ? `${Math.round(clamp((theta - thetaHardUsd) / Math.max(thetaHardUsd, 1)) * 100)}% over hard limit`
+                : `${Math.round(clamp((theta - thetaBandMaxUsd) / Math.max(thetaBandMaxUsd, 1)) * 100)}% above band`,
         contributors: topTickerBpr.length ? topTickerBpr : ["No major theta contributors detected."],
         recommendation:
           thetaStatus === "fail"
@@ -341,13 +454,50 @@ export default function App() {
               : "No action required.",
       },
     ];
-  }, [tickers, positions, delta, bprPct, maxShortDelta, nearestDteValue, theta]);
+  }, [
+    tickers,
+    positions,
+    delta,
+    bprPct,
+    maxShortDelta,
+    nearestDteValue,
+    theta,
+    deltaLimitAbs,
+    deltaWatchAbs,
+    bprCapPct,
+    bprWatchPct,
+    shortDeltaWatch,
+    shortDeltaActNow,
+    dteHardMin,
+    dtePrepareMax,
+    thetaBandMinUsd,
+    thetaBandMaxUsd,
+    thetaHardUsd,
+    thetaRatio,
+    thetaZone,
+  ]);
 
   const passCount = guardrails.filter((g) => g.status === "pass").length;
   const watchCount = guardrails.filter((g) => g.status === "watch").length;
   const failCount = guardrails.filter((g) => g.status === "fail").length;
   const closestGuardrail = [...guardrails].sort((a, b) => b.meter - a.meter)[0];
   const priorityQueue = portfolio.priority_queue || { act_now: [], prepare: [], maintain: [] };
+  const isGreenPortfolio = String(portfolio.status || "").toUpperCase() === "GREEN";
+  const hasUrgencyQueue = (priorityQueue.act_now?.length || 0) > 0 || (priorityQueue.prepare?.length || 0) > 0;
+  const showPriorityColumns =
+    hasUrgencyQueue ||
+    !isGreenPortfolio ||
+    (showMaintenanceLane && (priorityQueue.maintain?.length || 0) > 0);
+  const guardrailsClean = failCount === 0 && watchCount === 0;
+  const hasOpenPositions = positions.length > 0;
+  const closestGuardrailSummary = closestGuardrail
+    ? `${closestGuardrail.label} (${Math.round(closestGuardrail.meter * 100)}% of envelope)`
+    : "N/A";
+
+  useEffect(() => {
+    setShowGuardrailBreakdown(!guardrailsClean);
+    if (guardrailsClean) setOpenGuardrailId("");
+  }, [guardrailsClean]);
 
   if (loading && !data) {
     return <main className="app loading">Loading portfolio view...</main>;
@@ -355,6 +505,24 @@ export default function App() {
 
   return (
     <main className="app">
+      {error ? (
+        <section className="banner banner-collapsible">
+          <div className="banner-line">
+            <strong>Live data issue:</strong> {summarizeError(error)}
+          </div>
+          {String(error).length > summarizeError(error).length ? (
+            <button
+              type="button"
+              className="banner-toggle"
+              onClick={() => setShowErrorDetails((v) => !v)}
+            >
+              {showErrorDetails ? "Hide details" : "Show details"}
+            </button>
+          ) : null}
+          {showErrorDetails ? <pre className="banner-detail">{error}</pre> : null}
+        </section>
+      ) : null}
+
       <section className="hero-card">
         <div className="hero-left">
           <p className="eyebrow">Daily Review Summary</p>
@@ -383,6 +551,11 @@ export default function App() {
           <button type="button" className="refresh-button" onClick={() => loadReport({ showRefreshing: true })} disabled={refreshing}>
             {refreshing ? "Refreshing..." : "Force Refresh"}
           </button>
+          {import.meta.env.DEV ? (
+            <button type="button" className="refresh-button" onClick={exportDebugReport}>
+              Debug Export
+            </button>
+          ) : null}
           <div className="subtle">
             <p>Since Yesterday</p>
             <p>{Math.abs(deltaChange) < 2 ? "No material changes." : "Changes detected."}</p>
@@ -393,8 +566,6 @@ export default function App() {
         </div>
       </section>
 
-      {error ? <div className="banner">{error}</div> : null}
-
       <section className="metrics-strip">
         <article className="metric-card metric-secondary">
           <p className="metric-label">Net Liquidity</p>
@@ -404,75 +575,83 @@ export default function App() {
         <article className="metric-card">
           <p className="metric-label">Capital</p>
           <p className="metric-value">{fmtUsd(account.bpr_used_usd)}</p>
-          <p className="metric-helper">{fmtPct(bprPct)} of 60% cap</p>
-          <div className="bar"><span style={{ width: `${barPct(bprPct, BPR_CAP_PCT)}%` }} /></div>
+          <p className="metric-helper">{fmtPct(bprPct)} of {fmtPct(bprCapPct)} vol-adjusted cap</p>
+          <div className="bar"><span style={{ width: `${barPct(bprPct, bprCapPct)}%` }} /></div>
         </article>
         <article className="metric-card">
           <p className="metric-label">Direction</p>
           <p className="metric-value">{delta >= 0 ? "+" : ""}{delta.toFixed(1)}</p>
-          <p className="metric-helper">Target ±20</p>
-          <div className="bar"><span style={{ width: `${barPct(Math.abs(delta), 20)}%` }} /></div>
+          <p className="metric-helper">Dynamic envelope ±{deltaLimitAbs.toFixed(1)}</p>
+          <div className="bar"><span style={{ width: `${barPct(Math.abs(delta), deltaLimitAbs)}%` }} /></div>
         </article>
         <article className="metric-card">
-          <p className="metric-label">Theta Engine</p>
+          <p className="metric-label">Theta Yield</p>
           <p className="metric-value">{fmtUsd(theta)}</p>
-          <p className="metric-helper">Optimal $25-$75</p>
-          <div className="bar"><span style={{ width: `${barPct(theta, 75)}%` }} /></div>
+          <p className="metric-helper">{fmtPctFixed(thetaRatio, 3)} ({thetaZone} zone)</p>
+          <div className="bar"><span style={{ width: `${barPct(theta, thetaBandMaxUsd)}%` }} /></div>
         </article>
       </section>
 
       <section className="panel focus-panel priority-panel">
         <h2>Priority Queue</h2>
-        <div className="priority-lanes">
-          <article className="priority-lane">
-            <h3>Act Now</h3>
+        {showPriorityColumns ? (
+          <div className="priority-lanes">
             {priorityQueue.act_now?.length ? (
-              <ul className="priority-items">
-                {priorityQueue.act_now.slice(0, 4).map((item) => (
-                  <li key={`${item.rule_id}-${item.symbol || ""}-${item.position_id || ""}`}>
-                    <span className={`severity-badge ${severityClass(item.severity_tier)}`}>{item.severity_tier}</span>
-                    <span>{item.rule_trigger}</span>
-                    <span className="metric-helper">Next: {item.recommended_next_step}</span>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="muted">None</p>
-            )}
-          </article>
-          <article className="priority-lane">
-            <h3>Prepare</h3>
+              <article className="priority-lane priority-act-now">
+                <h3>Act Now</h3>
+                <ul className="priority-items">
+                  {priorityQueue.act_now.slice(0, 4).map((item) => (
+                    <li key={`${item.rule_id}-${item.symbol || ""}-${item.position_id || ""}`}>
+                      <span className={`severity-badge ${severityClass(item.severity_tier)}`}>{item.severity_tier}</span>
+                      <span>{item.rule_trigger}</span>
+                      <span className="metric-helper">Next: {item.recommended_next_step}</span>
+                    </li>
+                  ))}
+                </ul>
+              </article>
+            ) : null}
+
             {priorityQueue.prepare?.length ? (
-              <ul className="priority-items">
-                {priorityQueue.prepare.slice(0, 4).map((item) => (
-                  <li key={`${item.rule_id}-${item.symbol || ""}-${item.position_id || ""}`}>
-                    <span className={`severity-badge ${severityClass(item.severity_tier)}`}>{item.severity_tier}</span>
-                    <span>{item.rule_trigger}</span>
-                    <span className="metric-helper">Next: {item.recommended_next_step}</span>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="muted">None</p>
-            )}
-          </article>
-          <article className="priority-lane">
-            <h3>Maintain</h3>
+              <article className="priority-lane priority-prepare">
+                <h3>Prepare</h3>
+                <ul className="priority-items">
+                  {priorityQueue.prepare.slice(0, 4).map((item) => (
+                    <li key={`${item.rule_id}-${item.symbol || ""}-${item.position_id || ""}`}>
+                      <span className={`severity-badge ${severityClass(item.severity_tier)}`}>{item.severity_tier}</span>
+                      <span>{item.rule_trigger}</span>
+                      <span className="metric-helper">Next: {item.recommended_next_step}</span>
+                    </li>
+                  ))}
+                </ul>
+              </article>
+            ) : null}
+
+            {(showMaintenanceLane || !isGreenPortfolio) && priorityQueue.maintain?.length ? (
+              <article className="priority-lane priority-maintain">
+                <h3>Maintain</h3>
+                <ul className="priority-items">
+                  {priorityQueue.maintain.slice(0, 4).map((item) => (
+                    <li key={`${item.rule_id}-${item.symbol || ""}-${item.position_id || ""}`}>
+                      <span className={`severity-badge ${severityClass(item.severity_tier)}`}>{item.severity_tier}</span>
+                      <span>{item.rule_trigger}</span>
+                      <span className="metric-helper">Next: {item.recommended_next_step}</span>
+                    </li>
+                  ))}
+                </ul>
+              </article>
+            ) : null}
+          </div>
+        ) : (
+          <div className="priority-stable">
+            <strong>System Stable</strong>
+            <span>No priority actions today.</span>
             {priorityQueue.maintain?.length ? (
-              <ul className="priority-items">
-                {priorityQueue.maintain.slice(0, 4).map((item) => (
-                  <li key={`${item.rule_id}-${item.symbol || ""}-${item.position_id || ""}`}>
-                    <span className={`severity-badge ${severityClass(item.severity_tier)}`}>{item.severity_tier}</span>
-                    <span>{item.rule_trigger}</span>
-                    <span className="metric-helper">Next: {item.recommended_next_step}</span>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="muted">None</p>
-            )}
-          </article>
-        </div>
+              <button type="button" className="link-button" onClick={() => setShowMaintenanceLane((v) => !v)}>
+                {showMaintenanceLane ? "Hide Maintenance" : `Show Maintenance (${priorityQueue.maintain.length})`}
+              </button>
+            ) : null}
+          </div>
+        )}
       </section>
 
       <section className="panel pending-panel">
@@ -540,138 +719,176 @@ export default function App() {
       </section>
 
       <section className="snapshot-grid">
-        {tickers.map((ticker) => {
-          const p = ticker.positions?.[0];
-          if (!p) return null;
-          const badge = tierLabel(ticker, p);
-          const profitPct = clamp(Number(p.profit_pct_of_max_profit || 0));
-          const isProfitLockCandidate = profitPct >= 0.5;
-          const profitFillTone =
-            profitPct >= 0.8 ? "teal" : profitPct > 0.6 ? "blue" : profitPct >= 0.4 ? "yellow" : "green";
-          const timeRiskMsg = Number(p.dte || 99) < 30 && profitPct >= 0.25 && profitPct < 0.5 && Number(p.short_strike_abs_delta_max || 0) > 0.25;
-          const recommendation =
-            isProfitLockCandidate
-              ? "Close position"
-              : topSymbolAction(actionQueue, ticker.symbol);
-          return (
-            <article key={ticker.symbol} className={`panel snapshot-card snapshot-${badge.tone}`}>
-              <div className="snapshot-head">
-                <h3>{ticker.symbol}</h3>
-                <span className={`ticker-tier tier-${badge.tone}`}>{badge.label}</span>
-              </div>
-              <p className="subtle">{String(p.structure || "").replaceAll("_", " ")} | {p.dte ?? "N/A"} DTE</p>
-              <div className="profit-track">
-                <p className="metric-helper">Profit Meter</p>
-                <div className="profit-meter-scale">
-                  <span>0%</span>
-                  <span>25%</span>
-                  <span>50%</span>
-                  <span>75%</span>
-                  <span>100%</span>
-                </div>
-                <div className="profit-meter">
-                  <span className={`profit-meter-fill profit-meter-fill-${profitFillTone}`} style={{ width: `${Math.round(profitPct * 100)}%` }} />
-                  <span className="profit-meter-target" />
-                </div>
-                <p className="metric-helper">
-                  {isProfitLockCandidate
-                    ? `Reached ${fmtPct(profitPct)} of target (50%)`
-                    : `Current ${fmtPct(profitPct)} of max profit`}
-                </p>
-              </div>
-              <div className="snapshot-metrics">
-                <span>Short Delta: {Number(p.short_strike_abs_delta_max || 0).toFixed(2)} ({Number(p.short_strike_abs_delta_max || 0) <= 0.2 ? "Safe" : "Watch"})</span>
-                <span>Touch: {fmtPct(p.touch_probability)} ({Number(p.touch_probability || 0) < 0.55 ? "Acceptable" : "Watch"})</span>
+        {hasOpenPositions ? (
+          tickers.map((ticker) => {
+            const p = ticker.positions?.[0];
+            if (!p) return null;
+            const tier = tierFromTickerStatus(ticker.status);
+            const isGreenTier = tier === "GREEN";
+            const profitPct = clamp(Number(p.profit_pct_of_max_profit || 0));
+            const isProfitLockCandidate = profitPct >= 0.5;
+            const primarySignal = primarySignalByTier({
+              tier,
+              position: p,
+              profitPct,
+              shortDeltaActNow,
+              shortDeltaWatch,
+            });
+            const decisionLine = decisionByTier({ tier, isProfitLockCandidate });
+            const buttonConfig = actionButtonByTier({ tier, isProfitLockCandidate });
+            const shortDelta = Number(p.short_strike_abs_delta_max || 0);
+            const touch = Number(p.touch_probability || 0);
+            const dte = Number(p.dte || 999);
+            const riskBarPct = barPct(shortDelta, shortDeltaActNow);
+            const compactMetricsGreen = `Short Δ ${shortDelta.toFixed(2)} · Touch ${fmtPct(touch)} · DTE ${Number.isFinite(dte) ? dte : "N/A"}`;
+            const structureLabel = String(p.structure || "").replaceAll("_", " ").toLowerCase();
+            const autoExpanded = tier !== "GREEN";
+            const greenOutcome = isProfitLockCandidate ? "Profit target reached ✔" : "On plan ✔";
+            const showActionButton = !isGreenTier || isProfitLockCandidate;
+
+            const riskSnapshotContent = (
+              <div className="risk-snapshot-grid">
+                <span>Short Delta: {shortDelta.toFixed(2)}{tier === "YELLOW" && shortDelta >= shortDeltaWatch ? " (Rising)" : ""}</span>
+                <span>Touch: {fmtPct(touch)}</span>
                 <span>Gamma Risk: {gammaLevel(p)}</span>
-                <span>DTE Status: {isSafeDte(p) ? "Safe (>21)" : "At Risk"}</span>
+                <span>DTE: {Number.isFinite(dte) ? dte : "N/A"}</span>
               </div>
-              {timeRiskMsg ? <p className="overlay-warn">⚠ Profit at Risk Due to Time Compression</p> : null}
-              {isProfitLockCandidate ? (
-                <div className="lock-profit">
-                  <span className="lock-profit-badge">LOCK PROFIT CANDIDATE</span>
-                  <p>Reached {fmtPct(profitPct)} of target (50%).</p>
-                  <p><strong>Action:</strong> Close position</p>
+            );
+
+            return (
+              <article key={ticker.symbol} className={`panel snapshot-card snapshot-tier-${tier.toLowerCase()}`}>
+                <div className="snapshot-head">
+                  <h3>{ticker.symbol}</h3>
+                  {showActionButton ? (
+                    <button type="button" className={`tier-action-button tone-${buttonConfig.tone}`}>
+                      {buttonConfig.label}
+                    </button>
+                  ) : null}
                 </div>
-              ) : (
-                <div className="ai-reco">
-                  <strong>Decision</strong>
-                  <p>{recommendation}</p>
-                </div>
-              )}
-            </article>
-          );
-        })}
+                <p className="subtle">{structureLabel} · {p.dte ?? "N/A"} DTE</p>
+
+                {isGreenTier ? (
+                  <>
+                    <p className="green-outcome">{greenOutcome}</p>
+                    <p className="compact-risk-line">{compactMetricsGreen}</p>
+                    <details className="risk-snapshot-details tier-green">
+                      <summary>Risk Snapshot</summary>
+                      {riskSnapshotContent}
+                    </details>
+                  </>
+                ) : (
+                  <>
+                    <div className="primary-signal">
+                      <p className="metric-helper">{primarySignal.title}</p>
+                      <div className="risk-primary-bar">
+                        <span style={{ width: `${riskBarPct}%` }} />
+                      </div>
+                      <p className="signal-value">{primarySignal.value}</p>
+                    </div>
+                    <p className={`decision-line decision-${tier.toLowerCase()}`}>{decisionLine}</p>
+                    <div className={`risk-snapshot-expanded tier-${tier.toLowerCase()}`}>
+                      <p className="metric-helper">
+                        {autoExpanded ? "Risk Snapshot (auto-expanded)" : "Risk Snapshot"}
+                      </p>
+                      {riskSnapshotContent}
+                    </div>
+                  </>
+                )}
+              </article>
+            );
+          })
+        ) : (
+          <article className="panel empty-positions-card">
+            <div className="empty-positions-icon">🛡</div>
+            <h3>No open positions</h3>
+            <p>Your portfolio is currently flat. Risk exposure: None.</p>
+            <div className="empty-positions-metrics">
+              <span>Net Delta: {fmtSigned(0, 1)}</span>
+              <span>BPR Used: {fmtPct(0)}</span>
+              <span>Theta: {fmtUsd(0)}</span>
+            </div>
+          </article>
+        )}
       </section>
 
       <section className="panel guardrails-panel">
         <div className="guardrails-head">
           <div>
-            <h2>Daily Rules Check</h2>
+            <h2>Daily Guardrails</h2>
             <p className="metric-helper">
               Your portfolio vs your rules. If anything fails, your dashboard cannot be fully Green.
             </p>
           </div>
-          <span className="metric-helper">Adjust thresholds in `server/src/config/ruleset.json`</span>
+          <button
+            type="button"
+            className="link-button guardrails-toggle"
+            onClick={() => setShowGuardrailBreakdown((v) => !v)}
+          >
+            {showGuardrailBreakdown ? "Hide rule breakdown" : "View rule breakdown"}
+          </button>
         </div>
 
         <div className="guardrails-summary">
-          <span><strong>Rules Passing:</strong> {passCount}/{guardrails.length}</span>
-          <span><strong>Risk Mode:</strong> {mode}</span>
           <span>
-            <strong>Closest to breach:</strong>{" "}
-            {closestGuardrail ? `${closestGuardrail.label} (${closestGuardrail.currentLabel} of ${closestGuardrail.thresholdLabel.replace("Limit ", "")})` : "N/A"}
+            <strong>{guardrailsClean ? "All guardrails within limits ✓" : "Guardrails require review"}</strong>
           </span>
-          <span><strong>Since yesterday:</strong> Delta {trendArrow(-deltaChange)} {Math.abs(deltaChange).toFixed(1)}</span>
+          <span>
+            <strong>Closest to limit:</strong> {closestGuardrailSummary}
+          </span>
+          <span><strong>Rules Passing:</strong> {passCount}/{guardrails.length}</span>
+          <span><strong>Volatility Regime:</strong> {volatilityRegime}</span>
         </div>
 
-        <div className="guardrails-list">
-          {guardrails.map((rule) => (
-            <div key={rule.id} className={`guardrail-item ${rule.status}`}>
-              <button
-                type="button"
-                className="guardrail-row"
-                onClick={() => setOpenGuardrailId((current) => (current === rule.id ? "" : rule.id))}
-              >
-                <div className="guardrail-left">
-                  <span className={`guardrail-dot ${rule.status}`} />
-                  <span className="guardrail-label" title={rule.tooltip}>{rule.label}</span>
-                  <span className={`guardrail-state ${rule.status}`}>{statusCopy(rule.status)}</span>
-                </div>
-                <div className="guardrail-center">
-                  <strong>{rule.currentLabel}</strong>
-                  <span className="metric-helper">{rule.thresholdLabel}</span>
-                </div>
-                <div className="guardrail-right">
-                  <div className="guardrail-meter">
-                    <span className={`meter-${rule.status}`} style={{ width: `${Math.round(rule.meter * 100)}%` }} />
+        {showGuardrailBreakdown || !guardrailsClean ? (
+          <div className="guardrails-list">
+            {guardrails.map((rule) => (
+              <div key={rule.id} className={`guardrail-item ${rule.status}`}>
+                <button
+                  type="button"
+                  className="guardrail-row"
+                  onClick={() => setOpenGuardrailId((current) => (current === rule.id ? "" : rule.id))}
+                >
+                  <div className="guardrail-left">
+                    <span className={`guardrail-dot ${rule.status}`} />
+                    <span className="guardrail-label" title={rule.tooltip}>{rule.label}</span>
+                    <span className={`guardrail-state ${rule.status}`}>{statusCopy(rule.status)}</span>
                   </div>
-                  <span className="metric-helper">{rule.meterLabel}</span>
-                  <span className="guardrail-chevron">{openGuardrailId === rule.id ? "▾" : "▸"}</span>
-                </div>
-              </button>
+                  <div className="guardrail-center">
+                    <strong>{rule.currentLabel}</strong>
+                    <span className="metric-helper">{rule.thresholdLabel}</span>
+                  </div>
+                  <div className="guardrail-right">
+                    <div className="guardrail-meter">
+                      <span className={`meter-${rule.status}`} style={{ width: `${Math.round(rule.meter * 100)}%` }} />
+                    </div>
+                    <span className="metric-helper">{rule.meterLabel}</span>
+                    <span className="guardrail-chevron">{openGuardrailId === rule.id ? "▾" : "▸"}</span>
+                  </div>
+                </button>
 
-              {openGuardrailId === rule.id ? (
-                <div className="guardrail-detail">
-                  <p className="metric-helper">Top contributors</p>
-                  <ul className="tiny-list">
-                    {rule.contributors.map((item) => (
-                      <li key={`${rule.id}-${item}`}>{item}</li>
-                    ))}
-                  </ul>
-                  {rule.status !== "pass" ? (
-                    <p className={`guardrail-reco ${rule.status}`}>
-                      Recommendation: {rule.recommendation}
-                    </p>
-                  ) : null}
-                </div>
-              ) : null}
-            </div>
-          ))}
-        </div>
+                {openGuardrailId === rule.id ? (
+                  <div className="guardrail-detail">
+                    <p className="metric-helper">Top contributors</p>
+                    <ul className="tiny-list">
+                      {rule.contributors.map((item) => (
+                        <li key={`${rule.id}-${item}`}>{item}</li>
+                      ))}
+                    </ul>
+                    {rule.status !== "pass" ? (
+                      <p className={`guardrail-reco ${rule.status}`}>
+                        Recommendation: {rule.recommendation}
+                      </p>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        ) : null}
 
         <p className="guardrail-calm">
           {failCount === 0 && watchCount === 0
-            ? "All guardrails are within limits. No action required today."
+            ? "Portfolio operating inside defined risk boundaries."
             : failCount === 0
               ? `${watchCount} guardrail(s) are approaching limits. No immediate action required, review in weekly rebalance.`
               : `${failCount} guardrail(s) are over limits. Action is required today.`}

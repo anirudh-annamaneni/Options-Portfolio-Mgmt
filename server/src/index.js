@@ -4,9 +4,10 @@ import dotenv from "dotenv";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import crypto from "node:crypto";
 
 import { TastytradeClient } from "./lib/tastytradeClient.js";
-import { buildPortfolioReport } from "./lib/ruleEngine.js";
+import { buildPortfolioReport, getRulesetSha } from "./lib/ruleEngine.js";
 import { LiveQuoteStream } from "./lib/liveQuoteStream.js";
 import { PendingOrdersReviewService } from "./lib/pendingOrdersReview.js";
 
@@ -34,6 +35,16 @@ const liveQuoteStream = new LiveQuoteStream({ logger: console });
 const MONITOR_WATCHLIST_NAME = process.env.MONITOR_WATCHLIST_NAME || "Calm Risk Monitor";
 const pendingOrdersService = new PendingOrdersReviewService();
 let lastPendingHash = "";
+let reportVersion = 0;
+let latestBundleId = "";
+let latestEvaluationId = "";
+const deterministicReportCache = new Map();
+const RULESET_SHA = getRulesetSha();
+const EVAL_LOG_DIR = path.resolve(__dirname, "../data/evaluations");
+const REPLAY_STORE_PATH = path.resolve(__dirname, "../data/replay_bundles.json");
+const QUOTE_STALE_SEC = Number(process.env.QUOTE_STALE_SEC || 30);
+const GREEKS_STALE_MIN = Number(process.env.GREEKS_STALE_MIN || 5);
+const ORDERS_STALE_SEC = Number(process.env.ORDERS_STALE_SEC || 20);
 
 function normalizeAuthError(message) {
   const raw = String(message || "");
@@ -48,6 +59,99 @@ function normalizeAuthError(message) {
     return "Legacy session login rejected (401). Verify TT_USERNAME/TT_PASSWORD or use OAuth token auth.";
   }
   return raw;
+}
+
+function stableSerialize(value) {
+  if (value === null || value === undefined) return value;
+  if (Array.isArray(value)) return value.map((item) => stableSerialize(item));
+  if (typeof value !== "object") return value;
+  return Object.keys(value)
+    .sort()
+    .reduce((acc, key) => {
+      acc[key] = stableSerialize(value[key]);
+      return acc;
+    }, {});
+}
+
+function stableHash(value) {
+  return crypto.createHash("sha256").update(JSON.stringify(stableSerialize(value))).digest("hex");
+}
+
+function buildBundleId(bundle) {
+  return `bundle_${stableHash(bundle).slice(0, 20)}`;
+}
+
+function buildEvaluationId(bundleId) {
+  return `eval_${Date.now()}_${String(bundleId || "").slice(-8)}`;
+}
+
+function ensureDir(dirPath) {
+  if (!fs.existsSync(dirPath)) fs.mkdirSync(dirPath, { recursive: true });
+}
+
+function readReplayStore() {
+  try {
+    if (!fs.existsSync(REPLAY_STORE_PATH)) return [];
+    const parsed = JSON.parse(fs.readFileSync(REPLAY_STORE_PATH, "utf-8"));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeReplayStore(rows) {
+  ensureDir(path.dirname(REPLAY_STORE_PATH));
+  fs.writeFileSync(REPLAY_STORE_PATH, JSON.stringify(rows, null, 2));
+}
+
+function persistEvaluationArtifacts({ evaluationId, bundleId, bundle, report, missingSections = [], partial = false }) {
+  try {
+    ensureDir(EVAL_LOG_DIR);
+    const topMetrics = {
+      net_liq_usd: report?.account?.net_liq_usd,
+      bpr_used_usd: report?.account?.bpr_used_usd,
+      bpr_used_pct_netliq: report?.account?.bpr_used_pct_netliq,
+      net_delta: report?.portfolio?.net_beta_weighted_delta,
+      net_theta: report?.portfolio?.net_theta_usd_per_day,
+      health_score: report?.portfolio?.health_score,
+      status: report?.portfolio?.status,
+      confidence: report?.portfolio?.portfolio_confidence,
+      alerts: (report?.portfolio?.alerts || []).length,
+      actions: (report?.portfolio?.action_queue || []).length,
+    };
+    const summary = {
+      evaluation_id: evaluationId,
+      bundle_id: bundleId,
+      report_version: report?.report_version || 0,
+      partial: Boolean(partial),
+      missing_sections: missingSections,
+      ruleset_sha: report?.ruleset_sha || RULESET_SHA,
+      top_metrics: topMetrics,
+      actions: report?.portfolio?.action_queue || [],
+      rule_outputs: report?.portfolio?.alerts || [],
+      data_quality: report?.data_quality || {},
+      bundle,
+    };
+    fs.writeFileSync(path.join(EVAL_LOG_DIR, `${evaluationId}.json`), JSON.stringify(summary, null, 2));
+
+    const replay = readReplayStore();
+    replay.unshift({
+      bundle_id: bundleId,
+      evaluation_id: evaluationId,
+      timestamp: report?.timestamp || new Date().toISOString(),
+      bundle,
+      report,
+    });
+    writeReplayStore(replay.slice(0, 20));
+  } catch {
+    // best effort logging
+  }
+}
+
+function quoteStalenessSeconds() {
+  const ts = liveQuoteStream.lastTickAtMs || 0;
+  if (!ts) return Number.POSITIVE_INFINITY;
+  return (Date.now() - ts) / 1000;
 }
 
 app.get("/api/health", (_req, res) => {
@@ -72,6 +176,8 @@ app.get("/api/report", async (_req, res) => {
       error: normalized,
       error_raw: message,
       timestamp: new Date().toISOString(),
+      report_version: lastGoodReport?.report_version || reportVersion,
+      bundle_id: lastGoodReport?.bundle_id || latestBundleId || null,
     });
   }
 });
@@ -208,11 +314,21 @@ app.get("/api/stream/report", async (req, res) => {
   res.setHeader("Connection", "keep-alive");
   res.flushHeaders?.();
 
-  const send = (payload) => {
+  const send = (payload, event = "report") => {
+    res.write(`event: ${event}\n`);
     res.write(`data: ${JSON.stringify(payload)}\n\n`);
   };
 
-  if (lastGoodReport) send(lastGoodReport);
+  if (lastGoodReport) {
+    send(
+      {
+        report_version: lastGoodReport.report_version || reportVersion,
+        bundle_id: lastGoodReport.bundle_id || latestBundleId,
+        report: lastGoodReport,
+      },
+      "report"
+    );
+  }
   sseClients.add(send);
 
   req.on("close", () => {
@@ -240,6 +356,31 @@ app.post("/api/pending-orders/refresh", async (_req, res) => {
   } catch (error) {
     return res.status(500).json({ ok: false, error: error instanceof Error ? error.message : String(error) });
   }
+});
+
+app.get("/api/debug/export/latest", (_req, res) => {
+  res.json({
+    evaluation_id: latestEvaluationId || null,
+    bundle_id: latestBundleId || null,
+    report_version: reportVersion,
+    report: lastGoodReport,
+  });
+});
+
+app.get("/api/debug/replay/:bundleId", (req, res) => {
+  const bundleId = String(req.params.bundleId || "");
+  const replay = readReplayStore();
+  const found = replay.find((row) => row.bundle_id === bundleId);
+  if (!found) {
+    return res.status(404).json({ error: "bundle_not_found", bundle_id: bundleId });
+  }
+  return res.json({
+    replay: true,
+    bundle_id: bundleId,
+    evaluation_id: found.evaluation_id,
+    timestamp: new Date().toISOString(),
+    report: found.report,
+  });
 });
 
 function ivToFraction(v) {
@@ -522,7 +663,14 @@ function enrichPositionsWithLiveMoves(positions, quotesMap, metricsBySymbol) {
 function emitSseReport(report) {
   for (const send of sseClients) {
     try {
-      send(report);
+      send(
+        {
+          report_version: report?.report_version || reportVersion,
+          bundle_id: report?.bundle_id || latestBundleId,
+          report,
+        },
+        "report"
+      );
     } catch {
       // dropped connection cleanup happens on close
     }
@@ -552,24 +700,103 @@ async function computeLiveReport() {
   const client = new TastytradeClient();
   await client.authenticate();
   const resolvedAccount = await client.resolveAccountNumber();
+  const missingSections = [];
+  const sectionErrors = {};
+  const now = new Date();
+
+  async function safeFetch(section, fn, fallback) {
+    try {
+      const data = await fn();
+      return data;
+    } catch (error) {
+      missingSections.push(section);
+      sectionErrors[section] = error instanceof Error ? error.message : String(error);
+      return fallback;
+    }
+  }
+
   const [balances, positions, accountProfile, tradingStatus, marginReport, currentSession, nextSession] = await Promise.all([
-    client.getBalances(),
-    client.getPositions(),
-    client.getAccountProfile(),
-    client.getTradingStatus().catch(() => null),
-    client.getMarginRequirementsReport().catch(() => null),
-    client.getCurrentEquitySession().catch(() => null),
-    client.getNextEquitySession().catch(() => null),
+    safeFetch("balances", () => client.getBalances(), {}),
+    safeFetch("positions", () => client.getPositions(), []),
+    safeFetch("account_profile", () => client.getAccountProfile(), null),
+    safeFetch("trading_status", () => client.getTradingStatus(), null),
+    safeFetch("margin_requirements", () => client.getMarginRequirementsReport(), null),
+    safeFetch("market_time_current", () => client.getCurrentEquitySession(), null),
+    safeFetch("market_time_next", () => client.getNextEquitySession(), null),
   ]);
-  const underlyings = [...new Set(positions.map((p) => String(p["underlying-symbol"] || p.underlying_symbol || p.symbol || "").toUpperCase()).filter(Boolean))];
-  const [marketMetrics, eventsBySymbol] = await Promise.all([
-    client.getMarketMetrics(underlyings),
-    buildEventsBySymbol(client, underlyings),
-  ]);
-  const { metricsBySymbol } = await bootstrapQuoteStream(client, positions, marketMetrics);
-  const liveEnriched = enrichPositionsWithLiveMoves(positions, liveQuoteStream.quoteMap, metricsBySymbol);
-  const enrichedPositions = enrichPositionsWithEventData(liveEnriched, eventsBySymbol);
-  const report = buildPortfolioReport({ balances, positions: enrichedPositions });
+  const underlyings = [
+    ...new Set(
+      (positions || [])
+        .map((p) => String(p["underlying-symbol"] || p.underlying_symbol || p.symbol || "").toUpperCase())
+        .filter(Boolean)
+    ),
+  ];
+  const marketMetrics = await safeFetch("market_metrics", () => client.getMarketMetrics(underlyings), []);
+  const eventsBySymbol = await safeFetch("events", () => buildEventsBySymbol(client, underlyings), new Map());
+
+  let metricsBySymbol = new Map();
+  let quoteSymbols = [];
+  try {
+    const streamSetup = await bootstrapQuoteStream(client, positions || [], marketMetrics || []);
+    metricsBySymbol = streamSetup.metricsBySymbol || new Map();
+    quoteSymbols = streamSetup.quoteSymbols || [];
+  } catch (error) {
+    missingSections.push("quote_stream");
+    sectionErrors.quote_stream = error instanceof Error ? error.message : String(error);
+  }
+
+  const liveEnriched = enrichPositionsWithLiveMoves(positions || [], liveQuoteStream.quoteMap, metricsBySymbol);
+  const enrichedPositions = enrichPositionsWithEventData(
+    liveEnriched,
+    eventsBySymbol instanceof Map ? eventsBySymbol : new Map()
+  );
+
+  const quoteAgeSeconds = quoteStalenessSeconds();
+  const greeksAgeMinutes = quoteAgeSeconds / 60;
+  const dataQualityInput = {
+    stale_quotes: Number.isFinite(quoteAgeSeconds) ? quoteAgeSeconds > QUOTE_STALE_SEC : true,
+    missing_greeks: (enrichedPositions || []).some(
+      (p) => !Number.isFinite(Number(p.delta)) || !Number.isFinite(Number(p.theta)) || !Number.isFinite(Number(p.gamma))
+    ),
+    positions_incomplete: (enrichedPositions || []).some((p) => !p.symbol || !(p["expiration-date"] || p["expires-at"])),
+    missing_sections: [...new Set(missingSections)],
+    quote_age_seconds: Number.isFinite(quoteAgeSeconds) ? Number(quoteAgeSeconds.toFixed(2)) : null,
+    greeks_age_minutes: Number.isFinite(greeksAgeMinutes) ? Number(greeksAgeMinutes.toFixed(2)) : null,
+    orders_age_seconds: null,
+    stale_greeks: Number.isFinite(greeksAgeMinutes) ? greeksAgeMinutes > GREEKS_STALE_MIN : true,
+  };
+
+  const evaluationBundle = {
+    ruleset_sha: RULESET_SHA,
+    account_number: resolvedAccount,
+    balances: balances || {},
+    positions: (enrichedPositions || []).slice().sort((a, b) => String(a.symbol || "").localeCompare(String(b.symbol || ""))),
+    market_metrics: (marketMetrics || []).slice().sort((a, b) => String(a.symbol || "").localeCompare(String(b.symbol || ""))),
+    quotes: [...liveQuoteStream.quoteMap.entries()]
+      .map(([symbol, price]) => ({ symbol, price }))
+      .sort((a, b) => a.symbol.localeCompare(b.symbol)),
+    quote_symbols: quoteSymbols.slice().sort(),
+    section_errors: sectionErrors,
+  };
+  const bundleId = buildBundleId(evaluationBundle);
+  const evaluationId = buildEvaluationId(bundleId);
+
+  const cached = deterministicReportCache.get(bundleId);
+  if (cached?.report) {
+    const cloned = JSON.parse(JSON.stringify(cached.report));
+    cloned.timestamp = now.toISOString();
+    cloned.partial = cached.report.partial;
+    cloned.missing_sections = cached.report.missing_sections;
+    cloned.evaluation_id = evaluationId;
+    latestBundleId = bundleId;
+    latestEvaluationId = evaluationId;
+    return { report: cloned, meta: cached.meta };
+  }
+
+  const report = buildPortfolioReport(
+    { balances: balances || {}, positions: enrichedPositions || [] },
+    { now: now.toISOString(), cycle_key: bundleId, data_quality: dataQualityInput }
+  );
   const sessionContext = deriveSessionContext(currentSession, nextSession);
   const positionIndex = buildPositionIndex(enrichedPositions);
   const feasibleQueue = await evaluateActionQueueFeasibility(
@@ -595,13 +822,25 @@ async function computeLiveReport() {
       .sort((a, b) => a.days_to_dividend - b.days_to_dividend)
       .slice(0, 10),
   };
-  const pendingOrdersReview = await pendingOrdersService.evaluate({
-    client,
-    accountNumber: resolvedAccount,
-    balances,
-    report,
-    positions: enrichedPositions,
-  });
+  const pendingOrdersReview = await safeFetch(
+    "pending_orders",
+    () =>
+      pendingOrdersService.evaluate({
+        client,
+        accountNumber: resolvedAccount,
+        balances,
+        report,
+        positions: enrichedPositions,
+      }),
+    {
+      lastPulled: now.toISOString(),
+      pendingCount: 0,
+      pendingOrdersTop5: [],
+      pendingOrdersAll: [],
+      hash: "",
+      data_quality: { orders_partial: true, missing_ivr: true },
+    }
+  );
   lastPendingHash = pendingOrdersReview.hash || "";
   report.pendingOrdersReview = {
     lastPulled: pendingOrdersReview.lastPulled,
@@ -609,9 +848,41 @@ async function computeLiveReport() {
     pendingOrdersTop5: pendingOrdersReview.pendingOrdersTop5,
     pendingOrdersAll: pendingOrdersReview.pendingOrdersAll,
   };
+  report.data_quality = {
+    ...(report.data_quality || {}),
+    ...(dataQualityInput || {}),
+    missing_ivr: Boolean(pendingOrdersReview?.data_quality?.missing_ivr),
+    orders_age_seconds: pendingOrdersReview?.lastPulled
+      ? Math.max(0, Math.round((Date.now() - Date.parse(pendingOrdersReview.lastPulled)) / 1000))
+      : null,
+    orders_partial: Boolean(pendingOrdersReview?.data_quality?.orders_partial),
+  };
+  if (
+    Number.isFinite(report.data_quality.orders_age_seconds) &&
+    report.data_quality.orders_age_seconds > ORDERS_STALE_SEC
+  ) {
+    report.data_quality.orders_partial = true;
+  }
+  if (report.data_quality.missing_ivr) {
+    report.portfolio.portfolio_confidence =
+      report.portfolio.portfolio_confidence === "HIGH" ? "MED" : report.portfolio.portfolio_confidence;
+  }
+  report.partial = missingSections.length > 0;
+  report.missing_sections = [...new Set(missingSections)];
+  if (report.partial) {
+    report.error = `Partial report: ${report.missing_sections.join(", ")}`;
+  }
+  if (latestBundleId !== bundleId) {
+    reportVersion += 1;
+  }
+  report.bundle_id = bundleId;
+  report.report_version = reportVersion;
+  report.evaluation_id = evaluationId;
+  report.ruleset_sha = RULESET_SHA;
+
   const meta = {
     account_number: resolvedAccount,
-    positions_count: positions.length,
+    positions_count: (positions || []).length,
     auth_mode: client.authMode,
     account_profile_found: Boolean(accountProfile),
     trading_status: tradingStatus,
@@ -620,8 +891,40 @@ async function computeLiveReport() {
     stream_connected: liveQuoteStream.connected,
     stream_last_tick_at: streamLastTickAt,
     live_quotes: liveQuoteStream.quoteMap.size,
+    bundle_id: bundleId,
+    evaluation_id: evaluationId,
+    report_version: reportVersion,
+    section_errors: sectionErrors,
+    partial: report.partial,
   };
-  lastSnapshot = { balances, positions: enrichedPositions, metricsBySymbol, eventsBySymbol, meta };
+  const cachedReport = JSON.parse(JSON.stringify(report));
+  deterministicReportCache.set(bundleId, { report: cachedReport, meta });
+  if (deterministicReportCache.size > 50) {
+    const first = deterministicReportCache.keys().next().value;
+    deterministicReportCache.delete(first);
+  }
+  latestBundleId = bundleId;
+  latestEvaluationId = evaluationId;
+  persistEvaluationArtifacts({
+    evaluationId,
+    bundleId,
+    bundle: evaluationBundle,
+    report: cachedReport,
+    partial: report.partial,
+    missingSections: report.missing_sections,
+  });
+  lastSnapshot = {
+    balances,
+    positions: enrichedPositions,
+    metricsBySymbol,
+    eventsBySymbol,
+    meta,
+    bundle_id: bundleId,
+    evaluation_id: evaluationId,
+  };
+  console.log(
+    `[evaluation] id=${evaluationId} bundle=${bundleId} version=${reportVersion} partial=${String(report.partial)} status=${report.portfolio?.status || "UNKNOWN"}`
+  );
   return { report, meta };
 }
 
@@ -638,6 +941,7 @@ async function refreshPendingOrdersOnly() {
   });
   if (!pendingOrdersReview.hash || pendingOrdersReview.hash === lastPendingHash) return false;
   lastPendingHash = pendingOrdersReview.hash;
+  reportVersion += 1;
   lastGoodReport = {
     ...lastGoodReport,
     pendingOrdersReview: {
@@ -646,6 +950,13 @@ async function refreshPendingOrdersOnly() {
       pendingOrdersTop5: pendingOrdersReview.pendingOrdersTop5,
       pendingOrdersAll: pendingOrdersReview.pendingOrdersAll,
     },
+    data_quality: {
+      ...(lastGoodReport.data_quality || {}),
+      missing_ivr: Boolean(pendingOrdersReview?.data_quality?.missing_ivr),
+      orders_partial: Boolean(pendingOrdersReview?.data_quality?.orders_partial),
+    },
+    report_version: reportVersion,
+    bundle_id: lastSnapshot.bundle_id || lastGoodReport.bundle_id || null,
     timestamp: new Date().toISOString(),
   };
   emitSseReport(lastGoodReport);
@@ -670,7 +981,28 @@ liveQuoteStream.on("tick", (tick) => {
     liveQuoteStream.quoteMap,
     lastSnapshot.metricsBySymbol || new Map()
   );
-  const report = buildPortfolioReport({ balances: lastSnapshot.balances, positions: enrichedPositions });
+  const streamBundle = {
+    ruleset_sha: RULESET_SHA,
+    account_number: lastSnapshot?.meta?.account_number || "",
+    positions: enrichedPositions,
+    quotes: [...liveQuoteStream.quoteMap.entries()].map(([s, p]) => ({ symbol: s, price: p })).sort((a, b) => a.symbol.localeCompare(b.symbol)),
+    trigger_symbol: symbol,
+  };
+  const bundleId = buildBundleId(streamBundle);
+  const report = buildPortfolioReport(
+    { balances: lastSnapshot.balances, positions: enrichedPositions },
+    {
+      now: new Date().toISOString(),
+      cycle_key: bundleId,
+      data_quality: {
+        stale_quotes: quoteStalenessSeconds() > QUOTE_STALE_SEC,
+        missing_greeks: enrichedPositions.some(
+          (p) => !Number.isFinite(Number(p.delta)) || !Number.isFinite(Number(p.theta)) || !Number.isFinite(Number(p.gamma))
+        ),
+        missing_sections: lastGoodReport?.missing_sections || [],
+      },
+    }
+  );
   report.source = "live";
   report.portfolio.action_queue = (report.portfolio.action_queue || []).map((item) => ({
     ...item,
@@ -683,6 +1015,13 @@ liveQuoteStream.on("tick", (tick) => {
     live_quotes: liveQuoteStream.quoteMap.size,
     stream_trigger_symbol: symbol,
   };
+  report.bundle_id = bundleId;
+  report.report_version = reportVersion + 1;
+  report.partial = Boolean(lastGoodReport?.partial);
+  report.missing_sections = lastGoodReport?.missing_sections || [];
+  report.data_quality = { ...(report.data_quality || {}), ...(lastGoodReport?.data_quality || {}) };
+  reportVersion = report.report_version;
+  latestBundleId = bundleId;
   report.pendingOrdersReview = lastGoodReport?.pendingOrdersReview || {
     lastPulled: null,
     pendingCount: 0,
@@ -699,6 +1038,22 @@ const pendingOrdersWatcher = setInterval(() => {
   });
 }, 15000);
 
+const sseHeartbeat = setInterval(() => {
+  const payload = {
+    now: new Date().toISOString(),
+    report_version: reportVersion,
+    bundle_id: latestBundleId || null,
+    evaluation_id: latestEvaluationId || null,
+  };
+  for (const send of sseClients) {
+    try {
+      send(payload, "heartbeat");
+    } catch {
+      // handled by close listener
+    }
+  }
+}, 15000);
+
 const server = app.listen(port, host, () => {
   console.log(`Portfolio monitor backend running on http://${host}:${port}`);
 });
@@ -710,6 +1065,7 @@ server.on("error", (error) => {
 
 process.on("SIGINT", () => {
   clearInterval(pendingOrdersWatcher);
+  clearInterval(sseHeartbeat);
   liveQuoteStream.close();
   process.exit(0);
 });

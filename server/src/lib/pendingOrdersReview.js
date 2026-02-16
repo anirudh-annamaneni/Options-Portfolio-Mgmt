@@ -447,6 +447,13 @@ function statusRank(status) {
   return 1;
 }
 
+function pendingSeverityRank(severity) {
+  const s = String(severity || "SOFT").toUpperCase();
+  if (s === "HARD") return 3;
+  if (s === "MEDIUM") return 2;
+  return 1;
+}
+
 function confidenceFromCompleteness(ratio) {
   if (ratio >= 0.8) return "HIGH";
   if (ratio >= 0.5) return "MED";
@@ -660,8 +667,9 @@ function deriveStatus({ violations, intrinsic, unknownData, hardGuardBreach }) {
   return "GREEN";
 }
 
-function deriveRecommendation(status, hardViolations, softViolations, intrinsic) {
+function deriveRecommendation(status, hardViolations, softViolations, intrinsic, { unknownData = false } = {}) {
   if (status === "GREEN") return null;
+  if (unknownData) return "Insufficient greeks/IV. Review manually before placing.";
   const allHard = [...hardViolations, ...intrinsic.hard];
   const allSoft = [...softViolations, ...intrinsic.soft];
   if (status === "RED") {
@@ -682,7 +690,7 @@ function deriveRecommendation(status, hardViolations, softViolations, intrinsic)
 
 function buildOneLiner({ status, hardViolations, softViolations, unknownData }) {
   if (status === "RED") return truncate(`If filled: hard breach (${hardViolations[0] || "portfolio limits"}).`);
-  if (unknownData) return truncate("If filled: UNKNOWN_DATA (missing greeks/IV). Manual review required.");
+  if (unknownData) return truncate("If filled: insufficient greeks/IV; risk estimate capped to YELLOW.");
   if (status === "YELLOW") return truncate(`If filled: soft drift (${softViolations[0] || "constraint proximity"}).`);
   return truncate("If filled: remains within portfolio limits and trade quality fit.");
 }
@@ -781,9 +789,16 @@ export class PendingOrdersReviewService {
   }
 
   async evaluate({ client, accountNumber, balances, report, positions }) {
+    let ordersPartial = false;
     const [orders, complexOrders] = await Promise.all([
-      client.getLiveOrders(accountNumber).catch(() => []),
-      client.getLiveComplexOrders(accountNumber).catch(() => []),
+      client.getLiveOrders(accountNumber).catch(() => {
+        ordersPartial = true;
+        return [];
+      }),
+      client.getLiveComplexOrders(accountNumber).catch(() => {
+        ordersPartial = true;
+        return [];
+      }),
     ]);
     const complexMap = new Map((complexOrders || []).map((row) => [String(row.id || ""), row]));
     const canonical = (orders || []).map((order) => canonicalOrder(order, complexMap));
@@ -796,11 +811,16 @@ export class PendingOrdersReviewService {
         pendingOrdersTop5: [],
         pendingOrdersAll: [],
         hash: "",
+        data_quality: {
+          orders_partial: ordersPartial,
+          missing_ivr: false,
+        },
       };
     }
 
     const symbols = [...new Set(grouped.map((g) => g.items[0]?.underlying).filter(Boolean))];
     const ivrMap = await this.fetchIvr(client, symbols);
+    const missingIvr = [...ivrMap.values()].some((value) => !Number.isFinite(value));
     const netLiq = firstFinite(
       balances?.["net-liquidating-value"],
       balances?.["net-liquidation-value"],
@@ -887,7 +907,7 @@ export class PendingOrdersReviewService {
           unknownData,
           hardGuardBreach,
         });
-        const recommendation = deriveRecommendation(status, violations.hard, violations.soft, intrinsic);
+        const recommendation = deriveRecommendation(status, violations.hard, violations.soft, intrinsic, { unknownData });
         const oneLiner = buildOneLiner({
           status,
           hardViolations: [...violations.hard, ...intrinsic.hard],
@@ -912,19 +932,42 @@ export class PendingOrdersReviewService {
           dataCompleteness: Number(clamp(completenessRatio, 0, 1).toFixed(3)),
           oneLiner,
           recommendation,
+          hard_breach_count: violations.hard.length + intrinsic.hard.length,
+          severity_max:
+            violations.hard.length || intrinsic.hard.length
+              ? "HARD"
+              : violations.soft.length || intrinsic.soft.length
+                ? "SOFT"
+                : "NONE",
         });
       }
 
       const worstScenario = scenarioEvaluations.sort((a, b) => {
         const statusDiff = statusRank(b.status) - statusRank(a.status);
         if (statusDiff) return statusDiff;
+        if (b.hard_breach_count !== a.hard_breach_count) return b.hard_breach_count - a.hard_breach_count;
+        const sevDiff = pendingSeverityRank(b.severity_max) - pendingSeverityRank(a.severity_max);
+        if (sevDiff) return sevDiff;
+        const impactMagA =
+          Math.abs(safeNum(a.simulated.metrics.bpr_used_pct, 0) - safeNum(baseline.bprUsedPct, 0)) +
+          Math.abs(safeNum(a.simulated.metrics.net_delta, 0) - safeNum(baseline.netDelta, 0)) / 100 +
+          Math.abs(safeNum(a.simulated.metrics.net_theta, 0) - safeNum(baseline.netTheta, 0)) / 200;
+        const impactMagB =
+          Math.abs(safeNum(b.simulated.metrics.bpr_used_pct, 0) - safeNum(baseline.bprUsedPct, 0)) +
+          Math.abs(safeNum(b.simulated.metrics.net_delta, 0) - safeNum(baseline.netDelta, 0)) / 100 +
+          Math.abs(safeNum(b.simulated.metrics.net_theta, 0) - safeNum(baseline.netTheta, 0)) / 200;
+        if (impactMagB !== impactMagA) return impactMagB - impactMagA;
         if (a.impactScore !== b.impactScore) return a.impactScore - b.impactScore;
-        return a.intrinsic.score - b.intrinsic.score;
+        return b.intrinsic.score - a.intrinsic.score;
       })[0];
 
       const intrinsicScore = worstScenario?.intrinsic?.score ?? 0;
       const impactScore = worstScenario?.impactScore ?? 0;
       const finalScore = Math.max(0, Math.min(100, Math.round(intrinsicScore * 0.45 + impactScore * 0.55)));
+      const impactMagnitude =
+        Math.abs(safeNum(worstScenario.simulated.metrics.bpr_used_pct, 0) - safeNum(baseline.bprUsedPct, 0)) +
+        Math.abs(safeNum(worstScenario.simulated.metrics.net_delta, 0) - safeNum(baseline.netDelta, 0)) / 100 +
+        Math.abs(safeNum(worstScenario.simulated.metrics.net_theta, 0) - safeNum(baseline.netTheta, 0)) / 200;
       const beforeAfter = {
         before: {
           net_delta: Number(baseline.netDelta.toFixed(2)),
@@ -964,9 +1007,12 @@ export class PendingOrdersReviewService {
         groupId: group.groupKey,
         rank: 0,
         status: worstScenario.status,
+        hard_breach_count: worstScenario.hard_breach_count,
+        severity_max: worstScenario.severity_max,
         score: finalScore,
         order_intrinsic_score: intrinsicScore,
         portfolio_impact_score: impactScore,
+        impact_magnitude: Number(impactMagnitude.toFixed(4)),
         underlying: primary.underlying,
         strategy: primary.strategy,
         dte: Number.isFinite(dte) ? dte : null,
@@ -981,6 +1027,11 @@ export class PendingOrdersReviewService {
         reasonOneLiner: worstScenario.oneLiner,
         recommendation: worstScenario.status === "GREEN" ? null : worstScenario.recommendation,
         confidence: worstScenario.confidence,
+        simulation_assumptions: {
+          pricing: "mid_price_when_available_else_dry_run_proxy",
+          fill_model: "worst_case_of_partial_and_full_fill",
+          scenario_selected: worstScenario.scenario,
+        },
         post_fill_deltas: beforeAfter,
         violations: violationsOut,
         warnings: violationsOut.map((v) => `${v.severity}: ${v.message}`).slice(0, 6),
@@ -1005,9 +1056,14 @@ export class PendingOrdersReviewService {
       .sort((a, b) => {
         const byStatus = statusRank(b.status) - statusRank(a.status);
         if (byStatus) return byStatus;
-        if (a.portfolio_impact_score !== b.portfolio_impact_score) return a.portfolio_impact_score - b.portfolio_impact_score;
-        if (a.order_intrinsic_score !== b.order_intrinsic_score) return b.order_intrinsic_score - a.order_intrinsic_score;
-        return a.underlying.localeCompare(b.underlying);
+        if (b.hard_breach_count !== a.hard_breach_count) return b.hard_breach_count - a.hard_breach_count;
+        const sevDiff = pendingSeverityRank(b.severity_max) - pendingSeverityRank(a.severity_max);
+        if (sevDiff) return sevDiff;
+        if (b.impact_magnitude !== a.impact_magnitude) return b.impact_magnitude - a.impact_magnitude;
+        if (b.order_intrinsic_score !== a.order_intrinsic_score) return b.order_intrinsic_score - a.order_intrinsic_score;
+        const sym = a.underlying.localeCompare(b.underlying);
+        if (sym) return sym;
+        return String(a.raw?.orderId || "").localeCompare(String(b.raw?.orderId || ""));
       })
       .map((item, idx) => ({ ...item, rank: idx + 1 }));
 
@@ -1016,6 +1072,10 @@ export class PendingOrdersReviewService {
       pendingCount: sorted.length,
       pendingOrdersTop5: sorted.slice(0, 5),
       pendingOrdersAll: sorted,
+      data_quality: {
+        orders_partial: ordersPartial,
+        missing_ivr: missingIvr,
+      },
       hash: buildOrderHash(
         sorted.map((row) => ({
           groupId: row.groupId,
