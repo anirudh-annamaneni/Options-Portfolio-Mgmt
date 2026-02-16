@@ -314,6 +314,9 @@ export default function App() {
   const pendingTop5 = pendingReview.pendingOrdersTop5 || [];
   const pendingAll = pendingReview.pendingOrdersAll || [];
   const pendingRows = showAllPending ? pendingAll : pendingTop5;
+  const pendingCount = Number.isFinite(Number(pendingReview.pendingCount))
+    ? Number(pendingReview.pendingCount)
+    : null;
 
   const bprPct = toFinite(account.bpr_used_pct_netliq);
   const delta = toFinite(portfolio.net_beta_weighted_delta);
@@ -339,6 +342,12 @@ export default function App() {
     : tickers.flatMap((t) => (t.positions || []).map((p) => ({ ...p, symbol: t.symbol })));
   const hasOpenPositions = positions.length > 0;
   const mode = String(dynamicLimits.risk_mode || "UNKNOWN").toUpperCase();
+  const tradingStatusSummary = data?.debug?.tradingStatusSummary || {};
+  const hasTradingRestriction = Boolean(
+    tradingStatusSummary.is_closing_only ||
+    tradingStatusSummary.is_frozen ||
+    tradingStatusSummary.has_margin_call
+  );
 
   const guardrails = useMemo(() => {
     const source = Array.isArray(data?.guardrails) ? data.guardrails : [];
@@ -465,6 +474,13 @@ export default function App() {
   const isGreenPortfolio = portfolioStatus === "GREEN" && fetchState === "OK";
   const systemBreakdown = riskPills.map((pill) => `${pill.label}: ${pill.value}`).join(" • ");
   const systemsWithinPlan = riskPills.every((pill) => pill.tone === "good") && !isPartialFetch && !isFailedFetch;
+  const noPositionsCleanState =
+    !demoMode &&
+    fetchState === "OK" &&
+    !hasOpenPositions &&
+    !hasTradingRestriction &&
+    pendingCount === 0;
+  const systemOperational = noPositionsCleanState || systemsWithinPlan;
   const stableSinceYesterday = Math.abs(deltaChange) < 2 && Math.abs(thetaDrift) < 3 && alerts.length === 0;
   const actNowCount = priorityQueue.act_now?.length || 0;
   const prepareCount = priorityQueue.prepare?.length || 0;
@@ -474,6 +490,8 @@ export default function App() {
     prepareCount > 0 ||
     ((showMaintenanceLane || !isGreenPortfolio) && maintainCount > 0);
   const guardrailsClean = !isFailedFetch && availableGuardrailCount > 0 && failCount === 0 && watchCount === 0;
+  const flatGuardrailsMode = !isFailedFetch && !hasOpenPositions;
+  const volatilityRegimeDisplay = hasOpenPositions ? volatilityRegime : "N/A";
   const closestGuardrailSummary = closestGuardrail
     ? `${closestGuardrail.label} (${Math.round(closestGuardrail.meter * 100)}% of envelope)`
     : "N/A (insufficient data)";
@@ -496,8 +514,15 @@ export default function App() {
   const netLiqDisplay = isFailedFetch ? "N/A" : fmtUsd(netLiq);
   const optionBpDisplay = isFailedFetch ? "N/A" : fmtUsd(optionBp);
   const bprDisplay = isFailedFetch ? "N/A" : fmtUsd(account.bpr_used_usd);
-  const deltaDisplay = isFailedFetch ? "N/A" : fmtSigned(delta, 1);
+  const deltaDisplay = isFailedFetch ? "N/A" : hasOpenPositions ? fmtSigned(delta, 1) : "Neutral (Flat)";
   const thetaDisplay = isFailedFetch ? "N/A" : fmtUsd(theta);
+  const heroDecisionText = isFailedFetch
+    ? "Unable to load live data."
+    : noPositionsCleanState
+      ? "No open positions. No risk exposure."
+      : alerts.length
+        ? "Portfolio needs focused action today."
+        : "No action required.";
 
   useEffect(() => {
     setShowGuardrailBreakdown(!guardrailsClean && guardrails.length > 0);
@@ -563,18 +588,12 @@ export default function App() {
             {demoMode ? <span className="demo-badge">DEMO MODE</span> : null}
             <span className="mode-pill">Mode: {mode}</span>
           </div>
-          <p className="hero-decision">
-            {isFailedFetch
-              ? "Unable to load live data."
-              : alerts.length
-                ? "Portfolio needs focused action today."
-                : "No action required."}
-          </p>
+          <p className="hero-decision">{heroDecisionText}</p>
           <p
-            className={`system-status-line ${systemsWithinPlan ? "ok" : "warn"}`}
+            className={`system-status-line ${systemOperational ? "ok" : "warn"}`}
             title={systemBreakdown}
           >
-            {systemsWithinPlan ? "System Status: All systems within plan ✔" : "System Status: Review required"}
+            {systemOperational ? "System Status: Operational" : "System Status: Review required"}
           </p>
           {!isGreenPortfolio ? (
             <>
@@ -612,9 +631,13 @@ export default function App() {
 
       <section className="metrics-strip">
         <article className="metric-card metric-secondary">
-          <p className="metric-label">Net Liquidity</p>
+          <p className="metric-label">{!hasOpenPositions && netLiq === 0 ? "Account Balance" : "Net Liquidity"}</p>
           <p className="metric-value">{netLiqDisplay}</p>
-          <p className="metric-helper">Portfolio base capital</p>
+          <p className="metric-helper">
+            {!hasOpenPositions && netLiq === 0
+              ? "Cash account / unfunded"
+              : "Portfolio base capital"}
+          </p>
         </article>
         <article className="metric-card">
           <p className="metric-label">BP Usage</p>
@@ -639,21 +662,33 @@ export default function App() {
           <p className="metric-label">Direction (Net Delta)</p>
           <p className="metric-value">{deltaDisplay}</p>
           <p className="metric-helper">
-            {isFailedFetch || deltaLimitAbs === null ? "Net delta envelope N/A" : `Net delta envelope ±${deltaLimitAbs.toFixed(1)}`}
+            {!hasOpenPositions
+              ? "No open directional exposure"
+              : isFailedFetch || deltaLimitAbs === null
+                ? "Net delta envelope N/A"
+                : `Net delta envelope ±${deltaLimitAbs.toFixed(1)}`}
           </p>
-          <div className={`bar ${isFailedFetch || delta === null || deltaLimitAbs === null ? "bar-na" : ""}`}>
-            <span style={{ width: `${barPct(Math.abs(delta || 0), deltaLimitAbs)}%` }} />
-          </div>
+          {hasOpenPositions ? (
+            <div className={`bar ${isFailedFetch || delta === null || deltaLimitAbs === null ? "bar-na" : ""}`}>
+              <span style={{ width: `${barPct(Math.abs(delta || 0), deltaLimitAbs)}%` }} />
+            </div>
+          ) : null}
         </article>
         <article className="metric-card">
-          <p className="metric-label">Theta Yield</p>
+          <p className="metric-label">{hasOpenPositions ? "Theta Yield" : "Theta"}</p>
           <p className="metric-value">{thetaDisplay}</p>
           <p className="metric-helper">
-            {isFailedFetch || thetaRatio === null ? "N/A" : `${fmtPct(thetaRatio, { digits: 3 })} (${thetaZone} zone)`}
+            {!hasOpenPositions
+              ? "No income positions"
+              : isFailedFetch || thetaRatio === null
+                ? "N/A"
+                : `${fmtPct(thetaRatio, { digits: 3 })} (${thetaZone} zone)`}
           </p>
-          <div className={`bar ${isFailedFetch || theta === null || thetaBandMaxUsd === null ? "bar-na" : ""}`}>
-            <span style={{ width: `${barPct(theta, thetaBandMaxUsd)}%` }} />
-          </div>
+          {hasOpenPositions ? (
+            <div className={`bar ${isFailedFetch || theta === null || thetaBandMaxUsd === null ? "bar-na" : ""}`}>
+              <span style={{ width: `${barPct(theta, thetaBandMaxUsd)}%` }} />
+            </div>
+          ) : null}
         </article>
       </section>
 
@@ -725,7 +760,7 @@ export default function App() {
               </div>
             ) : (
               <div className="priority-stable">
-                <strong>No actions.</strong>
+                <strong>System stable. No priority actions.</strong>
                 {maintainCount ? (
                   <button type="button" className="link-button" onClick={() => setShowMaintenanceLane((v) => !v)}>
                     {showMaintenanceLane ? "Hide Maintenance" : `Show Maintenance (${maintainCount})`}
@@ -743,7 +778,7 @@ export default function App() {
                   {pendingRefreshing ? "Refreshing..." : "Refresh"}
                 </button>
                 <span className="metric-helper">Last pulled: {pendingReview.lastPulled ? new Date(pendingReview.lastPulled).toLocaleTimeString() : "N/A"}</span>
-                <span className="metric-helper">Pending: {pendingReview.pendingCount || 0}</span>
+                <span className="metric-helper">Pending: {pendingCount === null ? "N/A" : pendingCount}</span>
               </div>
             </div>
             <div className="pending-scroll">
@@ -898,7 +933,7 @@ export default function App() {
             );
               })
             ) : (
-              <article className="panel empty-positions-card">
+              <article className={`panel empty-positions-card ${noPositionsCleanState ? "clean-slate" : ""}`}>
                 <div className="empty-positions-icon">🛡</div>
                 <h3>No open positions</h3>
                 <p>Your portfolio is currently flat. Risk exposure: None.</p>
@@ -916,37 +951,50 @@ export default function App() {
               <div>
                 <h2>Daily Guardrails</h2>
                 <p className="metric-helper">
-                  Your portfolio vs your rules. If anything fails, your dashboard cannot be fully Green.
+                  {flatGuardrailsMode
+                    ? "No open positions. Risk guardrails are not applicable."
+                    : "Your portfolio vs your rules. If anything fails, your dashboard cannot be fully Green."}
                 </p>
               </div>
-              <button
-                type="button"
-                className="link-button guardrails-toggle"
-                onClick={() => setShowGuardrailBreakdown((v) => !v)}
-              >
-                {showGuardrailBreakdown ? "Hide rule breakdown" : "View rule breakdown"}
-              </button>
+              {!flatGuardrailsMode ? (
+                <button
+                  type="button"
+                  className="link-button guardrails-toggle"
+                  onClick={() => setShowGuardrailBreakdown((v) => !v)}
+                >
+                  {showGuardrailBreakdown ? "Hide rule breakdown" : "View rule breakdown"}
+                </button>
+              ) : null}
             </div>
 
-            <div className="guardrails-summary">
-              <span>
-                <strong>
-                  {guardrailsClean
-                    ? "All guardrails within limits ✓"
-                    : "Guardrails require review"}
-                </strong>
-              </span>
-              <span>
-                <strong>Closest to limit:</strong> {closestGuardrailSummary}
-              </span>
-              <span>
-                <strong>Rules Passing:</strong>{" "}
-                {availableGuardrailCount ? `${passCount}/${availableGuardrailCount}` : "N/A"}
-              </span>
-              <span><strong>Volatility Regime (VIX-based):</strong> {volatilityRegime}</span>
-            </div>
+            {flatGuardrailsMode ? (
+              <div className="guardrails-summary">
+                <span><strong>Risk guardrails not applicable (no open positions).</strong></span>
+                <span><strong>BPR Used:</strong> {bprPct === null ? "N/A" : fmtPct(bprPct)}</span>
+                <span><strong>Account status:</strong> {hasTradingRestriction ? "Review required" : "Operational"}</span>
+                <span><strong>Volatility Regime (VIX-based):</strong> {volatilityRegimeDisplay}</span>
+              </div>
+            ) : (
+              <div className="guardrails-summary">
+                <span>
+                  <strong>
+                    {guardrailsClean
+                      ? "All guardrails within limits ✓"
+                      : "Guardrails require review"}
+                  </strong>
+                </span>
+                <span>
+                  <strong>Closest to limit:</strong> {closestGuardrailSummary}
+                </span>
+                <span>
+                  <strong>Rules Passing:</strong>{" "}
+                  {availableGuardrailCount ? `${passCount}/${availableGuardrailCount}` : "N/A"}
+                </span>
+                <span><strong>Volatility Regime (VIX-based):</strong> {volatilityRegimeDisplay}</span>
+              </div>
+            )}
 
-            {guardrails.length && (showGuardrailBreakdown || !guardrailsClean) ? (
+            {guardrails.length && !flatGuardrailsMode && (showGuardrailBreakdown || !guardrailsClean) ? (
               <div className="guardrails-list">
                 {guardrails.map((rule) => (
                   <div key={rule.id} className={`guardrail-item ${rule.status}`}>
@@ -996,11 +1044,13 @@ export default function App() {
             ) : null}
 
             <p className="guardrail-calm">
-              {failCount === 0 && watchCount === 0
-                ? "Portfolio operating inside defined risk boundaries."
-                : failCount === 0
-                  ? `${watchCount} guardrail(s) are approaching limits. No immediate action required, review in weekly rebalance.`
-                  : `${failCount} guardrail(s) are over limits. Action is required today.`}
+              {flatGuardrailsMode
+                ? "No open positions. Risk guardrails are not applicable."
+                : failCount === 0 && watchCount === 0
+                  ? "Portfolio operating inside defined risk boundaries."
+                  : failCount === 0
+                    ? `${watchCount} guardrail(s) are approaching limits. No immediate action required, review in weekly rebalance.`
+                    : `${failCount} guardrail(s) are over limits. Action is required today.`}
             </p>
             {data?.guardrails_note ? <p className="guardrail-calm">{data.guardrails_note}</p> : null}
           </section>

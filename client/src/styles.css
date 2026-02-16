@@ -427,6 +427,11 @@ body {
   gap: 8px;
 }
 
+.empty-positions-card.clean-slate {
+  border-color: rgba(39, 217, 128, 0.45);
+  background: linear-gradient(155deg, rgba(39, 217, 128, 0.08), rgba(255, 255, 255, 0)), var(--card);
+}
+
 .empty-positions-icon {
   width: 46px;
   height: 46px;
