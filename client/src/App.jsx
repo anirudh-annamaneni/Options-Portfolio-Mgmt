@@ -5,7 +5,7 @@ import StatusBadge from "./components/StatusBadge.jsx";
 const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:8787";
 const DEMO_MODE_STORAGE_KEY = "portfolioHealth_demoMode";
 const LIVE_REFRESH_INTERVAL_MS = 15000;
-const MARKET_TAPE_DEFAULT_SYMBOLS = ["SPX", "NDX", "GLD", "IBIT"];
+const MARKET_TAPE_DEFAULT_SYMBOLS = ["SPX", "NDX", "VIX", "GLD", "IBIT"];
 
 function clamp(value, min = 0, max = 1) {
   if (!Number.isFinite(value)) return min;
@@ -70,6 +70,76 @@ function marketTapeEventTag(symbol, pctChange) {
   if (normalized === "SPX" && Math.abs(n) >= 1.5) return "Market Expansion";
   if (normalized === "GLD" && n <= -3) return "Metal Shock";
   return "";
+}
+
+function breadthRegimeLabel(value) {
+  const key = String(value || "").toUpperCase();
+  if (key === "BROAD_SHOCK") return "BROAD SHOCK";
+  if (key === "BUILDING") return "BUILDING";
+  if (key === "CONTRACTION") return "CONTRACTION";
+  return "NORMAL";
+}
+
+function breadthRegimeTone(value) {
+  const key = String(value || "").toUpperCase();
+  if (key === "BROAD_SHOCK") return "warn";
+  if (key === "BUILDING") return "neutral";
+  if (key === "CONTRACTION") return "cool";
+  return "calm";
+}
+
+function shockIntensityClass(value) {
+  const n = toFinite(value);
+  if (n === null) return "shock-0";
+  const abs = Math.abs(n);
+  if (abs >= 0.35) return "shock-4";
+  if (abs >= 0.25) return "shock-3";
+  if (abs >= 0.18) return "shock-2";
+  if (abs >= 0.10) return "shock-1";
+  return "shock-0";
+}
+
+function shockArrow(value) {
+  const n = toFinite(value);
+  if (n === null) return "→";
+  if (n > 0) return "↑";
+  if (n < 0) return "↓";
+  return "→";
+}
+
+function iv5dTierFromPct(pctValue) {
+  const n = toFinite(pctValue);
+  if (n === null) return { label: "N/A", key: "na" };
+  const abs = Math.abs(n);
+  if (abs >= 12) return { label: "EXTREME", key: "extreme" };
+  if (abs >= 8) return { label: "HIGH", key: "high" };
+  if (abs >= 5) return { label: "ELEVATED", key: "elevated" };
+  if (abs >= 3) return { label: "NOTABLE", key: "notable" };
+  return { label: "QUIET", key: "quiet" };
+}
+
+function signalLevelThreshold(level) {
+  const key = String(level || "").toLowerCase();
+  if (key === "extreme") return 12;
+  if (key === "high") return 8;
+  if (key === "elevated") return 5;
+  return 0;
+}
+
+function regimeFromBreadth(expansionPct, contractionPct, intensity) {
+  if (!Number.isFinite(expansionPct) || !Number.isFinite(contractionPct) || !Number.isFinite(intensity)) return "NORMAL";
+  if (contractionPct > 0.25 && expansionPct < 0.12) return "CONTRACTION";
+  if (expansionPct > 0.30 && intensity > 1.3) return "BROAD_SHOCK";
+  if ((expansionPct >= 0.18 && expansionPct <= 0.30) || (intensity >= 0.9 && intensity <= 1.3)) return "BUILDING";
+  return "NORMAL";
+}
+
+function liquidityRank(tier) {
+  const key = String(tier || "").toUpperCase();
+  if (key === "A") return 0;
+  if (key === "B") return 1;
+  if (key === "C") return 2;
+  return 3;
 }
 
 function fmtClock(value) {
@@ -275,6 +345,19 @@ export default function App() {
   const [ideasError, setIdeasError] = useState("");
   const [ideasUniverse, setIdeasUniverse] = useState("all");
   const [ideasIntent, setIdeasIntent] = useState("income");
+  const [breadthLoading, setBreadthLoading] = useState(true);
+  const [breadthRefreshing, setBreadthRefreshing] = useState(false);
+  const [breadthData, setBreadthData] = useState(null);
+  const [breadthError, setBreadthError] = useState("");
+  const [breadthTier, setBreadthTier] = useState("A+B");
+  const [breadthIncludeC, setBreadthIncludeC] = useState(false);
+  const [breadthGroup, setBreadthGroup] = useState("all");
+  const [breadthHideQuiet, setBreadthHideQuiet] = useState(true);
+  const [breadthSignalLevel, setBreadthSignalLevel] = useState("elevated");
+  const [breadthSort, setBreadthSort] = useState("shock");
+  const [breadthShowAll, setBreadthShowAll] = useState(false);
+  const [breadthHideEarnings, setBreadthHideEarnings] = useState(true);
+  const [expandedBreadthSymbol, setExpandedBreadthSymbol] = useState("");
   const [expandedIdeaId, setExpandedIdeaId] = useState("");
   const [showIdeasExplain, setShowIdeasExplain] = useState(false);
   const [showRiskContextDetails, setShowRiskContextDetails] = useState(false);
@@ -350,6 +433,33 @@ export default function App() {
     }
   }, [modeParam]);
 
+  const loadVolatilityBreadth = useCallback(async ({ showRefreshing = false, force = false } = {}) => {
+    if (showRefreshing) setBreadthRefreshing(true);
+    else setBreadthLoading(true);
+    const params = new URLSearchParams({
+      mode: modeParam,
+      tier: breadthTier,
+      include_c_tier: breadthIncludeC ? "1" : "0",
+      group: breadthGroup,
+      hide_earnings: breadthHideEarnings ? "1" : "0",
+      order_mode: breadthSort === "group" ? "group" : "dislocation",
+      force: force ? "1" : "0",
+    });
+    try {
+      const resp = await fetch(`${API_BASE}/api/volatility-breadth?${params.toString()}`);
+      if (!resp.ok) throw new Error(`Request failed (${resp.status})`);
+      const json = await resp.json();
+      setBreadthData(json);
+      setBreadthError(String((json?.errors && json.errors[0]) || ""));
+    } catch (err) {
+      setBreadthError(err instanceof Error ? err.message : "Failed to load volatility breadth");
+      setBreadthData(null);
+    } finally {
+      setBreadthLoading(false);
+      if (showRefreshing) setBreadthRefreshing(false);
+    }
+  }, [modeParam, breadthTier, breadthIncludeC, breadthGroup, breadthHideEarnings, breadthSort]);
+
   const loadRecommendations = useCallback(async ({ generate = false, showRefreshing = false } = {}) => {
     if (showRefreshing) setIdeasRefreshing(true);
     else setIdeasLoading(true);
@@ -401,6 +511,15 @@ export default function App() {
   }, [modeParam, ideasUniverse, ideasIntent]);
 
   useEffect(() => {
+    loadVolatilityBreadth();
+  }, [loadVolatilityBreadth]);
+
+  useEffect(() => {
+    setBreadthShowAll(false);
+    setExpandedBreadthSymbol("");
+  }, [breadthTier, breadthIncludeC, breadthGroup, breadthHideQuiet, breadthSignalLevel, breadthSort, breadthHideEarnings]);
+
+  useEffect(() => {
     const stream = new EventSource(`${API_BASE}/api/stream/report?mode=${modeParam}`);
     const handleReport = (evt) => {
       try {
@@ -433,8 +552,13 @@ export default function App() {
     setIdeasData(null);
     setIdeasLoading(true);
     setIdeasError("");
+    setBreadthData(null);
+    setBreadthError("");
+    setBreadthLoading(true);
+    setBreadthShowAll(false);
     setMarketTapeError("");
     setExpandedIdeaId("");
+    setExpandedBreadthSymbol("");
   }, [demoMode]);
 
   useEffect(() => {
@@ -776,6 +900,125 @@ export default function App() {
     Number.isFinite(marketTapeTtlSeconds) &&
     Date.now() - marketTapeAsOfMs > marketTapeTtlSeconds * 3 * 1000;
   const showTapeSkeleton = marketTapeLoading && !(marketTape?.items?.length);
+  const breadthSummary = breadthData?.summary || {};
+  const breadthTiles = Array.isArray(breadthData?.tiles) ? breadthData.tiles : [];
+  const breadthGroups = useMemo(() => {
+    const groups = new Set(["all"]);
+    breadthTiles.forEach((tile) => {
+      const group = String(tile?.group || "").trim();
+      if (group) groups.add(group);
+    });
+    return [...groups];
+  }, [breadthTiles]);
+  const normalizedBreadthTiles = useMemo(() => breadthTiles.map((tile) => {
+    const iv5dPct = toFinite(tile?.iv_5d_pct) ?? (toFinite(tile?.iv_chg_5d_pct) === null ? null : toFinite(tile?.iv_chg_5d_pct) * 100);
+    const shock = toFinite(tile?.volshock);
+    const tierMeta = String(tile?.iv_5d_tier || "").trim()
+      ? { label: String(tile.iv_5d_tier).toUpperCase(), key: String(tile?.iv_5d_tier_key || "").toLowerCase() || "quiet" }
+      : iv5dTierFromPct(iv5dPct);
+    return {
+      ...tile,
+      iv5dPct,
+      shock,
+      absShock: shock === null ? null : Math.abs(shock),
+      tierMeta,
+    };
+  }), [breadthTiles]);
+  const filteredBreadthTiles = useMemo(() => {
+    const threshold = signalLevelThreshold(breadthSignalLevel);
+    return normalizedBreadthTiles
+      .filter((tile) => {
+        const abs5d = Math.abs(toFinite(tile.iv5dPct) ?? 0);
+        if (breadthHideQuiet && abs5d < 3) return false;
+        if (threshold > 0 && abs5d < threshold) return false;
+        return true;
+      })
+      .sort((a, b) => {
+        if (breadthSort === "iv5d") {
+          if ((Math.abs(toFinite(a.iv5dPct) ?? 0)) !== (Math.abs(toFinite(b.iv5dPct) ?? 0))) {
+            return Math.abs(toFinite(b.iv5dPct) ?? 0) - Math.abs(toFinite(a.iv5dPct) ?? 0);
+          }
+          return String(a.symbol || "").localeCompare(String(b.symbol || ""));
+        }
+        if (breadthSort === "group") {
+          const g = String(a.group || "").localeCompare(String(b.group || ""));
+          if (g !== 0) return g;
+          return String(a.symbol || "").localeCompare(String(b.symbol || ""));
+        }
+        if (breadthSort === "liquidity") {
+          const lr = liquidityRank(a.liquidityTier) - liquidityRank(b.liquidityTier);
+          if (lr !== 0) return lr;
+          if ((Math.abs(toFinite(a.shock) ?? 0)) !== (Math.abs(toFinite(b.shock) ?? 0))) {
+            return Math.abs(toFinite(b.shock) ?? 0) - Math.abs(toFinite(a.shock) ?? 0);
+          }
+          return String(a.symbol || "").localeCompare(String(b.symbol || ""));
+        }
+        if ((Math.abs(toFinite(a.shock) ?? 0)) !== (Math.abs(toFinite(b.shock) ?? 0))) {
+          return Math.abs(toFinite(b.shock) ?? 0) - Math.abs(toFinite(a.shock) ?? 0);
+        }
+        return String(a.symbol || "").localeCompare(String(b.symbol || ""));
+      });
+  }, [normalizedBreadthTiles, breadthHideQuiet, breadthSignalLevel, breadthSort]);
+  const breadthVisibleTiles = useMemo(
+    () => (breadthShowAll ? filteredBreadthTiles : filteredBreadthTiles.slice(0, 12)),
+    [filteredBreadthTiles, breadthShowAll]
+  );
+  const hasAnyNonQuietBreadth = useMemo(
+    () => normalizedBreadthTiles.some((tile) => Math.abs(toFinite(tile.iv5dPct) ?? 0) >= 3),
+    [normalizedBreadthTiles]
+  );
+  const breadthExpansion = useMemo(() => {
+    if (!filteredBreadthTiles.length) return null;
+    const expanding = filteredBreadthTiles.filter((tile) => toFinite(tile.shock) !== null && toFinite(tile.shock) >= 0.75).length;
+    return expanding / filteredBreadthTiles.length;
+  }, [filteredBreadthTiles]);
+  const breadthContraction = useMemo(() => {
+    if (!filteredBreadthTiles.length) return null;
+    const contracting = filteredBreadthTiles.filter((tile) => toFinite(tile.shock) !== null && toFinite(tile.shock) <= -0.75).length;
+    return contracting / filteredBreadthTiles.length;
+  }, [filteredBreadthTiles]);
+  const breadthIntensity = useMemo(() => {
+    if (!filteredBreadthTiles.length) return null;
+    const top10 = filteredBreadthTiles
+      .map((tile) => Math.abs(toFinite(tile.shock) ?? 0))
+      .sort((a, b) => b - a)
+      .slice(0, 10);
+    if (!top10.length) return null;
+    return top10.reduce((acc, v) => acc + v, 0) / top10.length;
+  }, [filteredBreadthTiles]);
+  const liveBreadthRegimeKey = regimeFromBreadth(breadthExpansion ?? 0, breadthContraction ?? 0, breadthIntensity ?? 0);
+  const breadthRegime = breadthRegimeLabel(liveBreadthRegimeKey);
+  const breadthLegend = Array.isArray(breadthSummary.iv_5d_tier_legend) ? breadthSummary.iv_5d_tier_legend : [];
+  const breadthUpdatedAt = breadthData?.generated_at || null;
+  const showBreadthSkeleton = breadthLoading && !normalizedBreadthTiles.length;
+  const breadthExpandingCount = useMemo(
+    () => filteredBreadthTiles.filter((tile) => toFinite(tile.shock) !== null && toFinite(tile.shock) >= 0.75).length,
+    [filteredBreadthTiles]
+  );
+  const extremeCount = useMemo(
+    () => filteredBreadthTiles.filter((tile) => String(tile?.tierMeta?.key || "") === "extreme").length,
+    [filteredBreadthTiles]
+  );
+  const highCount = useMemo(
+    () => filteredBreadthTiles.filter((tile) => String(tile?.tierMeta?.key || "") === "high").length,
+    [filteredBreadthTiles]
+  );
+  const elevatedCount = useMemo(
+    () => filteredBreadthTiles.filter((tile) => String(tile?.tierMeta?.key || "") === "elevated").length,
+    [filteredBreadthTiles]
+  );
+  const breadthFooterText = !filteredBreadthTiles.length
+    ? "No elevated dislocations detected."
+    : extremeCount > 0
+      ? `Extreme IV expansion detected in ${extremeCount} name${extremeCount === 1 ? "" : "s"}.`
+      : highCount > 0
+        ? `High IV expansion across ${highCount} name${highCount === 1 ? "" : "s"}.`
+        : elevatedCount > 0
+          ? `Moderate expansion across ${elevatedCount} name${elevatedCount === 1 ? "" : "s"}.`
+          : "No elevated dislocations detected.";
+  const breadthEmptyMessage = breadthHideQuiet && !hasAnyNonQuietBreadth
+    ? "No elevated volatility expansion across monitored universe."
+    : "No elevated dislocations detected.";
   const closestGuardrailSummary = closestGuardrail
     ? `${closestGuardrail.label} (${Math.round(closestGuardrail.meter * 100)}% of envelope)`
     : "N/A (insufficient data)";
@@ -785,7 +1028,8 @@ export default function App() {
   const handleForceRefresh = useCallback(() => {
     loadReport({ showRefreshing: true });
     loadMarketTape();
-  }, [loadMarketTape, loadReport]);
+    loadVolatilityBreadth({ showRefreshing: true, force: true });
+  }, [loadMarketTape, loadReport, loadVolatilityBreadth]);
   const dataStateTone = demoMode
     ? "demo"
     : isFailedFetch
@@ -1009,7 +1253,7 @@ export default function App() {
               >
                 <p className="metric-label market-tape-label">
                   {item.label}
-                  {ibitBoost ? <span className="market-tape-ibit-dot" title="IBIT moved > 2% today">●</span> : null}
+                  {ibitBoost ? <span className="market-tape-ibit-dot" title="Bitcoin moved > 2% today">●</span> : null}
                   {stale ? <span className="market-tape-stale-dot" title="Data delayed">•</span> : null}
                 </p>
                 <p className={`metric-value market-tape-value tone-${tone}`}>{fmtDayChangePct(item.pctChange)}</p>
@@ -1021,6 +1265,160 @@ export default function App() {
         </div>
         {marketTapeLoading ? <p className="metric-helper market-tape-loading">Loading market tape...</p> : null}
         {!marketTapeLoading && marketTapeError ? <p className="metric-helper market-tape-loading">{marketTapeError}</p> : null}
+      </section>
+
+      <section className="panel breadth-panel" aria-label="Volatility breadth heatmap">
+        <div className="breadth-head">
+          <div className="breadth-head-left">
+            <h2>Volatility Breadth</h2>
+            <p className="trade-ideas-subtitle">Monitored universe IV expansion vs contraction</p>
+            <p className="breadth-meta-inline">
+              Regime: {breadthRegime} · Intensity {breadthIntensity === null ? "N/A" : `${breadthIntensity.toFixed(2)}x`} · {breadthExpandingCount} expanding
+            </p>
+          </div>
+          <div className="breadth-head-right">
+            <div className="breadth-tier-guide">
+              <button type="button" className="breadth-tier-guide-btn">ⓘ Tier Guide</button>
+              {breadthLegend.length ? (
+                <div className="breadth-tier-guide-popover">
+                  {breadthLegend.map((item) => (
+                    <p key={item.tier}>{item.tier} {item.range}</p>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+            <span className="breadth-updated">Updated {breadthUpdatedAt ? new Date(breadthUpdatedAt).toLocaleTimeString() : "N/A"}</span>
+          </div>
+        </div>
+        <div className="breadth-controls">
+          <div className="breadth-control-group scope">
+            <select className="ideas-select" value={breadthTier} onChange={(e) => setBreadthTier(e.target.value)} aria-label="Tier filter">
+              <option value="A+B">A+B tiers</option>
+              <option value="A">A tier</option>
+              <option value="ALL">All monitored</option>
+            </select>
+            <select className="ideas-select" value={breadthGroup} onChange={(e) => setBreadthGroup(e.target.value)} aria-label="Group filter">
+              {breadthGroups.map((group) => (
+                <option key={group} value={group}>
+                  {group === "all" ? "All groups" : group}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="breadth-control-group signals">
+            <label className="ideas-explain-toggle">
+              <input type="checkbox" checked={breadthHideQuiet} onChange={(e) => setBreadthHideQuiet(e.target.checked)} />
+              Hide Quiet (&lt;3%)
+            </label>
+            <label className="ideas-explain-toggle">
+              <input type="checkbox" checked={breadthHideEarnings} onChange={(e) => setBreadthHideEarnings(e.target.checked)} />
+              Hide earnings ≤ 7D
+            </label>
+            <label className="ideas-explain-toggle">
+              <input type="checkbox" checked={breadthIncludeC} onChange={(e) => setBreadthIncludeC(e.target.checked)} />
+              Include C tier
+            </label>
+          </div>
+          <div className="breadth-control-group view">
+            <select className="ideas-select" value={breadthSignalLevel} onChange={(e) => setBreadthSignalLevel(e.target.value)} aria-label="Signal level">
+              <option value="elevated">Signal: Elevated+</option>
+              <option value="high">Signal: High+</option>
+              <option value="extreme">Signal: Extreme only</option>
+              <option value="all">Signal: All</option>
+            </select>
+            <select className="ideas-select" value={breadthSort} onChange={(e) => setBreadthSort(e.target.value)} aria-label="Sort tiles">
+              <option value="shock">Sort: Shock desc</option>
+              <option value="iv5d">Sort: 5D change desc</option>
+              <option value="group">Sort: Group</option>
+              <option value="liquidity">Sort: Liquidity</option>
+            </select>
+            <button
+              type="button"
+              className="ideas-refresh"
+              onClick={() => loadVolatilityBreadth({ showRefreshing: true, force: true })}
+              disabled={breadthRefreshing}
+            >
+              {breadthRefreshing ? "Refreshing..." : "Refresh"}
+            </button>
+          </div>
+        </div>
+        {breadthError ? <p className="ideas-error">{summarizeError(breadthError, 220)}</p> : null}
+        {showBreadthSkeleton ? (
+          <div className="breadth-grid">
+            {Array.from({ length: 20 }).map((_v, index) => (
+              <div key={`skeleton-${index}`} className="breadth-tile loading" />
+            ))}
+          </div>
+        ) : !filteredBreadthTiles.length ? (
+          <div className="ideas-empty ideas-empty-compact">
+            <p>{breadthEmptyMessage}</p>
+          </div>
+        ) : (
+          <>
+          <p className="breadth-grid-title">Top Volatility Dislocations</p>
+          <div className="breadth-grid">
+            {breadthVisibleTiles.map((tile) => {
+              const shock = toFinite(tile?.shock);
+              const shockIntensity = String(tile?.shock_intensity_bucket ?? "").trim();
+              const tone = Number.isFinite(Number(shockIntensity))
+                ? `shock-${Math.max(0, Math.min(4, Number(shockIntensity)))}`
+                : shockIntensityClass(shock);
+              const arrow = shockArrow(shock);
+              const shockSignClass = shock === null ? "flat" : (shock > 0 ? "up" : (shock < 0 ? "down" : "flat"));
+              const iv5dPct = toFinite(tile?.iv5dPct);
+              const tierMeta = tile?.tierMeta || iv5dTierFromPct(iv5dPct);
+              const key = String(tile?.symbol || "");
+              const expanded = expandedBreadthSymbol === key;
+              const tooltip = [
+                `IV: ${toFinite(tile?.iv_current) === null ? "N/A" : `${(toFinite(tile.iv_current) * 100).toFixed(1)}%`}`,
+                `+1D: ${toFinite(tile?.iv_chg_1d_pct) === null ? "N/A" : `${(toFinite(tile.iv_chg_1d_pct) * 100).toFixed(1)}%`}`,
+                `+5D: ${iv5dPct === null ? "N/A" : `${iv5dPct >= 0 ? "+" : ""}${iv5dPct.toFixed(1)}%`} (${tierMeta.label})`,
+                `z20: ${toFinite(tile?.iv_z20) === null ? "N/A" : toFinite(tile.iv_z20).toFixed(2)}`,
+                `IVR: ${toFinite(tile?.ivr) === null ? "N/A" : toFinite(tile.ivr).toFixed(0)}`,
+                `Earnings: ${toFinite(tile?.earnings_in_days) === null ? "N/A" : `${Math.round(toFinite(tile.earnings_in_days))}D`}`,
+              ].join("\n");
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  className={`breadth-tile ${tone} tier-${tierMeta.key} ${tile?.tile_pop ? "pop" : ""} ${expanded ? "expanded" : ""}`}
+                  title={tooltip}
+                  onClick={() => setExpandedBreadthSymbol((current) => (current === key ? "" : key))}
+                >
+                  <div className="breadth-tile-top">
+                    <strong>{tile.symbol}</strong>
+                    <em className={`breadth-tier-chip tier-${tierMeta.key}`}>{tierMeta.label}</em>
+                  </div>
+                  <div className={`breadth-tile-mid ${shockSignClass}`}>
+                    <span>{iv5dPct === null ? "N/A" : `${iv5dPct >= 0 ? "+" : ""}${iv5dPct.toFixed(1)}%`}</span>
+                    <small className="breadth-shock-value">
+                      <span className="breadth-shock-arrow">{arrow}</span>
+                      {shock === null ? "Shock N/A" : `Shock ${shock.toFixed(2)}`}
+                    </small>
+                  </div>
+                  {tile?.tile_pop ? <em className="breadth-pop-dot" title="Confirmed move: +5D and shock both elevated">●</em> : null}
+                  {tile.tag === "EVENT" ? <em className="breadth-badge">E</em> : null}
+                  {expanded ? (
+                    <div className="breadth-detail">
+                      <p>Group: {tile.group}</p>
+                      <p>Tier: {tile.liquidityTier}</p>
+                      <p>Preferred: {(tile.preferredStrategies || []).slice(0, 2).join(", ") || "N/A"}</p>
+                    </div>
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
+          {filteredBreadthTiles.length > 12 ? (
+            <div className="breadth-more-row">
+              <button type="button" className="link-button" onClick={() => setBreadthShowAll((v) => !v)}>
+                {breadthShowAll ? "Show Top 12" : `Show All (${filteredBreadthTiles.length})`}
+              </button>
+            </div>
+          ) : null}
+          </>
+        )}
+        <p className="guardrail-calm">{breadthFooterText}</p>
       </section>
 
       {isFailedFetch ? (

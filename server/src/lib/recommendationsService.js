@@ -41,6 +41,8 @@ const LAYERED_IV_5D_TRIGGER_MIN = Number(process.env.RECOMMENDER_LAYERED_IV_5D_T
 const LAYERED_IV20_PERCENTILE_TRIGGER_MIN = Number(process.env.RECOMMENDER_LAYERED_IV20_PERCENTILE_TRIGGER_MIN || 65);
 const LAYERED_VIX_DAY_TRIGGER_PCT = Number(process.env.RECOMMENDER_LAYERED_VIX_DAY_TRIGGER_PCT || 4);
 const LAYERED_STOCK_IV_DAY_TRIGGER_PCT = Number(process.env.RECOMMENDER_LAYERED_STOCK_IV_DAY_TRIGGER_PCT || 3);
+const BREADTH_POP_MIN_5D_PCT = Number(process.env.BREADTH_POP_MIN_5D_PCT || 8);
+const BREADTH_POP_MIN_SHOCK = Number(process.env.BREADTH_POP_MIN_SHOCK || 0.2);
 
 const LIQUIDITY_MIN_BY_TIER = {
   A: 60,
@@ -58,7 +60,7 @@ const STRATEGY_COMPLEXITY = {
   hedge_put_debit_spread: 0.92,
 };
 
-const UNIVERSE = [
+export const UNIVERSE = [
   { symbol: "SPY", group: "ETF", liquidityTier: "A", preferredStrategies: ["iron_condor", "credit_spread", "hedge_put_debit_spread"] },
   { symbol: "QQQ", group: "ETF", liquidityTier: "A", preferredStrategies: ["iron_condor", "credit_spread", "hedge_put_debit_spread"] },
   { symbol: "IWM", group: "ETF", liquidityTier: "B", preferredStrategies: ["iron_condor", "credit_spread"] },
@@ -118,7 +120,151 @@ const UNIVERSE = [
   { symbol: "GEV", group: "Energy", liquidityTier: "C", preferredStrategies: ["credit_spread", "debit_spread"] },
   { symbol: "BE", group: "Energy", liquidityTier: "C", preferredStrategies: ["credit_spread", "debit_spread"] },
   { symbol: "OKLO", group: "Energy", liquidityTier: "C", preferredStrategies: ["credit_spread", "debit_spread"] },
+  { symbol: "CRML", group: "Commodities", liquidityTier: "C", preferredStrategies: ["credit_spread", "debit_spread"] },
+  { symbol: "FCX", group: "Commodities", liquidityTier: "B", preferredStrategies: ["credit_spread", "debit_spread"] },
+  { symbol: "COPX", group: "ETF", liquidityTier: "B", preferredStrategies: ["iron_condor", "credit_spread"] },
+  { symbol: "NVO", group: "Growth", liquidityTier: "B", preferredStrategies: ["credit_spread", "debit_spread"] },
+  { symbol: "HOOD", group: "Financials", liquidityTier: "B", preferredStrategies: ["credit_spread", "debit_spread"] },
+  { symbol: "BABA", group: "Growth", liquidityTier: "B", preferredStrategies: ["credit_spread", "debit_spread"] },
+  { symbol: "BIDU", group: "Growth", liquidityTier: "B", preferredStrategies: ["credit_spread", "debit_spread"] },
+  { symbol: "PDD", group: "Growth", liquidityTier: "B", preferredStrategies: ["credit_spread", "debit_spread"] },
+  { symbol: "PYPL", group: "Growth", liquidityTier: "B", preferredStrategies: ["credit_spread", "debit_spread"] },
+  { symbol: "SBUX", group: "Growth", liquidityTier: "B", preferredStrategies: ["credit_spread", "debit_spread"] },
 ];
+
+const BREADTH_GROUP_ORDER = [
+  "ETF",
+  "Mega-cap tech",
+  "Semis",
+  "Enterprise tech",
+  "Growth",
+  "Crypto proxy",
+  "Commodities",
+  "Energy",
+  "Financials",
+  "Meme",
+];
+
+const LIQUIDITY_RANK_BY_TIER = { A: 0, B: 1, C: 2 };
+
+function breadthGroupRank(group) {
+  const index = BREADTH_GROUP_ORDER.indexOf(String(group || ""));
+  return index >= 0 ? index : BREADTH_GROUP_ORDER.length + 1;
+}
+
+function dedupeUniverseRows(rows = []) {
+  const map = new Map();
+  for (const row of rows) {
+    const symbol = String(row?.symbol || "").toUpperCase();
+    if (!symbol) continue;
+    if (symbol === "GOOGL" && rows.some((it) => String(it?.symbol || "").toUpperCase() === "GOOG")) continue;
+    if (!map.has(symbol)) map.set(symbol, row);
+  }
+  return [...map.values()];
+}
+
+function volatilityRegimeFromBreadth(expansionPct, contractionPct, intensity) {
+  if (contractionPct > 0.25 && expansionPct < 0.12) return "CONTRACTION";
+  if (expansionPct > 0.30 && intensity > 1.3) return "BROAD_SHOCK";
+  if ((expansionPct >= 0.18 && expansionPct <= 0.30) || (intensity >= 0.9 && intensity <= 1.3)) return "BUILDING";
+  return "NORMAL";
+}
+
+function marketEventState(vixPct, expansionPct, intensity) {
+  if (Number.isFinite(vixPct) && vixPct >= 8 && expansionPct >= 0.25 && intensity >= 1.3) return "PANIC_SHOCK";
+  if (expansionPct >= 0.18 || intensity >= 1.0) return "BROAD_VOL_EXPANSION";
+  if (Number.isFinite(vixPct) && vixPct >= 4 && expansionPct < 0.12) return "VIX_ONLY_SPIKE";
+  if ((!Number.isFinite(vixPct) || vixPct < 4) && expansionPct < 0.18) return "NONE";
+  return "BUILDING";
+}
+
+function volshockBand(absVolshock) {
+  const n = safeNum(absVolshock, 0);
+  if (n >= 1.5) return 4;
+  if (n >= 1.1) return 3;
+  if (n >= 0.75) return 2;
+  if (n >= 0.35) return 1;
+  return 0;
+}
+
+function iv5dTier(ivChg5dPct) {
+  const pct = Number.isFinite(safeNum(ivChg5dPct, null)) ? safeNum(ivChg5dPct, 0) * 100 : null;
+  if (!Number.isFinite(pct)) {
+    return {
+      tier: "N/A",
+      tier_key: "na",
+      direction: "na",
+      pct: null,
+    };
+  }
+  const absPct = Math.abs(pct);
+  let tier = "QUIET";
+  let tierKey = "quiet";
+  if (absPct >= 12) {
+    tier = "EXTREME";
+    tierKey = "extreme";
+  } else if (absPct >= 8) {
+    tier = "HIGH";
+    tierKey = "high";
+  } else if (absPct >= 5) {
+    tier = "ELEVATED";
+    tierKey = "elevated";
+  } else if (absPct >= 3) {
+    tier = "NOTABLE";
+    tierKey = "notable";
+  }
+  const direction = pct >= 3 ? "expansion" : (pct <= -3 ? "contraction" : "quiet");
+  return {
+    tier,
+    tier_key: tierKey,
+    direction,
+    pct: Number(pct.toFixed(2)),
+  };
+}
+
+function shockIntensityBucket(absShock) {
+  const value = safeNum(absShock, 0);
+  if (value >= 0.35) return 4;
+  if (value >= 0.25) return 3;
+  if (value >= 0.18) return 2;
+  if (value >= 0.10) return 1;
+  return 0;
+}
+
+function computeVolshock({ ivChg1dPct, ivChg5dPct, ivZ20 }) {
+  const c1 = clamp(safeNum(ivChg1dPct, 0) / 0.08, -2, 2);
+  const c5 = clamp(safeNum(ivChg5dPct, 0) / 0.15, -2, 2);
+  const cz = clamp(safeNum(ivZ20, 0) / 2.0, -2, 2);
+  return (0.45 * c1) + (0.35 * c5) + (0.20 * cz);
+}
+
+function sortBreadthTiles(tiles = [], mode = "group") {
+  const normalized = String(mode || "group").toLowerCase();
+  const rank = (tier) => LIQUIDITY_RANK_BY_TIER[String(tier || "").toUpperCase()] ?? 3;
+  const byGroup = [...tiles].sort((a, b) => {
+    if (breadthGroupRank(a.group) !== breadthGroupRank(b.group)) return breadthGroupRank(a.group) - breadthGroupRank(b.group);
+    if (rank(a.liquidityTier) !== rank(b.liquidityTier)) return rank(a.liquidityTier) - rank(b.liquidityTier);
+    if (volshockBand(Math.abs(safeNum(a.volshock, 0))) !== volshockBand(Math.abs(safeNum(b.volshock, 0)))) {
+      return volshockBand(Math.abs(safeNum(b.volshock, 0))) - volshockBand(Math.abs(safeNum(a.volshock, 0)));
+    }
+    if (Math.abs(safeNum(a.volshock, 0)) !== Math.abs(safeNum(b.volshock, 0))) {
+      return Math.abs(safeNum(b.volshock, 0)) - Math.abs(safeNum(a.volshock, 0));
+    }
+    return String(a.symbol || "").localeCompare(String(b.symbol || ""));
+  });
+  if (normalized !== "dislocation") return byGroup;
+  return [...tiles].sort((a, b) => {
+    if (volshockBand(Math.abs(safeNum(a.volshock, 0))) !== volshockBand(Math.abs(safeNum(b.volshock, 0)))) {
+      return volshockBand(Math.abs(safeNum(b.volshock, 0))) - volshockBand(Math.abs(safeNum(a.volshock, 0)));
+    }
+    if (Math.abs(safeNum(a.volshock, 0)) !== Math.abs(safeNum(b.volshock, 0))) {
+      return Math.abs(safeNum(b.volshock, 0)) - Math.abs(safeNum(a.volshock, 0));
+    }
+    if (rank(a.liquidityTier) !== rank(b.liquidityTier)) return rank(a.liquidityTier) - rank(b.liquidityTier);
+    if (breadthGroupRank(a.group) !== breadthGroupRank(b.group)) return breadthGroupRank(a.group) - breadthGroupRank(b.group);
+    return String(a.symbol || "").localeCompare(String(b.symbol || ""));
+  });
+}
 
 function safeNum(value, fallback = null) {
   if (value === null || value === undefined) return fallback;
@@ -517,6 +663,7 @@ function buildCandidate({
   ivPercentile5dAgo,
   ivSeries,
   vix5dPct,
+  ideaThreshold = 0.75,
 }) {
   const tpl = candidateTemplate(strategy, riskMode);
   const strategyType = strategyTypeFromStrategy(strategy);
@@ -567,6 +714,14 @@ function buildCandidate({
   const iv20dAvg = safeNum(mean((ivSeries || []).slice(-20)), null);
   const iv20dPercentile = percentileRank(ivNow, (ivSeries || []).slice(-20));
   const zIv = zScore(ivNow, (ivSeries || []).slice(-252));
+  const ivChg5dPct = safeNum(signal.iv_change_pct, null);
+  const volshock = computeVolshock({
+    ivChg1dPct: ivNow1dPct,
+    ivChg5dPct,
+    ivZ20: zIv,
+  });
+  const volshockAbs = Math.abs(volshock);
+  const volshockPass = volshockAbs >= safeNum(ideaThreshold, 0.75);
   const spreadPctAtm = safeNum(signal.spread_pct_atm, null);
   const oiRankAtm = safeNum(signal.oi_rank_atm, null);
   const optVolRank = safeNum(signal.opt_vol_rank, null);
@@ -637,7 +792,7 @@ function buildCandidate({
   const sLiqPass = sLiq >= effectiveSLiqMin;
 
   const dislocationPass =
-    layeredIvTriggerPass &&
+    (layeredIvTriggerPass || volshockPass) &&
     (dispersionPass || sVolPass || ivExpansionPass || (Number.isFinite(zIv) && zIv >= ZIV_DISLOCATION_MIN));
   const oiGatePass = !Number.isFinite(oiRankAtm) || oiRankAtm >= LIQUIDITY_MIN_OI_RANK;
   const spreadGatePass = !Number.isFinite(spreadPctAtm) || spreadPctAtm <= LIQUIDITY_MAX_SPREAD_PCT;
@@ -680,6 +835,7 @@ function buildCandidate({
   const warnings = [];
   if (!ivExpansionPass) warnings.push(`IV expansion score ${ivExpansionScore.toFixed(2)} below ${IV_EXPANSION_SCORE_MIN.toFixed(1)} or IVR below ${IVR_MIN_FOR_IDEA}`);
   if (!layeredIvTriggerPass) warnings.push(`Layered IV trigger not met (IVR ≥ ${LAYERED_IVR_TRIGGER_MIN} or 5D IV ≥ +${LAYERED_IV_5D_TRIGGER_MIN} or IV percentile ≥ ${LAYERED_IV20_PERCENTILE_TRIGGER_MIN} or VIX + stock IV day trigger).`);
+  if (!volshockPass) warnings.push(`Volshock ${volshock.toFixed(2)} below dynamic threshold ${safeNum(ideaThreshold, 0.75).toFixed(2)}.`);
   if (!dispersionPass) warnings.push(`Dispersion ratio ${safeNum(dispersionRatio, 0).toFixed(2)} below ${safeNum(dispersionGateMin, DISPERSION_SOFT_MIN).toFixed(2)}`);
   if (!sVolPass) warnings.push(`Vol dislocation score ${sVol.toFixed(1)} below ${sVolMinGate}`);
   if (!dislocationPass) warnings.push(`Signal quality below dislocation gate (ΔIVR / zIV / dispersion)`);
@@ -706,6 +862,9 @@ function buildCandidate({
     iv20dPercentile: Number.isFinite(iv20dPercentile) ? Number((iv20dPercentile * 100).toFixed(2)) : null,
     ivPercentileShift: Number.isFinite(ivPercentileShift) ? Number(ivPercentileShift.toFixed(2)) : null,
     ivNow1dPct: Number.isFinite(ivNow1dPct) ? Number((ivNow1dPct * 100).toFixed(2)) : null,
+    volshock: Number(volshock.toFixed(4)),
+    volshockAbs: Number(volshockAbs.toFixed(4)),
+    ideaThreshold: Number(safeNum(ideaThreshold, 0.75).toFixed(2)),
     ivExpansionScore: Number(ivExpansionScore.toFixed(3)),
     zIv: Number.isFinite(zIv) ? Number(zIv.toFixed(3)) : null,
     iv: Number.isFinite(ivNow) ? Number(ivNow.toFixed(3)) : null,
@@ -829,6 +988,7 @@ export class RecommendationsService {
   constructor({ storePath } = {}) {
     this.storePath = storePath || path.resolve(process.cwd(), "server/data/recommendations_store.json");
     this.cache = new Map();
+    this.breadthCache = new Map();
     this.universeOrderMap = getUniverseOrderMap();
   }
 
@@ -989,6 +1149,257 @@ export class RecommendationsService {
       if (out.length >= MAX_IDEAS) break;
     }
     return out.length ? out : null;
+  }
+
+  async generateVolatilityBreadth({ mode = "demo", client = null, filters = {}, force = false } = {}) {
+    const normalizedMode = String(mode || "demo").toLowerCase() === "live" ? "live" : "demo";
+    const tierFilterRaw = String(filters.tier || "A+B").toUpperCase();
+    const includeCTier = Boolean(filters.include_c_tier) || tierFilterRaw === "ALL";
+    const hideEarnings = filters.hide_earnings !== false && String(filters.hide_earnings || "1") !== "0";
+    const groupFilter = String(filters.group || "all");
+    const orderMode = String(filters.order_mode || "group").toLowerCase() === "dislocation" ? "dislocation" : "group";
+    const cacheKey = stableHash({
+      mode: normalizedMode,
+      tier: tierFilterRaw,
+      include_c_tier: includeCTier,
+      hide_earnings: hideEarnings,
+      group: groupFilter,
+      order_mode: orderMode,
+      recommender_version: RECOMMENDER_VERSION,
+    });
+    const cacheTtlMs = normalizedMode === "live" ? 120 * 1000 : 5 * 60 * 1000;
+    const cached = force ? null : this.breadthCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < cacheTtlMs) return cached.payload;
+
+    const deduped = dedupeUniverseRows(UNIVERSE);
+    const filteredUniverse = deduped.filter((row) => {
+      const tier = String(row.liquidityTier || "").toUpperCase();
+      if (!includeCTier && tier === "C") return false;
+      if (tierFilterRaw === "A" && tier !== "A") return false;
+      if ((tierFilterRaw === "A+B" || tierFilterRaw === "AB") && !["A", "B"].includes(tier)) return false;
+      if (groupFilter.toLowerCase() !== "all" && String(row.group || "").toLowerCase() !== groupFilter.toLowerCase()) return false;
+      return true;
+    });
+    const symbols = filteredUniverse.map((row) => row.symbol);
+
+    let tiles = [];
+    let vixChange1dPct = null;
+    let spyChange1dPct = null;
+
+    if (normalizedMode === "live") {
+      const liveClient = client || null;
+      if (!liveClient) throw new Error("Live volatility breadth requires authenticated client.");
+      const metricsRows = await liveClient.getMarketMetrics([...new Set([...symbols, "VIX", "SPY"])]);
+      const metricMap = new Map((metricsRows || []).map((row) => [String(row.symbol || "").toUpperCase(), row]));
+      const store = this.readStore();
+      const snapshotDays = Object.keys(store.snapshots || {}).sort();
+      const seriesFor = (symbol, key, lookback = 20) => snapshotDays
+        .map((day) => safeNum(store?.snapshots?.[day]?.[symbol]?.[key], null))
+        .filter((v) => Number.isFinite(v))
+        .slice(-lookback);
+
+      const vixMetric = metricMap.get("VIX") || null;
+      if (vixMetric) {
+        const vixNow = safeNum(vixMetric?.["implied-volatility-index"], null);
+        const vix5dAbs = safeNum(vixMetric?.["implied-volatility-index-5-day-change"], null);
+        const vix5dBase = Number.isFinite(vixNow) && Number.isFinite(vix5dAbs) ? vixNow - vix5dAbs : null;
+        vixChange1dPct = Number.isFinite(vixNow) && Number.isFinite(vix5dBase) && vix5dBase > 0 ? ((vixNow / vix5dBase) - 1) : null;
+      }
+      const spyMetric = metricMap.get("SPY") || null;
+      if (spyMetric) {
+        const close = safeNum(spyMetric?.close ?? spyMetric?.["close"], null);
+        const open = safeNum(spyMetric?.open ?? spyMetric?.["open"], null);
+        spyChange1dPct = Number.isFinite(close) && Number.isFinite(open) && open > 0 ? ((close - open) / open) : null;
+      }
+
+      tiles = filteredUniverse.map((row) => {
+        const symbol = row.symbol;
+        const metric = metricMap.get(symbol) || {};
+        const ivCurrent = safeNum(metric?.["implied-volatility-index"], null);
+        const ivSeries20 = seriesFor(symbol, "iv_now", 20);
+        const iv1dAgo = ivSeries20.length >= 1 ? safeNum(ivSeries20[ivSeries20.length - 1], null) : null;
+        const iv5dMetric = safeNum(metric?.["implied-volatility-index-5-day-change"], null);
+        const iv5dAgo = Number.isFinite(ivCurrent) && Number.isFinite(iv5dMetric)
+          ? ivCurrent - iv5dMetric
+          : (ivSeries20.length >= 5 ? safeNum(ivSeries20[ivSeries20.length - 5], null) : null);
+        const ivChg1dPct = Number.isFinite(ivCurrent) && Number.isFinite(iv1dAgo) && iv1dAgo > 0 ? ((ivCurrent - iv1dAgo) / iv1dAgo) : null;
+        const ivChg5dPct = Number.isFinite(ivCurrent) && Number.isFinite(iv5dAgo) && iv5dAgo > 0 ? ((ivCurrent - iv5dAgo) / iv5dAgo) : null;
+        const ivZ20 = zScore(ivCurrent, ivSeries20);
+        const volshock = computeVolshock({ ivChg1dPct, ivChg5dPct, ivZ20 });
+        const earningsDays = safeNum(metric?.["days-to-earnings"] ?? metric?.days_to_earnings, null);
+        const eventTag = Number.isFinite(earningsDays) && earningsDays <= 7 && earningsDays >= 0 ? "EVENT" : "BROAD";
+        const ivr = safeNum(metric?.["implied-volatility-rank"], null);
+        const priceChange1dPct = safeNum(metric?.["price-change-percent"], null);
+        return {
+          symbol,
+          group: row.group,
+          liquidityTier: row.liquidityTier,
+          preferredStrategies: row.preferredStrategies || [],
+          iv_current: ivCurrent,
+          iv_1d_ago: iv1dAgo,
+          iv_5d_ago: iv5dAgo,
+          iv_20d_series: ivSeries20,
+          iv_chg_1d_pct: ivChg1dPct,
+          iv_chg_5d_pct: ivChg5dPct,
+          iv_z20: ivZ20,
+          ivr,
+          earnings_in_days: earningsDays,
+          price_change_1d_pct: priceChange1dPct,
+          volshock,
+          abs_volshock: Math.abs(safeNum(volshock, 0)),
+          tag: eventTag,
+        };
+      }).filter((tile) => !(hideEarnings && tile.tag === "EVENT"));
+    } else {
+      tiles = filteredUniverse.map((row) => {
+        const seed = parseInt(stableHash(`${row.symbol}:${row.group}`).slice(0, 8), 16);
+        const normalized = ((seed % 2800) / 1000) - 1.4;
+        const volshock = clamp(normalized, -1.8, 1.8);
+        const ivCurrent = 0.18 + ((seed % 900) / 10000);
+        const iv1d = ivCurrent / (1 + clamp(volshock * 0.04, -0.2, 0.2));
+        const iv5d = ivCurrent / (1 + clamp(volshock * 0.08, -0.25, 0.25));
+        const ivSeries20 = Array.from({ length: 20 }, (_v, idx) => Number((ivCurrent * (0.94 + ((idx / 19) * 0.12))).toFixed(4)));
+        return {
+          symbol: row.symbol,
+          group: row.group,
+          liquidityTier: row.liquidityTier,
+          preferredStrategies: row.preferredStrategies || [],
+          iv_current: Number(ivCurrent.toFixed(4)),
+          iv_1d_ago: Number(iv1d.toFixed(4)),
+          iv_5d_ago: Number(iv5d.toFixed(4)),
+          iv_20d_series: ivSeries20,
+          iv_chg_1d_pct: Number((((ivCurrent - iv1d) / iv1d)).toFixed(4)),
+          iv_chg_5d_pct: Number((((ivCurrent - iv5d) / iv5d)).toFixed(4)),
+          iv_z20: Number(zScore(ivCurrent, ivSeries20).toFixed(4)),
+          ivr: Number((30 + (Math.abs(volshock) * 18)).toFixed(2)),
+          earnings_in_days: null,
+          price_change_1d_pct: null,
+          volshock: Number(volshock.toFixed(4)),
+          abs_volshock: Number(Math.abs(volshock).toFixed(4)),
+          tag: "BROAD",
+        };
+      });
+      vixChange1dPct = 0.04;
+      spyChange1dPct = 0.002;
+    }
+
+    const nonEmpty = tiles.filter((tile) => Number.isFinite(tile.volshock));
+    const expansionCount = nonEmpty.filter((tile) => tile.volshock >= 0.75).length;
+    const contractionCount = nonEmpty.filter((tile) => tile.volshock <= -0.75).length;
+    const n = nonEmpty.length || 1;
+    const expansionPct = expansionCount / n;
+    const contractionPct = contractionCount / n;
+    const neutralPct = Math.max(0, 1 - expansionPct - contractionPct);
+    const top10Abs = [...nonEmpty].map((tile) => tile.abs_volshock).sort((a, b) => b - a).slice(0, 10);
+    const intensity = safeNum(mean(top10Abs), 0);
+    const regime = volatilityRegimeFromBreadth(expansionPct, contractionPct, intensity);
+    const eventState = marketEventState(Number.isFinite(vixChange1dPct) ? vixChange1dPct * 100 : null, expansionPct, intensity);
+
+    const byGroup = new Map();
+    for (const tile of nonEmpty) {
+      const key = String(tile.group || "Other");
+      if (!byGroup.has(key)) byGroup.set(key, []);
+      byGroup.get(key).push(tile);
+    }
+    const groupSummaries = [...byGroup.entries()]
+      .map(([group, rows]) => {
+        const groupExpansion = rows.filter((row) => row.volshock >= 0.75).length / Math.max(rows.length, 1);
+        const groupIntensity = safeNum(mean(rows.map((row) => Math.abs(row.volshock))), 0);
+        const topMovers = [...rows]
+          .sort((a, b) => Math.abs(b.volshock) - Math.abs(a.volshock))
+          .slice(0, 3)
+          .map((row) => ({
+            symbol: row.symbol,
+            volshock: Number(row.volshock.toFixed(3)),
+          }));
+        return {
+          group,
+          count: rows.length,
+          group_expansion_pct: Number(groupExpansion.toFixed(4)),
+          group_intensity: Number(groupIntensity.toFixed(4)),
+          top_movers: topMovers,
+        };
+      })
+      .sort((a, b) => breadthGroupRank(a.group) - breadthGroupRank(b.group));
+
+    const expandingGroupCount = groupSummaries.filter((row) => row.group_expansion_pct >= 0.2).length;
+    const broadContext = expandingGroupCount >= 2;
+    const normalizedTiles = sortBreadthTiles(
+      nonEmpty.map((tile) => {
+        const fiveDayTier = iv5dTier(tile.iv_chg_5d_pct);
+        const absShock = Math.abs(safeNum(tile.volshock, 0));
+        const tilePop = Math.abs(safeNum(fiveDayTier.pct, 0)) >= BREADTH_POP_MIN_5D_PCT && absShock >= BREADTH_POP_MIN_SHOCK;
+        return {
+          ...tile,
+          tag:
+            tile.tag === "EVENT"
+              ? "EVENT"
+              : broadContext && tile.volshock >= 0.75
+                ? "BROAD"
+                : "ISOLATED",
+          volshock_band: volshockBand(tile.abs_volshock),
+          volshock_label: Number(tile.volshock).toFixed(2),
+          shock_direction: safeNum(tile.volshock, 0) > 0 ? "up" : (safeNum(tile.volshock, 0) < 0 ? "down" : "flat"),
+          shock_intensity_bucket: shockIntensityBucket(absShock),
+          iv_5d_pct: fiveDayTier.pct,
+          iv_5d_tier: fiveDayTier.tier,
+          iv_5d_tier_key: fiveDayTier.tier_key,
+          iv_5d_tier_direction: fiveDayTier.direction,
+          tile_pop: tilePop,
+          subtext: Number.isFinite(tile.iv_chg_5d_pct)
+            ? `+5D ${(tile.iv_chg_5d_pct * 100 >= 0 ? "+" : "")}${(tile.iv_chg_5d_pct * 100).toFixed(1)}%`
+            : (Number.isFinite(tile.ivr) ? `IVR ${tile.ivr.toFixed(0)}` : "IV data"),
+        };
+      }),
+      orderMode
+    );
+
+    const footerCopy = regime === "NORMAL"
+      ? "Breadth is quiet. No need to force trades."
+      : regime === "BUILDING"
+        ? "Breadth is improving. Some setups may qualify today."
+        : regime === "BROAD_SHOCK"
+          ? "Broad vol expansion. Expect more hedges + wider credits."
+          : "Vol is compressing. Favor premium selling selectively.";
+
+    const payload = {
+      generated_at: nowIso(),
+      data_source: normalizedMode.toUpperCase(),
+      metadata: {
+        universe: "monitored",
+        tier: includeCTier ? "ALL" : tierFilterRaw,
+        include_c_tier: includeCTier,
+        hide_earnings: hideEarnings,
+        group_filter: groupFilter,
+        order_mode: orderMode,
+        count: normalizedTiles.length,
+      },
+      summary: {
+        regime,
+        event_state: eventState,
+        expansion_pct: Number(expansionPct.toFixed(4)),
+        contraction_pct: Number(contractionPct.toFixed(4)),
+        neutral_pct: Number(neutralPct.toFixed(4)),
+        expansion_count: expansionCount,
+        contraction_count: contractionCount,
+        intensity: Number(intensity.toFixed(4)),
+        vix_change_1d_pct: Number.isFinite(vixChange1dPct) ? Number((vixChange1dPct * 100).toFixed(2)) : null,
+        spy_change_1d_pct: Number.isFinite(spyChange1dPct) ? Number((spyChange1dPct * 100).toFixed(2)) : null,
+        iv_5d_tier_legend: [
+          { tier: "QUIET", range: "<3%" },
+          { tier: "NOTABLE", range: "3-5%" },
+          { tier: "ELEVATED", range: "5-8%" },
+          { tier: "HIGH", range: "8-12%" },
+          { tier: "EXTREME", range: ">=12%" },
+        ],
+      },
+      group_summaries: groupSummaries,
+      tiles: normalizedTiles,
+      footer: footerCopy,
+    };
+
+    this.breadthCache.set(cacheKey, { ts: Date.now(), payload });
+    return payload;
   }
 
   demoRecommendations(filters = {}) {
@@ -1247,6 +1658,10 @@ export class RecommendationsService {
       ? meanIvAbs5d / Math.abs(vix5dAbs)
       : 0;
     const dispersionGateMin = sensitivityMode === "active" ? DISPERSION_ACTIVE_MIN : DISPERSION_SOFT_MIN;
+    const vixMoveProxyPct = Number.isFinite(vix5dPct) ? (vix5dPct * 100) : null;
+    let dynamicIdeaThreshold = 0.75;
+    if (Number.isFinite(vixMoveProxyPct) && vixMoveProxyPct >= 8) dynamicIdeaThreshold = 0.55;
+    else if (Number.isFinite(vixMoveProxyPct) && vixMoveProxyPct >= 4) dynamicIdeaThreshold = 0.65;
 
     const limitedMode =
       portfolioStatus === "RED" ||
@@ -1291,11 +1706,31 @@ export class RecommendationsService {
     const gateFailedCandidates = [];
     const rejections = [];
     let minorSpikesFiltered = 0;
+    const signalVolshockRows = [];
 
     for (const signal of signals) {
       const ivSeries = historySeries(signal.symbol, "iv_now", 252);
       const ivrSeries = historySeries(signal.symbol, "ivr", 252);
       const ivPercentileSeries = historySeries(signal.symbol, "iv_percentile", 252);
+      const ivNow = safeNum(signal.iv_now, null);
+      const iv1dAgo = ivSeries.length >= 1 ? safeNum(ivSeries[ivSeries.length - 1], null) : null;
+      const iv5dAgoForShock = Number.isFinite(signal.iv_5d_ago)
+        ? safeNum(signal.iv_5d_ago, null)
+        : (ivSeries.length >= 5 ? safeNum(ivSeries[ivSeries.length - 5], null) : null);
+      const ivChg1dPct = Number.isFinite(ivNow) && Number.isFinite(iv1dAgo) && iv1dAgo > 0 ? ((ivNow - iv1dAgo) / iv1dAgo) : null;
+      const ivChg5dPct = Number.isFinite(ivNow) && Number.isFinite(iv5dAgoForShock) && iv5dAgoForShock > 0 ? ((ivNow - iv5dAgoForShock) / iv5dAgoForShock) : safeNum(signal.iv_change_pct, null);
+      const z20 = zScore(ivNow, ivSeries.slice(-20));
+      const volshock = computeVolshock({
+        ivChg1dPct,
+        ivChg5dPct,
+        ivZ20: z20,
+      });
+      signalVolshockRows.push({
+        symbol: signal.symbol,
+        volshock,
+        abs_volshock: Math.abs(volshock),
+        earnings_days: safeNum(signal.earnings_days, null),
+      });
       const ivr1dAgo = ivrSeries.length >= 1 ? ivrSeries[ivrSeries.length - 1] : null;
       const ivr5dAgo = ivrSeries.length >= 5 ? ivrSeries[ivrSeries.length - 5] : null;
       const ivPercentile5dAgo = ivPercentileSeries.length >= 5 ? ivPercentileSeries[ivPercentileSeries.length - 5] : null;
@@ -1353,6 +1788,7 @@ export class RecommendationsService {
           ivPercentile5dAgo,
           ivSeries,
           vix5dPct,
+          ideaThreshold: dynamicIdeaThreshold,
         });
         row.metrics.vix = Number.isFinite(vixNow) ? Number(vixNow.toFixed(2)) : null;
         if (
@@ -1377,6 +1813,19 @@ export class RecommendationsService {
         }
       }
     }
+
+    const expansionCount = signalVolshockRows.filter((row) => safeNum(row.volshock, 0) >= 0.75).length;
+    const contractionCount = signalVolshockRows.filter((row) => safeNum(row.volshock, 0) <= -0.75).length;
+    const signalCount = signalVolshockRows.length || 1;
+    const expansionPct = expansionCount / signalCount;
+    const contractionPct = contractionCount / signalCount;
+    const neutralPct = Math.max(0, 1 - expansionPct - contractionPct);
+    const topAbs = [...signalVolshockRows]
+      .map((row) => safeNum(row.abs_volshock, 0))
+      .sort((a, b) => b - a)
+      .slice(0, 10);
+    const intensity = safeNum(mean(topAbs), 0);
+    const marketEvent = marketEventState(vixMoveProxyPct, expansionPct, intensity);
 
     const gatePassed = candidates.filter((row) => row.gates?.passed);
     const layeredBreadthCount = signals.filter((row) => {
@@ -1494,7 +1943,7 @@ export class RecommendationsService {
       portfolioContext,
       marketContext,
     });
-    const topIdeas = (llmTop || deterministicTop).slice(0, MAX_IDEAS).map((row, idx) => ({
+    const mapIdeaRow = (row, idx = 0) => ({
       rank: idx + 1,
       ...row,
       strategyType: row.strategyType || strategyTypeFromStrategy(row.strategy),
@@ -1502,7 +1951,82 @@ export class RecommendationsService {
       reason_1l: row.reasonOneLiner || row.reason_1l || defaultExplanation(row),
       driversTop: row.driversTop || driverRankingFromContrib(row?.explain?.contributions || {}),
       confidence: String(row.confidence || "medium").toLowerCase(),
-    }));
+    });
+    let topIdeas = (llmTop || deterministicTop).slice(0, MAX_IDEAS).map((row, idx) => mapIdeaRow(row, idx));
+
+    const directionalMeaningful = Number.isFinite(deltaEnvelope) && deltaEnvelope > 0
+      ? Math.abs(netDelta) >= (deltaEnvelope * 0.35)
+      : Math.abs(netDelta) >= 8;
+    const nearMissRangeMin = marketEvent === "BROAD_VOL_EXPANSION" || marketEvent === "PANIC_SHOCK" ? 0.4 : 0.45;
+    const nearMissSource = sortByDeterministicRank(
+      [...candidates, ...gateFailedCandidates]
+        .filter((row) => {
+          const absShock = Math.abs(safeNum(row?.metrics?.volshock, 0));
+          return absShock >= nearMissRangeMin && absShock < 0.75;
+        })
+        .map((row) => {
+          const liquidityBoost = row.liquidityTier === "A" ? 1 : row.liquidityTier === "B" ? 0.7 : 0.4;
+          const strategyFitBoost = (normalizedIntent === "all" || normalizedIntent === String(row.strategyType || "").toLowerCase()) ? 1 : 0.6;
+          const candidateScore = (0.55 * Math.abs(safeNum(row?.metrics?.volshock, 0))) + (0.30 * liquidityBoost) + (0.15 * strategyFitBoost);
+          return {
+            symbol: row.symbol,
+            strategy: row.strategy,
+            dte: row.dte,
+            volshock: safeNum(row?.metrics?.volshock, 0),
+            candidate_score: Number(candidateScore.toFixed(4)),
+            liquidity_tier: row.liquidityTier,
+            reason: row.reasonOneLiner || defaultExplanation(row),
+          };
+        })
+        .sort((a, b) => {
+          if (b.candidate_score !== a.candidate_score) return b.candidate_score - a.candidate_score;
+          return String(a.symbol || "").localeCompare(String(b.symbol || ""));
+        }),
+      this.universeOrderMap
+    );
+    const nearMissRows = [];
+    const seenNearMiss = new Set();
+    for (const row of nearMissSource) {
+      const key = String(row.symbol || "").toUpperCase();
+      if (seenNearMiss.has(key)) continue;
+      seenNearMiss.add(key);
+      nearMissRows.push(row);
+      if (nearMissRows.length >= 5) break;
+    }
+
+    if (!topIdeas.length && marketEvent === "VIX_ONLY_SPIKE") {
+      if (directionalMeaningful) {
+        const hedge = sortByDeterministicRank(
+          [...candidates, ...gateFailedCandidates].filter((row) => String(row.strategyType || "").toLowerCase() === "hedge" && !row.hard_blocked),
+          this.universeOrderMap
+        )[0];
+        if (hedge) {
+          topIdeas = [mapIdeaRow({
+            ...hedge,
+            confidence: "medium",
+            reasonOneLiner: hedge.reasonOneLiner || "VIX moved while portfolio has directional exposure; hedge candidate prioritized.",
+            reason_1l: hedge.reasonOneLiner || "VIX moved while portfolio has directional exposure; hedge candidate prioritized.",
+            why_now: "VIX-only spike with material portfolio direction. Hedge shown by bridge rule.",
+          }, 0)];
+        }
+      }
+    }
+
+    if (!topIdeas.length && (marketEvent === "BROAD_VOL_EXPANSION" || marketEvent === "PANIC_SHOCK")) {
+      const broadRows = sortByDeterministicRank(
+        candidates.filter((row) => Math.abs(safeNum(row?.metrics?.volshock, 0)) >= dynamicIdeaThreshold && !row.hard_blocked),
+        this.universeOrderMap
+      );
+      if (broadRows.length) {
+        const selected = marketEvent === "PANIC_SHOCK"
+          ? [
+              ...broadRows.filter((row) => String(row.strategyType || "").toLowerCase() === "hedge").slice(0, 1),
+              ...broadRows.filter((row) => String(row.strategyType || "").toLowerCase() !== "hedge").slice(0, 4),
+            ]
+          : broadRows.slice(0, 2);
+        topIdeas = selected.slice(0, MAX_IDEAS).map((row, idx) => mapIdeaRow(row, idx));
+      }
+    }
 
     const signalStrength = topIdeas.length
       ? (topIdeas.some((row) => safeNum(row.edgeScore, 0) >= 80) ? "HIGH" : "BUILDING")
@@ -1556,6 +2080,8 @@ export class RecommendationsService {
         directional: 0,
         hedge: 0,
       },
+      watchlist_near_threshold: nearMissRows,
+      market_event_state: marketEvent,
     };
     const radarCounts = { income: 0, neutral: 0, directional: 0, hedge: 0 };
     gatePassed.forEach((row) => {
@@ -1587,7 +2113,15 @@ export class RecommendationsService {
     let emptyStateHeadline = "No high-quality IV dislocations today.";
     let emptyStateSubhead = "System prefers patience over forcing trades.";
     if (!topIdeas.length) {
-      if (Number.isFinite(vix5dPct) && (vix5dPct * 100) > 3) {
+      if (marketEvent === "VIX_ONLY_SPIKE") {
+        emptyStateTier = "mild_expansion";
+        emptyStateHeadline = "VIX moved, but single-name IV repricing is narrow.";
+        emptyStateSubhead = "Monitoring nearest setups without forcing trades.";
+      } else if (marketEvent === "BROAD_VOL_EXPANSION") {
+        emptyStateTier = "building";
+        emptyStateHeadline = "Breadth expanded, but setups are still below quality filters.";
+        emptyStateSubhead = "Monitoring near-threshold candidates.";
+      } else if (Number.isFinite(vix5dPct) && (vix5dPct * 100) > 3) {
         emptyStateTier = "mild_expansion";
         emptyStateHeadline = "Broad volatility expanding.";
         emptyStateSubhead = "Monitoring for single-name IV dislocations.";
@@ -1625,7 +2159,13 @@ export class RecommendationsService {
       },
       market_context: {
         ...marketContext,
+        market_event_state: marketEvent,
         dispersion_ratio: Number(safeNum(dispersionRatio, 0).toFixed(4)),
+        expansion_pct: Number(expansionPct.toFixed(4)),
+        contraction_pct: Number(contractionPct.toFixed(4)),
+        neutral_pct: Number(neutralPct.toFixed(4)),
+        intensity: Number(intensity.toFixed(4)),
+        dynamic_idea_threshold: Number(dynamicIdeaThreshold.toFixed(2)),
         contraction_fallback_active: contractionFallbackActive,
         signal_strength: signalStrength,
         iv_expansion_breadth_pct: Number(ivExpansionBreadthPct.toFixed(4)),

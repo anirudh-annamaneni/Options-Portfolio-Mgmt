@@ -55,12 +55,13 @@ const GREEKS_STALE_MIN = Number(process.env.GREEKS_STALE_MIN || 5);
 const ORDERS_STALE_SEC = Number(process.env.ORDERS_STALE_SEC || 20);
 const recommendationsService = new RecommendationsService({ storePath: RECOMMENDER_STORE_PATH });
 const marketRegimeService = new MarketRegimeService({ statePath: MARKET_REGIME_STATE_PATH, symbol: "SPY" });
-const MARKET_TAPE_DEFAULT_SYMBOLS = ["SPX", "NDX", "GLD", "IBIT"];
+const MARKET_TAPE_DEFAULT_SYMBOLS = ["SPX", "NDX", "VIX", "GLD", "IBIT"];
 const MARKET_TAPE_DEMO_ITEMS = [
-  { symbol: "SPX", label: "SPX", name: "S&P 500", last: 6895.63, priorClose: 6841.0, pctChange: 0.8, source: "demo" },
-  { symbol: "NDX", label: "NDX", name: "Nasdaq 100", last: 21540.12, priorClose: 21410.44, pctChange: 0.61, source: "demo" },
-  { symbol: "GLD", label: "GLD", name: "SPDR Gold Shares", last: 189.42, priorClose: 188.1, pctChange: 0.7, source: "demo" },
-  { symbol: "IBIT", label: "IBIT", name: "iShares Bitcoin Trust", last: 58.14, priorClose: 56.68, pctChange: 2.58, source: "demo" },
+  { symbol: "SPX", label: "S&P 500", name: "S&P 500", last: 6895.63, priorClose: 6841.0, pctChange: 0.8, source: "demo" },
+  { symbol: "NDX", label: "Nasdaq", name: "Nasdaq 100", last: 21540.12, priorClose: 21410.44, pctChange: 0.61, source: "demo" },
+  { symbol: "VIX", label: "VIX", name: "CBOE Volatility Index", last: 17.84, priorClose: 17.2, pctChange: 3.72, source: "demo" },
+  { symbol: "GLD", label: "GOLD", name: "SPDR Gold Shares", last: 189.42, priorClose: 188.1, pctChange: 0.7, source: "demo" },
+  { symbol: "IBIT", label: "Bitcoin", name: "iShares Bitcoin Trust", last: 58.14, priorClose: 56.68, pctChange: 2.58, source: "demo" },
 ];
 let marketTapeCache = {
   key: "",
@@ -216,6 +217,7 @@ function normalizeMarketTapeSymbol(raw = "") {
   const text = String(raw || "").trim().toUpperCase();
   if (!text) return "";
   if (text === "BTC" || text === "BTCUSD" || text === "XBTUSD" || text === "BTC/USD") return "IBIT";
+  if (text === "BITCOIN") return "IBIT";
   return text;
 }
 
@@ -231,7 +233,10 @@ function parseMarketTapeSymbols(rawSymbols) {
 
 function marketTapeLabel(symbol) {
   const upper = String(symbol || "").toUpperCase();
-  if (upper === "IBIT") return "IBIT";
+  if (upper === "SPX") return "S&P 500";
+  if (upper === "NDX") return "Nasdaq";
+  if (upper === "GLD") return "GOLD";
+  if (upper === "IBIT") return "Bitcoin";
   return upper;
 }
 
@@ -239,8 +244,9 @@ function marketTapeName(symbol) {
   const upper = String(symbol || "").toUpperCase();
   if (upper === "SPX") return "S&P 500";
   if (upper === "NDX") return "Nasdaq 100";
+  if (upper === "VIX") return "CBOE Volatility Index";
   if (upper === "GLD") return "SPDR Gold Shares";
-  if (upper === "IBIT") return "iShares Bitcoin Trust";
+  if (upper === "IBIT") return "Bitcoin (IBIT)";
   return upper;
 }
 
@@ -251,6 +257,7 @@ function matchMarketTapeDetails(symbol) {
   if (symbol === "IBIT") aliases.push("IBIT");
   if (symbol === "SPX") aliases.push(".SPX", "$SPX");
   if (symbol === "NDX") aliases.push(".NDX", "$NDX");
+  if (symbol === "VIX") aliases.push(".VIX", "$VIX", "VIX");
   for (const alias of aliases) {
     const byAlias = liveQuoteStream.getQuoteDetails(alias);
     if (byAlias) return byAlias;
@@ -906,6 +913,22 @@ function parseRecommendationFilters(req) {
   };
 }
 
+function parseVolatilityBreadthFilters(req) {
+  const body = req?.body && typeof req.body === "object" ? req.body : {};
+  const query = req?.query && typeof req.query === "object" ? req.query : {};
+  const hideRaw = body.hideEarnings ?? body.hide_earnings ?? query.hideEarnings ?? query.hide_earnings ?? 1;
+  const includeCRaw = body.includeC ?? body.include_c_tier ?? query.includeC ?? query.include_c_tier ?? 0;
+  const forceRaw = body.force ?? query.force ?? 0;
+  return {
+    tier: String(body.tier || query.tier || "A+B").toUpperCase(),
+    include_c_tier: includeCRaw === true || String(includeCRaw).toLowerCase() === "true" || String(includeCRaw) === "1",
+    hide_earnings: !(hideRaw === false || String(hideRaw).toLowerCase() === "false" || String(hideRaw) === "0"),
+    group: String(body.group || query.group || "all"),
+    order_mode: String(body.order_mode || body.orderMode || query.order_mode || query.orderMode || "group").toLowerCase(),
+    force: forceRaw === true || String(forceRaw).toLowerCase() === "true" || String(forceRaw) === "1",
+  };
+}
+
 function buildRecommendationFailure({ mode, filters, reason, fetchState = "FAILED", errors = [] }) {
   return {
     generated_at: new Date().toISOString(),
@@ -1122,6 +1145,61 @@ app.get("/api/market/signals", async (req, res) => {
       rejections: [],
       stale: true,
       errors: [normalized],
+    });
+  }
+});
+
+app.get("/api/volatility-breadth", async (req, res) => {
+  const mode = normalizeMode(req.query.mode);
+  const filters = parseVolatilityBreadthFilters(req);
+  try {
+    if (mode === "demo") {
+      const payload = await recommendationsService.generateVolatilityBreadth({
+        mode: "demo",
+        filters,
+        force: filters.force,
+      });
+      return res.json(payload);
+    }
+    const client = new TastytradeClient();
+    await client.authenticate();
+    const payload = await recommendationsService.generateVolatilityBreadth({
+      mode: "live",
+      client,
+      filters,
+      force: filters.force,
+    });
+    return res.json(payload);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return res.status(200).json({
+      generated_at: new Date().toISOString(),
+      data_source: mode.toUpperCase(),
+      metadata: {
+        universe: "monitored",
+        tier: filters.tier,
+        include_c_tier: filters.include_c_tier,
+        hide_earnings: filters.hide_earnings,
+        group_filter: filters.group,
+        order_mode: filters.order_mode,
+        count: 0,
+      },
+      summary: {
+        regime: "NORMAL",
+        event_state: "NONE",
+        expansion_pct: 0,
+        contraction_pct: 0,
+        neutral_pct: 1,
+        expansion_count: 0,
+        contraction_count: 0,
+        intensity: 0,
+        vix_change_1d_pct: null,
+        spy_change_1d_pct: null,
+      },
+      group_summaries: [],
+      tiles: [],
+      footer: "Breadth is quiet. No need to force trades.",
+      errors: [normalizeAuthError(message)],
     });
   }
 });
