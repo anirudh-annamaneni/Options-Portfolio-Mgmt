@@ -55,12 +55,12 @@ const GREEKS_STALE_MIN = Number(process.env.GREEKS_STALE_MIN || 5);
 const ORDERS_STALE_SEC = Number(process.env.ORDERS_STALE_SEC || 20);
 const recommendationsService = new RecommendationsService({ storePath: RECOMMENDER_STORE_PATH });
 const marketRegimeService = new MarketRegimeService({ statePath: MARKET_REGIME_STATE_PATH, symbol: "SPY" });
-const MARKET_TAPE_DEFAULT_SYMBOLS = ["SPX", "NDX", "GLD", "BTC/USD"];
+const MARKET_TAPE_DEFAULT_SYMBOLS = ["SPX", "NDX", "GLD", "IBIT"];
 const MARKET_TAPE_DEMO_ITEMS = [
   { symbol: "SPX", label: "SPX", name: "S&P 500", last: 6895.63, priorClose: 6841.0, pctChange: 0.8, source: "demo" },
   { symbol: "NDX", label: "NDX", name: "Nasdaq 100", last: 21540.12, priorClose: 21410.44, pctChange: 0.61, source: "demo" },
   { symbol: "GLD", label: "GLD", name: "SPDR Gold Shares", last: 189.42, priorClose: 188.1, pctChange: 0.7, source: "demo" },
-  { symbol: "BTC/USD", label: "BTC/USD", name: "Bitcoin", last: 66761.44, priorClose: 66097.13, pctChange: 1.0, source: "demo" },
+  { symbol: "IBIT", label: "IBIT", name: "iShares Bitcoin Trust", last: 58.14, priorClose: 56.68, pctChange: 2.58, source: "demo" },
 ];
 let marketTapeCache = {
   key: "",
@@ -215,7 +215,7 @@ function marketTapeTtlSeconds(now = new Date()) {
 function normalizeMarketTapeSymbol(raw = "") {
   const text = String(raw || "").trim().toUpperCase();
   if (!text) return "";
-  if (text === "BTC" || text === "BTCUSD" || text === "XBTUSD") return "BTC/USD";
+  if (text === "BTC" || text === "BTCUSD" || text === "XBTUSD" || text === "BTC/USD") return "IBIT";
   return text;
 }
 
@@ -231,7 +231,7 @@ function parseMarketTapeSymbols(rawSymbols) {
 
 function marketTapeLabel(symbol) {
   const upper = String(symbol || "").toUpperCase();
-  if (upper === "BTC/USD") return "BTC/USD";
+  if (upper === "IBIT") return "IBIT";
   return upper;
 }
 
@@ -240,7 +240,7 @@ function marketTapeName(symbol) {
   if (upper === "SPX") return "S&P 500";
   if (upper === "NDX") return "Nasdaq 100";
   if (upper === "GLD") return "SPDR Gold Shares";
-  if (upper === "BTC/USD") return "Bitcoin";
+  if (upper === "IBIT") return "iShares Bitcoin Trust";
   return upper;
 }
 
@@ -248,7 +248,7 @@ function matchMarketTapeDetails(symbol) {
   const details = liveQuoteStream.getQuoteDetails(symbol);
   if (details) return details;
   const aliases = [];
-  if (symbol === "BTC/USD") aliases.push("BTCUSD", "BTC/USD:CXTALP");
+  if (symbol === "IBIT") aliases.push("IBIT");
   if (symbol === "SPX") aliases.push(".SPX", "$SPX");
   if (symbol === "NDX") aliases.push(".NDX", "$NDX");
   for (const alias of aliases) {

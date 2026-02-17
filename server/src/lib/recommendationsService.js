@@ -36,6 +36,11 @@ const CONTRACTION_FALLBACK_MIN_EDGE_SCORE = Number(process.env.RECOMMENDER_CONTR
 const CONTRACTION_FALLBACK_MIN_LIQUIDITY_SCORE = Number(process.env.RECOMMENDER_CONTRACTION_FALLBACK_MIN_LIQUIDITY_SCORE || 75);
 const CONTRACTION_BROAD_IV_STABLE_MAX = Number(process.env.RECOMMENDER_CONTRACTION_BROAD_IV_STABLE_MAX || 2.5);
 const CONTRACTION_VIX_TRIGGER_PCT = Number(process.env.RECOMMENDER_CONTRACTION_VIX_TRIGGER_PCT || Math.max(4, VIX_MILD_EXPANSION_PCT - 2));
+const LAYERED_IVR_TRIGGER_MIN = Number(process.env.RECOMMENDER_LAYERED_IVR_TRIGGER_MIN || 35);
+const LAYERED_IV_5D_TRIGGER_MIN = Number(process.env.RECOMMENDER_LAYERED_IV_5D_TRIGGER_MIN || 5);
+const LAYERED_IV20_PERCENTILE_TRIGGER_MIN = Number(process.env.RECOMMENDER_LAYERED_IV20_PERCENTILE_TRIGGER_MIN || 65);
+const LAYERED_VIX_DAY_TRIGGER_PCT = Number(process.env.RECOMMENDER_LAYERED_VIX_DAY_TRIGGER_PCT || 4);
+const LAYERED_STOCK_IV_DAY_TRIGGER_PCT = Number(process.env.RECOMMENDER_LAYERED_STOCK_IV_DAY_TRIGGER_PCT || 3);
 
 const LIQUIDITY_MIN_BY_TIER = {
   A: 60,
@@ -557,7 +562,10 @@ function buildCandidate({
       ? ivPercentileNow - ivPercentile5dAgo
       : null;
   const ivNow = safeNum(signal.iv_now, null);
+  const iv1dAgo = (ivSeries || []).length >= 1 ? safeNum((ivSeries || [])[ivSeries.length - 1], null) : null;
+  const ivNow1dPct = Number.isFinite(ivNow) && Number.isFinite(iv1dAgo) && iv1dAgo > 0 ? ((ivNow / iv1dAgo) - 1) : null;
   const iv20dAvg = safeNum(mean((ivSeries || []).slice(-20)), null);
+  const iv20dPercentile = percentileRank(ivNow, (ivSeries || []).slice(-20));
   const zIv = zScore(ivNow, (ivSeries || []).slice(-252));
   const spreadPctAtm = safeNum(signal.spread_pct_atm, null);
   const oiRankAtm = safeNum(signal.oi_rank_atm, null);
@@ -575,6 +583,17 @@ function buildCandidate({
     Number.isFinite(ivr) &&
     ivr >= IVR_MIN_FOR_IDEA &&
     ivExpansionScore >= IV_EXPANSION_SCORE_MIN;
+  const layeredIvTriggerPass = Boolean(
+    (Number.isFinite(ivr) && ivr >= LAYERED_IVR_TRIGGER_MIN) ||
+    (Number.isFinite(deltaIvr5d) && deltaIvr5d >= LAYERED_IV_5D_TRIGGER_MIN) ||
+    (Number.isFinite(iv20dPercentile) && (iv20dPercentile * 100) >= LAYERED_IV20_PERCENTILE_TRIGGER_MIN) ||
+    (
+      Number.isFinite(vix5dPct) &&
+      (vix5dPct * 100) >= LAYERED_VIX_DAY_TRIGGER_PCT &&
+      Number.isFinite(ivNow1dPct) &&
+      (ivNow1dPct * 100) >= LAYERED_STOCK_IV_DAY_TRIGGER_PCT
+    )
+  );
 
   const dispersionPass = safeNum(dispersionRatio, 0) >= safeNum(dispersionGateMin, DISPERSION_SOFT_MIN);
 
@@ -618,9 +637,8 @@ function buildCandidate({
   const sLiqPass = sLiq >= effectiveSLiqMin;
 
   const dislocationPass =
-    ivExpansionPass &&
-    dispersionPass &&
-    ((Number.isFinite(deltaIvr5d) && deltaIvr5d >= IVR_DISLOCATION_MIN) || (Number.isFinite(zIv) && zIv >= ZIV_DISLOCATION_MIN) || sVolPass);
+    layeredIvTriggerPass &&
+    (dispersionPass || sVolPass || ivExpansionPass || (Number.isFinite(zIv) && zIv >= ZIV_DISLOCATION_MIN));
   const oiGatePass = !Number.isFinite(oiRankAtm) || oiRankAtm >= LIQUIDITY_MIN_OI_RANK;
   const spreadGatePass = !Number.isFinite(spreadPctAtm) || spreadPctAtm <= LIQUIDITY_MAX_SPREAD_PCT;
   const liquidityPass = signal.liquidity_pass && sLiqPass && oiGatePass && spreadGatePass;
@@ -661,6 +679,7 @@ function buildCandidate({
   const driversTop = driverRankingFromContrib(contributions);
   const warnings = [];
   if (!ivExpansionPass) warnings.push(`IV expansion score ${ivExpansionScore.toFixed(2)} below ${IV_EXPANSION_SCORE_MIN.toFixed(1)} or IVR below ${IVR_MIN_FOR_IDEA}`);
+  if (!layeredIvTriggerPass) warnings.push(`Layered IV trigger not met (IVR ≥ ${LAYERED_IVR_TRIGGER_MIN} or 5D IV ≥ +${LAYERED_IV_5D_TRIGGER_MIN} or IV percentile ≥ ${LAYERED_IV20_PERCENTILE_TRIGGER_MIN} or VIX + stock IV day trigger).`);
   if (!dispersionPass) warnings.push(`Dispersion ratio ${safeNum(dispersionRatio, 0).toFixed(2)} below ${safeNum(dispersionGateMin, DISPERSION_SOFT_MIN).toFixed(2)}`);
   if (!sVolPass) warnings.push(`Vol dislocation score ${sVol.toFixed(1)} below ${sVolMinGate}`);
   if (!dislocationPass) warnings.push(`Signal quality below dislocation gate (ΔIVR / zIV / dispersion)`);
@@ -684,7 +703,9 @@ function buildCandidate({
     deltaIvr1d: Number.isFinite(deltaIvr1d) ? Number(deltaIvr1d.toFixed(2)) : null,
     deltaIvr5d: Number.isFinite(deltaIvr5d) ? Number(deltaIvr5d.toFixed(2)) : null,
     ivPercentile: Number.isFinite(ivPercentileNow) ? Number(ivPercentileNow.toFixed(2)) : null,
+    iv20dPercentile: Number.isFinite(iv20dPercentile) ? Number((iv20dPercentile * 100).toFixed(2)) : null,
     ivPercentileShift: Number.isFinite(ivPercentileShift) ? Number(ivPercentileShift.toFixed(2)) : null,
+    ivNow1dPct: Number.isFinite(ivNow1dPct) ? Number((ivNow1dPct * 100).toFixed(2)) : null,
     ivExpansionScore: Number(ivExpansionScore.toFixed(3)),
     zIv: Number.isFinite(zIv) ? Number(zIv.toFixed(3)) : null,
     iv: Number.isFinite(ivNow) ? Number(ivNow.toFixed(3)) : null,
@@ -708,6 +729,7 @@ function buildCandidate({
     deltaEnvelope: deltaEnvelope,
     deltaEnvelopeUtilization: Number.isFinite(deltaEnvelopeUtilization) ? Number(deltaEnvelopeUtilization.toFixed(4)) : null,
     riskAccelerationForecast2d: Number(riskAccelerationForecast2d.toFixed(4)),
+    layeredIvTriggerPass,
   };
 
   const candidate = {
@@ -1079,15 +1101,27 @@ export class RecommendationsService {
         vix_5d_pct: 0.1,
         volatility_regime: "NORMAL",
         iv_expansion_threshold_ivr_5d: IVR_DISLOCATION_MIN,
+        signal_strength: "BUILDING",
+        iv_expansion_breadth_pct: 0.18,
+        empty_state_tier: "mild_expansion",
+        empty_state_headline: "Broad volatility expanding.",
+        empty_state_subhead: "Monitoring for single-name IV dislocations.",
         dispersion_ratio: 0.64,
         vix_thresholds_pct: {
           mild: VIX_MILD_EXPANSION_PCT,
           shock: VIX_SHOCK_EXPANSION_PCT,
           panic: VIX_PANIC_EXPANSION_PCT,
         },
+        layered_thresholds: {
+          ivr_min: LAYERED_IVR_TRIGGER_MIN,
+          iv_5d_change_min: LAYERED_IV_5D_TRIGGER_MIN,
+          iv20_percentile_min: LAYERED_IV20_PERCENTILE_TRIGGER_MIN,
+          vix_day_trigger_pct: LAYERED_VIX_DAY_TRIGGER_PCT,
+          stock_iv_day_trigger_pct: LAYERED_STOCK_IV_DAY_TRIGGER_PCT,
+        },
         lines: [
           "Broad IV stable across large caps",
-          "No single-name > +10 IVR expansion",
+          `Layered trigger active (IVR ≥ ${LAYERED_IVR_TRIGGER_MIN} or 5D IV ≥ +${LAYERED_IV_5D_TRIGGER_MIN})`,
           "VIX flat",
           "Dispersion ratio 0.64 (soft ≥ 0.50)",
         ],
@@ -1123,6 +1157,14 @@ export class RecommendationsService {
         passed_quality_threshold: 1,
         returned: topIdeas.length,
         minor_spikes_filtered: 0,
+        signal_strength: "BUILDING",
+        iv_expansion_breadth_pct: 0.18,
+        opportunity_radar: {
+          income: 1,
+          neutral: 0.8,
+          directional: 0.4,
+          hedge: 0.2,
+        },
       },
       idea_streak: {
         today_count: topIdeas.length,
@@ -1337,6 +1379,24 @@ export class RecommendationsService {
     }
 
     const gatePassed = candidates.filter((row) => row.gates?.passed);
+    const layeredBreadthCount = signals.filter((row) => {
+      const ivrNow = safeNum(row.ivr, null);
+      const iv5d = safeNum(row.implied_volatility_index_5_day_change, null);
+      const ivPct = safeNum(row.iv_percentile, null);
+      const ivNowPct5d = safeNum(row.iv_change_pct, null);
+      return (
+        (Number.isFinite(ivrNow) && ivrNow >= LAYERED_IVR_TRIGGER_MIN) ||
+        (Number.isFinite(iv5d) && iv5d >= LAYERED_IV_5D_TRIGGER_MIN) ||
+        (Number.isFinite(ivPct) && ivPct >= LAYERED_IV20_PERCENTILE_TRIGGER_MIN) ||
+        (
+          Number.isFinite(vix5dPct) &&
+          (vix5dPct * 100) >= LAYERED_VIX_DAY_TRIGGER_PCT &&
+          Number.isFinite(ivNowPct5d) &&
+          (ivNowPct5d * 100) >= LAYERED_STOCK_IV_DAY_TRIGGER_PCT
+        )
+      );
+    }).length;
+    const ivExpansionBreadthPct = signals.length ? (layeredBreadthCount / signals.length) : 0;
     const dispersionSoftRef = sensitivityMode === "active" ? DISPERSION_ACTIVE_MIN : DISPERSION_SOFT_MIN;
     const dispersionEdgeMin = dispersionRatio >= 0.6
       ? DISPERSION_EDGE_MIN_BASE
@@ -1444,6 +1504,10 @@ export class RecommendationsService {
       confidence: String(row.confidence || "medium").toLowerCase(),
     }));
 
+    const signalStrength = topIdeas.length
+      ? (topIdeas.some((row) => safeNum(row.edgeScore, 0) >= 80) ? "HIGH" : "BUILDING")
+      : ((Number.isFinite(vix5dPct) && (vix5dPct * 100) >= 3) || ivExpansionBreadthPct >= 0.08 ? "BUILDING" : "LOW");
+
     for (const row of topIdeas) {
       const key = String(row.symbol || "").toUpperCase();
       store.shown_history[key] = {
@@ -1464,9 +1528,9 @@ export class RecommendationsService {
       Number.isFinite(avgLargeCapAbsIvChange) && avgLargeCapAbsIvChange <= 2.5
         ? "Broad IV stable across large caps"
         : "Broad IV elevated across large caps",
-      Number.isFinite(maxDeltaIvr) && maxDeltaIvr > 10
+      Number.isFinite(maxDeltaIvr) && maxDeltaIvr >= LAYERED_IV_5D_TRIGGER_MIN
         ? `Single-name IVR expansion detected (max +${Math.round(maxDeltaIvr)})`
-        : "No single-name > +10 IVR expansion",
+        : `No single-name > +${LAYERED_IV_5D_TRIGGER_MIN} IVR expansion`,
       vixContext,
       `Dispersion ratio ${safeNum(dispersionRatio, 0).toFixed(2)} (soft ≥ ${safeNum(dispersionGateMin, DISPERSION_SOFT_MIN).toFixed(2)})`,
     ];
@@ -1484,6 +1548,26 @@ export class RecommendationsService {
       contraction_fallback_selected: fallbackSelected.length,
       suppressed_recent: historySuppressed.length,
       suppressed_ticker_cap: tickerSuppressed.length,
+      iv_expansion_breadth_pct: Number(ivExpansionBreadthPct.toFixed(4)),
+      signal_strength: signalStrength,
+      opportunity_radar: {
+        income: 0,
+        neutral: 0,
+        directional: 0,
+        hedge: 0,
+      },
+    };
+    const radarCounts = { income: 0, neutral: 0, directional: 0, hedge: 0 };
+    gatePassed.forEach((row) => {
+      const key = String(row.strategyType || "").toLowerCase();
+      if (Object.prototype.hasOwnProperty.call(radarCounts, key)) radarCounts[key] += 1;
+    });
+    const radarMax = Math.max(1, ...Object.values(radarCounts));
+    scannerSummary.opportunity_radar = {
+      income: Number((radarCounts.income / radarMax).toFixed(3)),
+      neutral: Number((radarCounts.neutral / radarMax).toFixed(3)),
+      directional: Number((radarCounts.directional / radarMax).toFixed(3)),
+      hedge: Number((radarCounts.hedge / radarMax).toFixed(3)),
     };
 
     const recentWithCurrent = [
@@ -1499,9 +1583,21 @@ export class RecommendationsService {
     };
 
     const notes = [];
+    let emptyStateTier = "quiet";
+    let emptyStateHeadline = "No high-quality IV dislocations today.";
+    let emptyStateSubhead = "System prefers patience over forcing trades.";
     if (!topIdeas.length) {
-      notes.push("No high-quality IV dislocations today.");
-      notes.push("System prefers patience over forcing trades.");
+      if (Number.isFinite(vix5dPct) && (vix5dPct * 100) > 3) {
+        emptyStateTier = "mild_expansion";
+        emptyStateHeadline = "Broad volatility expanding.";
+        emptyStateSubhead = "Monitoring for single-name IV dislocations.";
+      } else {
+        emptyStateTier = "quiet";
+        emptyStateHeadline = "Low volatility environment.";
+        emptyStateSubhead = "System prefers patience.";
+      }
+      notes.push(emptyStateHeadline);
+      notes.push(emptyStateSubhead);
       notes.push("Filters are strict: IV dislocation + liquidity + portfolio safety must all pass.");
     }
     if (fallbackSelected.length) {
@@ -1531,10 +1627,22 @@ export class RecommendationsService {
         ...marketContext,
         dispersion_ratio: Number(safeNum(dispersionRatio, 0).toFixed(4)),
         contraction_fallback_active: contractionFallbackActive,
+        signal_strength: signalStrength,
+        iv_expansion_breadth_pct: Number(ivExpansionBreadthPct.toFixed(4)),
+        empty_state_tier: emptyStateTier,
+        empty_state_headline: emptyStateHeadline,
+        empty_state_subhead: emptyStateSubhead,
         vix_thresholds_pct: {
           mild: VIX_MILD_EXPANSION_PCT,
           shock: VIX_SHOCK_EXPANSION_PCT,
           panic: VIX_PANIC_EXPANSION_PCT,
+        },
+        layered_thresholds: {
+          ivr_min: LAYERED_IVR_TRIGGER_MIN,
+          iv_5d_change_min: LAYERED_IV_5D_TRIGGER_MIN,
+          iv20_percentile_min: LAYERED_IV20_PERCENTILE_TRIGGER_MIN,
+          vix_day_trigger_pct: LAYERED_VIX_DAY_TRIGGER_PCT,
+          stock_iv_day_trigger_pct: LAYERED_STOCK_IV_DAY_TRIGGER_PCT,
         },
         sensitivity_mode: sensitivityMode,
         lines: regimeContextLines,

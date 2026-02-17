@@ -5,7 +5,7 @@ import StatusBadge from "./components/StatusBadge.jsx";
 const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:8787";
 const DEMO_MODE_STORAGE_KEY = "portfolioHealth_demoMode";
 const LIVE_REFRESH_INTERVAL_MS = 15000;
-const MARKET_TAPE_DEFAULT_SYMBOLS = ["SPX", "NDX", "GLD", "BTC/USD"];
+const MARKET_TAPE_DEFAULT_SYMBOLS = ["SPX", "NDX", "GLD", "IBIT"];
 
 function clamp(value, min = 0, max = 1) {
   if (!Number.isFinite(value)) return min;
@@ -52,6 +52,24 @@ function tapeTone(value) {
   if (n === null) return "na";
   if (Math.abs(n) < 0.05) return "flat";
   return n > 0 ? "up" : "down";
+}
+
+function tapeIntensityClass(value) {
+  const n = toFinite(value);
+  if (n === null) return "intensity-na";
+  const abs = Math.abs(n);
+  if (abs >= 3) return "intensity-strong";
+  if (abs >= 1.5) return "intensity-medium";
+  return "intensity-light";
+}
+
+function marketTapeEventTag(symbol, pctChange) {
+  const n = toFinite(pctChange);
+  if (n === null) return "";
+  const normalized = String(symbol || "").toUpperCase();
+  if (normalized === "SPX" && Math.abs(n) >= 1.5) return "Market Expansion";
+  if (normalized === "GLD" && n <= -3) return "Metal Shock";
+  return "";
 }
 
 function fmtClock(value) {
@@ -468,8 +486,19 @@ export default function App() {
   const ivThresholdLabel = Number.isFinite(Number(ideasData?.market_context?.iv_expansion_threshold_ivr_5d))
     ? `≥ +${Number(ideasData.market_context.iv_expansion_threshold_ivr_5d)} IVR / 5D`
     : "rule-based";
+  const layeredThresholds = ideasData?.market_context?.layered_thresholds || {};
+  const layeredThresholdLabel =
+    Number.isFinite(Number(layeredThresholds.ivr_min)) &&
+    Number.isFinite(Number(layeredThresholds.iv_5d_change_min))
+      ? `IVR ≥ ${Number(layeredThresholds.ivr_min)} or 5D IV ≥ +${Number(layeredThresholds.iv_5d_change_min)}`
+      : ivThresholdLabel;
   const ideasRejections = Array.isArray(ideasData?.rejections) ? ideasData.rejections : [];
   const ideasNotes = Array.isArray(ideasData?.notes) ? ideasData.notes : [];
+  const signalStrength = String(ideasData?.market_context?.signal_strength || scannerSummary.signal_strength || "LOW").toUpperCase();
+  const ivExpansionBreadthPct = toFinite(ideasData?.market_context?.iv_expansion_breadth_pct ?? scannerSummary.iv_expansion_breadth_pct);
+  const ideasEmptyHeadline = String(ideasData?.market_context?.empty_state_headline || ideasNotes[0] || "No high-quality IV dislocations today.");
+  const ideasEmptySubhead = String(ideasData?.market_context?.empty_state_subhead || ideasNotes[1] || "System prefers patience over forcing trades.");
+  const opportunityRadar = scannerSummary.opportunity_radar || {};
   const ideaStreak = ideasData?.idea_streak || {};
   const ideasTodayCount = Number.isFinite(Number(ideaStreak.today_count)) ? Number(ideaStreak.today_count) : ideasTop.length;
   const streakLookbackDays = Number.isFinite(Number(ideaStreak.lookback_days)) ? Number(ideaStreak.lookback_days) : 5;
@@ -961,8 +990,11 @@ export default function App() {
         <div className="market-tape-strip">
           {marketTapeCards.map((item) => {
             const tone = tapeTone(item.pctChange);
+            const intensity = tapeIntensityClass(item.pctChange);
             const stale = item.stale || marketTapeGlobalStale;
             const noData = item.pctChange === null || item.status === "unavailable";
+            const eventTag = marketTapeEventTag(item.symbol, item.pctChange);
+            const ibitBoost = String(item.symbol || "").toUpperCase() === "IBIT" && toFinite(item.pctChange) !== null && toFinite(item.pctChange) > 2;
             const tooltip = [
               `Last: ${fmtTapeNum(item.last)}`,
               `Prior close: ${fmtTapeNum(item.priorClose)}`,
@@ -972,15 +1004,17 @@ export default function App() {
             return (
               <article
                 key={item.symbol}
-                className={`metric-card market-tape-card ${noData ? "unavailable" : ""} ${showTapeSkeleton ? "loading" : ""}`}
+                className={`metric-card market-tape-card ${intensity} ${noData ? "unavailable" : ""} ${showTapeSkeleton ? "loading" : ""}`}
                 title={tooltip}
               >
                 <p className="metric-label market-tape-label">
                   {item.label}
+                  {ibitBoost ? <span className="market-tape-ibit-dot" title="IBIT moved > 2% today">●</span> : null}
                   {stale ? <span className="market-tape-stale-dot" title="Data delayed">•</span> : null}
                 </p>
                 <p className={`metric-value market-tape-value tone-${tone}`}>{fmtDayChangePct(item.pctChange)}</p>
                 <p className="metric-helper">Today</p>
+                {eventTag ? <p className="market-tape-event-tag">{eventTag}</p> : null}
               </article>
             );
           })}
@@ -1079,7 +1113,7 @@ export default function App() {
                 </p>
                 <div className="trade-ideas-badges">
                   <span className="idea-chip">IV Regime: {String(ideasData?.market_context?.volatility_regime || "UNKNOWN").toUpperCase()}</span>
-                  <span className="idea-chip">IV Expansion Threshold: {ivThresholdLabel}</span>
+                  <span className="idea-chip">IV Expansion Threshold: {layeredThresholdLabel}</span>
                 </div>
               </div>
               <div className="trade-ideas-controls">
@@ -1152,6 +1186,26 @@ export default function App() {
             <p className="ideas-scanner-summary">
               Scanned {scannedNames ?? "N/A"} names · {minorSpikesFiltered ?? 0} minor spikes filtered · {passedQualityThreshold ?? 0} passed quality threshold
             </p>
+            <p className="ideas-scanner-summary">
+              Signal Strength: {signalStrength} · IV Expansion Breadth: {ivExpansionBreadthPct === null ? "N/A" : `${(ivExpansionBreadthPct * 100).toFixed(0)}% of universe`}
+            </p>
+            {(opportunityRadar && Object.keys(opportunityRadar).length) ? (
+              <div className="ideas-radar">
+                <div className="ideas-radar-row">
+                  <span>Opportunity Radar</span>
+                  <span>Income</span>
+                  <div className="ideas-radar-track"><span style={{ width: `${Math.round((toFinite(opportunityRadar.income) ?? 0) * 100)}%` }} /></div>
+                </div>
+                <div className="ideas-radar-row compact">
+                  <span>Neutral</span>
+                  <div className="ideas-radar-track"><span style={{ width: `${Math.round((toFinite(opportunityRadar.neutral) ?? 0) * 100)}%` }} /></div>
+                  <span>Directional</span>
+                  <div className="ideas-radar-track"><span style={{ width: `${Math.round((toFinite(opportunityRadar.directional) ?? 0) * 100)}%` }} /></div>
+                  <span>Hedge</span>
+                  <div className="ideas-radar-track"><span style={{ width: `${Math.round((toFinite(opportunityRadar.hedge) ?? 0) * 100)}%` }} /></div>
+                </div>
+              </div>
+            ) : null}
             {ideasError ? <p className="ideas-error">{summarizeError(ideasError, 220)}</p> : null}
 
             {ideasLoading ? (
@@ -1164,9 +1218,9 @@ export default function App() {
               noIdeaSignals ? (
                 <div className="ideas-empty">
                   <div className="ideas-empty-icon">◔</div>
-                  <p>No high-quality IV dislocations today.</p>
-                  <span>System prefers patience over forcing trades.</span>
-                  {ideasNotes.length ? <span>{ideasNotes[0]}</span> : null}
+                  <p>{ideasEmptyHeadline}</p>
+                  <span>{ideasEmptySubhead}</span>
+                  {ideasNotes.length > 2 ? <span>{ideasNotes[2]}</span> : null}
                 </div>
               ) : (
                 <div className="ideas-rows">
@@ -1502,7 +1556,7 @@ export default function App() {
               <article className={`panel empty-positions-card ${noPositionsCleanState ? "clean-slate" : ""}`}>
                 <div className="empty-positions-icon">🛡</div>
                 <h3>No open positions</h3>
-                <p>Your portfolio is currently flat. Risk exposure: None.</p>
+                <p>Portfolio flat. Capital available for high-IV deployment.</p>
                 <div className="empty-positions-metrics">
                   <span>Net Delta: {delta === null ? "N/A" : fmtSigned(delta, 1)}</span>
                   <span>BPR Used: {bprPct === null ? "N/A" : fmtPct(bprPct)}</span>
@@ -1535,11 +1589,8 @@ export default function App() {
 
             {flatGuardrailsMode ? (
               <div className="guardrails-summary">
-                <span><strong>Risk guardrails not applicable (no open positions).</strong></span>
-                <span><strong>BPR Used:</strong> {bprPct === null ? "N/A" : fmtPct(bprPct)}</span>
-                <span><strong>Account status:</strong> {hasTradingRestriction ? "Review required" : "Operational"}</span>
-                <span><strong>Volatility Regime:</strong> {volatilityRegimeDisplay}</span>
-                <span><strong>Suggested Mode:</strong> Conservative entry sizing</span>
+                <span><strong>No active risk exposure.</strong></span>
+                <span>Guardrails inactive until positions are opened.</span>
               </div>
             ) : (
               <div className="guardrails-summary">
@@ -1612,7 +1663,7 @@ export default function App() {
 
             <p className="guardrail-calm">
               {flatGuardrailsMode
-                ? "No open positions. Risk guardrails are not applicable."
+                ? "No active risk exposure. Guardrails inactive until positions are opened."
                 : failCount === 0 && watchCount === 0
                   ? "Portfolio operating inside defined risk boundaries."
                   : failCount === 0
