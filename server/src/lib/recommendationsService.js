@@ -35,6 +35,7 @@ const CONTRACTION_FALLBACK_MAX_IDEAS = Number(process.env.RECOMMENDER_CONTRACTIO
 const CONTRACTION_FALLBACK_MIN_EDGE_SCORE = Number(process.env.RECOMMENDER_CONTRACTION_FALLBACK_MIN_EDGE_SCORE || 60);
 const CONTRACTION_FALLBACK_MIN_LIQUIDITY_SCORE = Number(process.env.RECOMMENDER_CONTRACTION_FALLBACK_MIN_LIQUIDITY_SCORE || 75);
 const CONTRACTION_BROAD_IV_STABLE_MAX = Number(process.env.RECOMMENDER_CONTRACTION_BROAD_IV_STABLE_MAX || 2.5);
+const CONTRACTION_VIX_TRIGGER_PCT = Number(process.env.RECOMMENDER_CONTRACTION_VIX_TRIGGER_PCT || Math.max(4, VIX_MILD_EXPANSION_PCT - 2));
 
 const LIQUIDITY_MIN_BY_TIER = {
   A: 60,
@@ -227,16 +228,36 @@ function edgeTier(score) {
   return "HIDDEN";
 }
 
-function liquidityScoreFromMetric(metric, tier) {
+function liquidityScoreFromMetric(metric, tier, rankPopulation = []) {
   const rank = safeNum(metric?.["liquidity-rank"], null);
   const rating = safeNum(metric?.["liquidity-rating"], null);
   const rawLiquidity = safeNum(metric?.liquidity, null);
-  let score = 0;
-  if (Number.isFinite(rank)) score += clamp(rank / 100, 0, 1) * 60;
-  if (Number.isFinite(rating)) score += clamp(rating / 5, 0, 1) * 25;
-  if (Number.isFinite(rawLiquidity)) score += clamp(rawLiquidity / 10, 0, 1) * 15;
-  if (tier === "C") score -= 5;
-  return Math.round(clamp(score, 0, 100));
+  const rankNorm = Number.isFinite(rank)
+    ? rank > 10
+      ? clamp01(rank / 100)
+      : rankPopulation.length >= 5
+        ? percentileRank(rank, rankPopulation)
+        : lin01(rank, 0.05, 2.5)
+    : null;
+  const ratingNorm = Number.isFinite(rating) ? clamp01((rating - 1) / 4) : null;
+  const liquidityNorm = Number.isFinite(rawLiquidity)
+    ? rawLiquidity > 100
+      ? lin01(Math.log1p(rawLiquidity), Math.log(10), Math.log(100000))
+      : rawLiquidity > 10
+        ? clamp01(rawLiquidity / 100)
+        : clamp01(rawLiquidity / 10)
+    : null;
+
+  const components = [];
+  if (Number.isFinite(rankNorm)) components.push({ value: rankNorm, weight: 0.5 });
+  if (Number.isFinite(ratingNorm)) components.push({ value: ratingNorm, weight: 0.35 });
+  if (Number.isFinite(liquidityNorm)) components.push({ value: liquidityNorm, weight: 0.15 });
+  if (!components.length) return tier === "C" ? 45 : 55;
+
+  const weightTotal = components.reduce((acc, row) => acc + row.weight, 0);
+  const weighted = components.reduce((acc, row) => acc + (row.value * row.weight), 0) / weightTotal;
+  const tierBias = tier === "A" ? 8 : tier === "B" ? 2 : -6;
+  return Math.round(clamp((weighted * 100) + tierBias, 0, 100));
 }
 
 function ivrValue(metric) {
@@ -245,8 +266,8 @@ function ivrValue(metric) {
   return IVR_METHOD === "percentile" ? pct : rank;
 }
 
-function inferredSpreadPct(metric, liquidityScore = 0) {
-  const explicit = safeNum(
+function inferredSpreadPct(metric, liquidityScore = 0, tier = "B") {
+  const explicitRaw = safeNum(
     metric?.["atm-spread-pct"] ??
       metric?.["bid-ask-spread-pct"] ??
       metric?.["bid-ask-spread-percent"] ??
@@ -254,9 +275,17 @@ function inferredSpreadPct(metric, liquidityScore = 0) {
       metric?.spreadPct,
     null
   );
-  if (Number.isFinite(explicit) && explicit >= 0) return explicit;
-  const fallback = 0.022 - (clamp01(liquidityScore / 100) * 0.017);
-  return clamp(fallback, 0.0035, 0.03);
+  if (Number.isFinite(explicitRaw) && explicitRaw >= 0) {
+    const normalized = explicitRaw > 1 && explicitRaw <= 100 ? (explicitRaw / 100) : explicitRaw;
+    return clamp(normalized, 0.001, 0.2);
+  }
+  const baseByTier = String(tier || "").toUpperCase() === "A"
+    ? 0.0095
+    : String(tier || "").toUpperCase() === "B"
+      ? 0.0115
+      : 0.0145;
+  const qualityAdj = (1 - clamp01(liquidityScore / 100)) * 0.004;
+  return clamp(baseByTier + qualityAdj, 0.004, 0.03);
 }
 
 function strategyTypeFromStrategy(strategy) {
@@ -269,6 +298,9 @@ function strategyTypeFromStrategy(strategy) {
 
 function buildSignals(metricsRows, universeRows) {
   const map = new Map((metricsRows || []).map((row) => [String(row.symbol || "").toUpperCase(), row]));
+  const liquidityRankRows = universeRows
+    .map((uRow) => safeNum(map.get(uRow.symbol)?.["liquidity-rank"], null))
+    .filter((v) => Number.isFinite(v));
   const oiRawRows = universeRows
     .map((uRow) => safeNum(map.get(uRow.symbol)?.["option-open-interest"], null))
     .filter((v) => Number.isFinite(v));
@@ -284,12 +316,12 @@ function buildSignals(metricsRows, universeRows) {
     const ivChangePct = Number.isFinite(ivNow) && Number.isFinite(iv5dAgo) && iv5dAgo > 0 ? (ivNow / iv5dAgo) - 1 : null;
     const ivr = ivrValue(metric);
     const ivPercentile = safeNum(metric?.["implied-volatility-percentile"], null);
-    const liquidityScore = liquidityScoreFromMetric(metric, uRow.liquidityTier);
+    const liquidityScore = liquidityScoreFromMetric(metric, uRow.liquidityTier, liquidityRankRows);
     const oiRaw = safeNum(metric?.["option-open-interest"], null);
     const volRaw = safeNum(metric?.["option-volume"], null);
     const oiRank = Number.isFinite(oiRaw) ? percentileRank(oiRaw, oiRawRows) : null;
     const volRank = Number.isFinite(volRaw) ? percentileRank(volRaw, volRawRows) : null;
-    const spreadPct = inferredSpreadPct(metric, liquidityScore);
+    const spreadPct = inferredSpreadPct(metric, liquidityScore, uRow.liquidityTier);
     const minLiquidity = LIQUIDITY_MIN_BY_TIER[uRow.liquidityTier] || 60;
     const earningsDays = safeNum(
       metric?.["days-to-earnings"] ??
@@ -527,13 +559,13 @@ function buildCandidate({
   const ivNow = safeNum(signal.iv_now, null);
   const iv20dAvg = safeNum(mean((ivSeries || []).slice(-20)), null);
   const zIv = zScore(ivNow, (ivSeries || []).slice(-252));
-  const spreadPctAtm = safeNum(signal.spread_pct_atm, 0.03);
-  const oiRankAtm = safeNum(signal.oi_rank_atm, 0);
-  const optVolRank = safeNum(signal.opt_vol_rank, 0);
-  const optVolRaw = safeNum(signal.option_volume_raw, 0);
-  const oiRaw = safeNum(signal.option_open_interest_raw, 0);
+  const spreadPctAtm = safeNum(signal.spread_pct_atm, null);
+  const oiRankAtm = safeNum(signal.oi_rank_atm, null);
+  const optVolRank = safeNum(signal.opt_vol_rank, null);
+  const optVolRaw = safeNum(signal.option_volume_raw, null);
+  const oiRaw = safeNum(signal.option_open_interest_raw, null);
   const earningsDays = safeNum(signal.earnings_days, null);
-  const ivVolumeSpikeFactor = clamp((optVolRank - 0.5) * 20, 0, 10);
+  const ivVolumeSpikeFactor = clamp((safeNum(optVolRank, 0.5) - 0.5) * 20, 0, 10);
   const ivExpansionScore =
     (0.4 * Math.max(safeNum(deltaIvr1d, 0), 0)) +
     (0.35 * Math.max(safeNum(deltaIvr5d, 0), 0)) +
@@ -552,10 +584,16 @@ function buildCandidate({
   const sv = lin01(Number.isFinite(vix5dPct) ? vix5dPct * 100 : null, 2, 12);
   const sVol = 100 * ((0.30 * s1) + (0.35 * s5) + (0.15 * sp) + (0.20 * sv));
 
-  const lSpr = clamp01(1 - lin01(spreadPctAtm, 0.001, 0.008));
-  const lVol = lin01(Math.log1p(Math.max(0, optVolRaw)), Math.log(200), Math.log(20000));
-  const lOi = lin01(Math.log1p(Math.max(0, oiRaw)), Math.log(500), Math.log(50000));
-  const sLiq = 100 * ((0.45 * lSpr) + (0.30 * lVol) + (0.25 * lOi));
+  const lSpr = Number.isFinite(spreadPctAtm) ? clamp01(1 - lin01(spreadPctAtm, 0.001, 0.008)) : 0.5;
+  const hasOptVol = Number.isFinite(optVolRaw) && optVolRaw > 0;
+  const hasOi = Number.isFinite(oiRaw) && oiRaw > 0;
+  const hasDepthData = hasOptVol || hasOi;
+  const lVol = hasOptVol ? lin01(Math.log1p(Math.max(0, optVolRaw)), Math.log(200), Math.log(20000)) : null;
+  const lOi = hasOi ? lin01(Math.log1p(Math.max(0, oiRaw)), Math.log(500), Math.log(50000)) : null;
+  const liquidityScoreProxy = lin01(safeNum(signal.liquidity_score, 0), 40, 90);
+  const sLiq = hasDepthData
+    ? 100 * ((0.45 * lSpr) + (0.30 * safeNum(lVol, 0)) + (0.25 * safeNum(lOi, 0)))
+    : 100 * ((0.65 * liquidityScoreProxy) + (0.35 * lSpr));
 
   const qBp = 1 - lin01(projectedBprPct, 0.50, 0.60);
   const qDelta =
@@ -576,13 +614,16 @@ function buildCandidate({
   const sDisp = 100 * lin01(dispersionRatio, DISPERSION_SOFT_MIN, 1.0);
   const sVolMinGate = String(sensitivityMode || "balanced") === "active" ? S_VOL_MIN_ACTIVE : S_VOL_MIN;
   const sVolPass = sVol >= sVolMinGate;
-  const sLiqPass = sLiq >= S_LIQ_MIN;
+  const effectiveSLiqMin = hasDepthData ? S_LIQ_MIN : Math.max(45, S_LIQ_MIN - 10);
+  const sLiqPass = sLiq >= effectiveSLiqMin;
 
   const dislocationPass =
     ivExpansionPass &&
     dispersionPass &&
     ((Number.isFinite(deltaIvr5d) && deltaIvr5d >= IVR_DISLOCATION_MIN) || (Number.isFinite(zIv) && zIv >= ZIV_DISLOCATION_MIN) || sVolPass);
-  const liquidityPass = signal.liquidity_pass && sLiqPass && oiRankAtm >= LIQUIDITY_MIN_OI_RANK && spreadPctAtm <= LIQUIDITY_MAX_SPREAD_PCT;
+  const oiGatePass = !Number.isFinite(oiRankAtm) || oiRankAtm >= LIQUIDITY_MIN_OI_RANK;
+  const spreadGatePass = !Number.isFinite(spreadPctAtm) || spreadPctAtm <= LIQUIDITY_MAX_SPREAD_PCT;
+  const liquidityPass = signal.liquidity_pass && sLiqPass && oiGatePass && spreadGatePass;
   const portfolioSafetyPass =
     !hardBprBreach &&
     !hardDirectionalBreach &&
@@ -603,14 +644,12 @@ function buildCandidate({
   const regimeEdge = clamp01(sDisp / 100);
   const portfolioFitEdge = clamp01(sFit / 100);
   const weights = { iv: 0.42, liquidity: 0.15, regime: 0.18, portfolioFit: 0.25 };
-  const edgeRaw = gatePassed
-    ? clamp01(
-      (weights.iv * ivEdge) +
-      (weights.liquidity * liquidityEdge) +
-      (weights.regime * regimeEdge) +
-      (weights.portfolioFit * portfolioFitEdge)
-    )
-    : 0;
+  const edgeRaw = clamp01(
+    (weights.iv * ivEdge) +
+    (weights.liquidity * liquidityEdge) +
+    (weights.regime * regimeEdge) +
+    (weights.portfolioFit * portfolioFitEdge)
+  );
   const edgeScore = edgeRaw * 100;
 
   const contributions = {
@@ -625,7 +664,7 @@ function buildCandidate({
   if (!dispersionPass) warnings.push(`Dispersion ratio ${safeNum(dispersionRatio, 0).toFixed(2)} below ${safeNum(dispersionGateMin, DISPERSION_SOFT_MIN).toFixed(2)}`);
   if (!sVolPass) warnings.push(`Vol dislocation score ${sVol.toFixed(1)} below ${sVolMinGate}`);
   if (!dislocationPass) warnings.push(`Signal quality below dislocation gate (ΔIVR / zIV / dispersion)`);
-  if (!liquidityPass) warnings.push("Liquidity gate failed (spread/OI constraints)");
+  if (!liquidityPass) warnings.push(`Liquidity gate failed (score ${safeNum(signal.liquidity_score, 0).toFixed(0)} / ${safeNum(signal.liquidity_gate_min, 0).toFixed(0)}, spread ${Number.isFinite(spreadPctAtm) ? `${(spreadPctAtm * 100).toFixed(2)}%` : "N/A"}, OI rank ${Number.isFinite(oiRankAtm) ? oiRankAtm.toFixed(2) : "N/A"})`);
   if (!portfolioSafetyPass) warnings.push("Portfolio guardrail safety gate failed");
   if (!eventRiskPass) warnings.push(`Earnings event risk (≤ ${EARNINGS_BLOCK_DAYS} days)`);
   if (hardBprBreach) warnings.push("Projected BPR exceeds 60% hard cap");
@@ -1320,7 +1359,7 @@ export class RecommendationsService {
 
     const vixSpikeContext =
       Number.isFinite(vix5dPct) &&
-      (vix5dPct * 100) >= VIX_MILD_EXPANSION_PCT;
+      (vix5dPct * 100) >= CONTRACTION_VIX_TRIGGER_PCT;
     const broadIvStable =
       Number.isFinite(avgLargeCapAbsIvChange) &&
       avgLargeCapAbsIvChange <= CONTRACTION_BROAD_IV_STABLE_MAX;
