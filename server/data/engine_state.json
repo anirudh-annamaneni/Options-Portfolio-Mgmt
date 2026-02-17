@@ -16,7 +16,7 @@
       "net_delta": 0,
       "net_theta": 0,
       "health_score": 100,
-      "portfolio_confidence": "HIGH"
+      "portfolio_confidence": "MED"
     }
   },
   "alert_memory": {
@@ -30,13 +30,13 @@
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_2f61f43e4673402188e5"
+      "last_cycle_key": "bundle_9493826669eab6f47583"
     },
     "r_bpr_act_now|R_BPR_ACT_NOW||": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_2f61f43e4673402188e5"
+      "last_cycle_key": "bundle_9493826669eab6f47583"
     }
   },
   "hysteresis": {

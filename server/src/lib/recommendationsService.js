@@ -11,26 +11,30 @@ const MAX_IDEAS_PER_TICKER = Number(process.env.RECOMMENDER_MAX_IDEAS_PER_TICKER
 const SUPPRESS_HOURS_PER_TICKER = Number(process.env.RECOMMENDER_SUPPRESS_HOURS_PER_TICKER || 48);
 const SUPPRESS_EDGE_IMPROVEMENT_MIN = Number(process.env.RECOMMENDER_SUPPRESS_EDGE_IMPROVEMENT_MIN || 10);
 const IVR_METHOD = (process.env.RECOMMENDER_IVR_METHOD || "rank").toLowerCase() === "percentile" ? "percentile" : "rank";
-const EDGE_MIN_SCORE = Number(process.env.RECOMMENDER_MIN_EDGE_SCORE || 60);
-const IVR_DISLOCATION_MIN = Number(process.env.RECOMMENDER_IVR_DISLOCATION_MIN || 8);
+const EDGE_MIN_SCORE = Number(process.env.RECOMMENDER_MIN_EDGE_SCORE || 58);
+const IVR_DISLOCATION_MIN = Number(process.env.RECOMMENDER_IVR_DISLOCATION_MIN || 6);
 const ZIV_DISLOCATION_MIN = Number(process.env.RECOMMENDER_ZIV_DISLOCATION_MIN || 1.25);
 const LIQUIDITY_MIN_OI_RANK = Number(process.env.RECOMMENDER_MIN_OI_RANK || 0.4);
 const LIQUIDITY_MAX_SPREAD_PCT = Number(process.env.RECOMMENDER_MAX_SPREAD_PCT || 0.015);
 const EARNINGS_BLOCK_DAYS = Number(process.env.RECOMMENDER_EARNINGS_BLOCK_DAYS || 3);
 const IV_EXPANSION_SCORE_MIN = Number(process.env.RECOMMENDER_IV_EXPANSION_SCORE_MIN || 4.5);
 const IVR_MIN_FOR_IDEA = Number(process.env.RECOMMENDER_IVR_MIN || 25);
-const S_VOL_MIN = Number(process.env.RECOMMENDER_S_VOL_MIN || 35);
+const S_VOL_MIN = Number(process.env.RECOMMENDER_S_VOL_MIN || 30);
 const S_VOL_MIN_ACTIVE = Number(process.env.RECOMMENDER_S_VOL_MIN_ACTIVE || 30);
 const S_LIQ_MIN = Number(process.env.RECOMMENDER_S_LIQ_MIN || 55);
 const DISPERSION_SOFT_MIN = Number(process.env.RECOMMENDER_DISPERSION_SOFT_MIN || 0.5);
 const DISPERSION_STRONG_MIN = Number(process.env.RECOMMENDER_DISPERSION_STRONG_MIN || 0.7);
 const DISPERSION_ACTIVE_MIN = Number(process.env.RECOMMENDER_DISPERSION_ACTIVE_MIN || 0.45);
-const DISPERSION_EDGE_MIN_SOFT = Number(process.env.RECOMMENDER_DISPERSION_EDGE_MIN_SOFT || 75);
-const DISPERSION_EDGE_MIN_BASE = Number(process.env.RECOMMENDER_DISPERSION_EDGE_MIN_BASE || 65);
+const DISPERSION_EDGE_MIN_SOFT = Number(process.env.RECOMMENDER_DISPERSION_EDGE_MIN_SOFT || 68);
+const DISPERSION_EDGE_MIN_BASE = Number(process.env.RECOMMENDER_DISPERSION_EDGE_MIN_BASE || 62);
 const SENSITIVITY_DEFAULT = String(process.env.RECOMMENDER_IDEA_SENSITIVITY_MODE || "balanced").toLowerCase();
 const VIX_MILD_EXPANSION_PCT = Number(process.env.RECOMMENDER_VIX_MILD_EXPANSION_PCT || 6);
 const VIX_SHOCK_EXPANSION_PCT = Number(process.env.RECOMMENDER_VIX_SHOCK_EXPANSION_PCT || 10);
 const VIX_PANIC_EXPANSION_PCT = Number(process.env.RECOMMENDER_VIX_PANIC_EXPANSION_PCT || 18);
+const CONTRACTION_FALLBACK_MAX_IDEAS = Number(process.env.RECOMMENDER_CONTRACTION_FALLBACK_MAX_IDEAS || 2);
+const CONTRACTION_FALLBACK_MIN_EDGE_SCORE = Number(process.env.RECOMMENDER_CONTRACTION_FALLBACK_MIN_EDGE_SCORE || 60);
+const CONTRACTION_FALLBACK_MIN_LIQUIDITY_SCORE = Number(process.env.RECOMMENDER_CONTRACTION_FALLBACK_MIN_LIQUIDITY_SCORE || 75);
+const CONTRACTION_BROAD_IV_STABLE_MAX = Number(process.env.RECOMMENDER_CONTRACTION_BROAD_IV_STABLE_MAX || 2.5);
 
 const LIQUIDITY_MIN_BY_TIER = {
   A: 60,
@@ -673,6 +677,8 @@ function buildCandidate({
     strategy,
     strategyType,
     strategy_intent: strategyIntent(strategy),
+    liquidityTier: signal.liquidityTier,
+    liquidity_score: signal.liquidity_score,
     dte: tpl.dte,
     legs_ref: `template:${strategy}:delta_target_${Math.abs(tpl.delta_target).toFixed(2)}`,
     bp_estimate: Number(bpEstimate.toFixed(2)),
@@ -693,7 +699,7 @@ function buildCandidate({
     volatility_regime: volRegime,
     risk_mode: String(riskMode || "normal").toUpperCase(),
     warnings,
-    hard_blocked: !gatePassed || hardBprBreach || hardDirectionalBreach,
+    hard_blocked: hardBprBreach || hardDirectionalBreach,
     existing_position: Boolean(existingPosition),
     metrics,
     gates: {
@@ -1201,6 +1207,7 @@ export class RecommendationsService {
     }, Number.NEGATIVE_INFINITY);
 
     const candidates = [];
+    const gateFailedCandidates = [];
     const rejections = [];
     let minorSpikesFiltered = 0;
 
@@ -1284,6 +1291,9 @@ export class RecommendationsService {
           continue;
         }
         candidates.push(row);
+        if (!row.gates?.passed) {
+          gateFailedCandidates.push(row);
+        }
       }
     }
 
@@ -1307,7 +1317,47 @@ export class RecommendationsService {
       });
     });
     const scarce = gatePassed.filter((row) => safeNum(row.edgeScore, 0) >= effectiveEdgeFloor);
-    const ranked = sortByDeterministicRank(scarce, this.universeOrderMap);
+
+    const vixSpikeContext =
+      Number.isFinite(vix5dPct) &&
+      (vix5dPct * 100) >= VIX_MILD_EXPANSION_PCT;
+    const broadIvStable =
+      Number.isFinite(avgLargeCapAbsIvChange) &&
+      avgLargeCapAbsIvChange <= CONTRACTION_BROAD_IV_STABLE_MAX;
+    const contractionFallbackActive = Boolean(vixSpikeContext && broadIvStable);
+    const fallbackCandidates = contractionFallbackActive
+      ? gateFailedCandidates
+        .filter((row) => {
+          const liquidityTier = String(row.liquidityTier || "").toUpperCase();
+          const tierAllowed = liquidityTier === "A" || liquidityTier === "B";
+          const liquidityStrong = safeNum(row.liquidity_score, 0) >= CONTRACTION_FALLBACK_MIN_LIQUIDITY_SCORE;
+          const contractingToday = safeNum(row?.metrics?.deltaIvr1d, 0) < 0;
+          const edgeModerate = safeNum(row.edgeScore, 0) >= CONTRACTION_FALLBACK_MIN_EDGE_SCORE;
+          const strategyType = String(row.strategyType || "").toLowerCase();
+          const strategyAllowed = strategyType === "income" || strategyType === "neutral";
+          return tierAllowed && liquidityStrong && contractingToday && edgeModerate && strategyAllowed;
+        })
+        .map((row) => ({
+          ...row,
+          fallback_mode: "contraction_day",
+          fallback_reason:
+            "Contraction-day fallback: VIX spiked while same-day IV contracted in a liquid Tier A/B name.",
+          confidence: "opportunistic",
+          warnings: [
+            ...(Array.isArray(row.warnings) ? row.warnings : []),
+            "Contraction-day fallback activated (VIX spike + same-day IV contraction).",
+          ],
+        }))
+      : [];
+    const fallbackSelected = sortByDeterministicRank(fallbackCandidates, this.universeOrderMap)
+      .slice(0, CONTRACTION_FALLBACK_MAX_IDEAS);
+    const combinedEligible = [
+      ...scarce,
+      ...fallbackSelected.filter(
+        (row) => !scarce.some((baseRow) => baseRow.candidate_id === row.candidate_id)
+      ),
+    ];
+    const ranked = sortByDeterministicRank(combinedEligible, this.universeOrderMap);
     const preRank = ranked.slice(0, PRE_RANK_LIMIT);
     const nowTs = Date.now();
     const { eligible: postHistoryRows, suppressed: historySuppressed } =
@@ -1381,12 +1431,18 @@ export class RecommendationsService {
       vixContext,
       `Dispersion ratio ${safeNum(dispersionRatio, 0).toFixed(2)} (soft ≥ ${safeNum(dispersionGateMin, DISPERSION_SOFT_MIN).toFixed(2)})`,
     ];
+    if (contractionFallbackActive) {
+      regimeContextLines.push(
+        `Contraction fallback active (Tier A/B, liq ≥ ${CONTRACTION_FALLBACK_MIN_LIQUIDITY_SCORE}, max ${CONTRACTION_FALLBACK_MAX_IDEAS} ideas).`
+      );
+    }
 
     const scannerSummary = {
       scanned: signals.length,
-      passed_quality_threshold: scarce.length,
+      passed_quality_threshold: combinedEligible.length,
       returned: topIdeas.length,
       minor_spikes_filtered: minorSpikesFiltered,
+      contraction_fallback_selected: fallbackSelected.length,
       suppressed_recent: historySuppressed.length,
       suppressed_ticker_cap: tickerSuppressed.length,
     };
@@ -1409,6 +1465,11 @@ export class RecommendationsService {
       notes.push("System prefers patience over forcing trades.");
       notes.push("Filters are strict: IV dislocation + liquidity + portfolio safety must all pass.");
     }
+    if (fallbackSelected.length) {
+      notes.push(
+        `Contraction-day fallback added ${fallbackSelected.length} opportunistic idea${fallbackSelected.length === 1 ? "" : "s"} from liquid Tier A/B names.`
+      );
+    }
 
     const result = {
       asOf: now,
@@ -1430,6 +1491,7 @@ export class RecommendationsService {
       market_context: {
         ...marketContext,
         dispersion_ratio: Number(safeNum(dispersionRatio, 0).toFixed(4)),
+        contraction_fallback_active: contractionFallbackActive,
         vix_thresholds_pct: {
           mild: VIX_MILD_EXPANSION_PCT,
           shock: VIX_SHOCK_EXPANSION_PCT,
