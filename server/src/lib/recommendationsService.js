@@ -1589,9 +1589,10 @@ export class RecommendationsService {
     return result;
   }
 
-  async generate({ mode, client = null, report = null, filters = {} }) {
+  async generate({ mode, client = null, report = null, filters = {}, force = false }) {
     const normalizedMode = String(mode || "demo").toLowerCase() === "live" ? "live" : "demo";
     const key = stableHash({
+      recommender_version: RECOMMENDER_VERSION,
       mode: normalizedMode,
       filters: {
         universe: filters.universe || "all",
@@ -1600,6 +1601,16 @@ export class RecommendationsService {
         sensitivity_mode: filters.sensitivity_mode || SENSITIVITY_DEFAULT,
         custom_symbols: (filters.custom_symbols || []).map((s) => String(s || "").toUpperCase()).sort(),
       },
+      thresholds: {
+        edge_min_score: EDGE_MIN_SCORE,
+        ivr_dislocation_min: IVR_DISLOCATION_MIN,
+        iv_expansion_score_min: IV_EXPANSION_SCORE_MIN,
+        ivr_min: IVR_MIN_FOR_IDEA,
+        s_vol_min: S_VOL_MIN,
+        s_liq_min: S_LIQ_MIN,
+        vix_mild_expansion_pct: VIX_MILD_EXPANSION_PCT,
+        contraction_vix_trigger_pct: CONTRACTION_VIX_TRIGGER_PCT,
+      },
       report_hash: normalizedMode === "live" ? stableHash({
         status: report?.portfolio?.status || "UNKNOWN",
         bpr: report?.account?.bpr_used_pct_netliq,
@@ -1607,7 +1618,7 @@ export class RecommendationsService {
         net_liq: report?.account?.net_liq_usd,
       }) : "demo",
     });
-    const cached = this.cache.get(key);
+    const cached = force ? null : this.cache.get(key);
     if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
       return cached.payload;
     }

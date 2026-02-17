@@ -958,9 +958,10 @@ async function resolveReportForMode(mode) {
   });
 }
 
-async function generateRecommendationsForMode(mode, filters = {}) {
+async function generateRecommendationsForMode(mode, filters = {}, options = {}) {
+  const force = options.force === true;
   if (mode === "demo") {
-    return recommendationsService.generate({ mode: "demo", filters });
+    return recommendationsService.generate({ mode: "demo", filters, force });
   }
   const report = await resolveReportForMode("live");
   const fetchState = String(report?.meta?.fetchState || "FAILED").toUpperCase();
@@ -980,6 +981,7 @@ async function generateRecommendationsForMode(mode, filters = {}) {
     client,
     report,
     filters,
+    force,
   });
 }
 
@@ -1128,7 +1130,7 @@ app.post("/api/recommendations/generate", async (req, res) => {
   const mode = normalizeMode(req.query.mode || req.body?.mode);
   const filters = parseRecommendationFilters(req);
   try {
-    const payload = await generateRecommendationsForMode(mode, filters);
+    const payload = await generateRecommendationsForMode(mode, filters, { force: true });
     return res.json(payload);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -1154,12 +1156,6 @@ app.get("/api/recommendations/latest", async (req, res) => {
       });
       return res.json(payload);
     }
-
-    const latest = recommendationsService.latest();
-    if (latest?.data_source === "LIVE" && !filters?.custom_symbols?.length) {
-      return res.json(latest);
-    }
-
     const payload = await generateRecommendationsForMode("live", filters);
     return res.json(payload);
   } catch (error) {
