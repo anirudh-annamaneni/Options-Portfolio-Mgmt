@@ -276,6 +276,66 @@ body {
   color: #ffd88c;
 }
 
+.market-context-inline {
+  margin: 10px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.risk-context-panel {
+  display: grid;
+  gap: 10px;
+  border: 1px solid rgba(255, 140, 66, 0.35);
+  background: linear-gradient(160deg, rgba(255, 140, 66, 0.08), rgba(255, 255, 255, 0.01)), var(--card);
+}
+
+.risk-context-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.risk-context-toggle {
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 16px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 0;
+}
+
+.risk-context-summary {
+  margin: 0;
+  color: #ffdcb5;
+  font-size: 14px;
+}
+
+.risk-context-detail {
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  padding-top: 10px;
+  display: grid;
+  gap: 10px;
+}
+
+.risk-context-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 16px;
+  font-size: 13px;
+  color: #dce8f4;
+}
+
+.risk-context-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
 .dev-tools {
   display: flex;
   justify-content: flex-end;
@@ -1758,6 +1818,7 @@ body {
   .micro-grid,
   .guardrail-row,
   .guardrails-summary,
+  .risk-context-grid,
   .pending-row summary {
     grid-template-columns: 1fr;
   }

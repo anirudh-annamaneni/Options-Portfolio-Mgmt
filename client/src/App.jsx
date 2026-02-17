@@ -226,6 +226,7 @@ export default function App() {
   const [ideasIntent, setIdeasIntent] = useState("income");
   const [expandedIdeaId, setExpandedIdeaId] = useState("");
   const [showIdeasExplain, setShowIdeasExplain] = useState(false);
+  const [showRiskContextDetails, setShowRiskContextDetails] = useState(false);
   const [openGuardrailId, setOpenGuardrailId] = useState("");
   const [showGuardrailBreakdown, setShowGuardrailBreakdown] = useState(false);
   const [showMaintenanceLane, setShowMaintenanceLane] = useState(false);
@@ -419,6 +420,18 @@ export default function App() {
   const streakDaysWithTwoPlus = Number.isFinite(Number(ideaStreak.days_with_2plus_ideas))
     ? Number(ideaStreak.days_with_2plus_ideas)
     : 0;
+  const marketRegime = data?.market_regime || {};
+  const marketAlignment = data?.market_alignment || {};
+  const regimeTrend = String(marketRegime.trend || "NEUTRAL").toUpperCase();
+  const regimeConfidence = String(marketRegime.confidence || "LOW").toUpperCase();
+  const regimeStats = marketRegime.stats || {};
+  const alignmentReasons = Array.isArray(marketAlignment.reasons) ? marketAlignment.reasons : [];
+  const regimeMisaligned = Boolean(marketAlignment.misaligned);
+  const regimeAligned = regimeMisaligned ? "Misaligned" : "Aligned";
+  const dirExposurePct = toFinite(marketAlignment?.direction_exposure?.dir_exposure_pct);
+  const dirExposureDisplay = dirExposurePct === null ? "N/A" : fmtPct(dirExposurePct, { digits: 1 });
+  const confidencePass = regimeConfidence === "HIGH" || regimeConfidence === "MEDIUM";
+  const debounceSatisfied = !alignmentReasons.some((reason) => /debounce/i.test(String(reason)));
 
   const bprPct = toFinite(account.bpr_used_pct_netliq);
   const delta = toFinite(portfolio.net_beta_weighted_delta);
@@ -426,6 +439,17 @@ export default function App() {
   const health = toFinite(portfolio.health_score);
   const deltaChange = toFinite(portfolio.metrics?.delta_change_1d) ?? 0;
   const thetaDrift = toFinite(portfolio.metrics?.theta_change_1d) ?? 0;
+  const riskAcceleration = toFinite(portfolio.metrics?.risk_acceleration ?? portfolio.metrics?.gamma_risk_score) ?? 1;
+  const riskAccelerationForecast2d = toFinite(
+    portfolio.metrics?.risk_acceleration_forecast_2d ??
+    portfolio.metrics?.risk_acceleration_2d ??
+    riskAcceleration
+  ) ?? riskAcceleration;
+  const accelerationWorsening =
+    Number.isFinite(riskAccelerationForecast2d) &&
+    Number.isFinite(riskAcceleration) &&
+    riskAccelerationForecast2d >= 1.2 &&
+    riskAccelerationForecast2d > (riskAcceleration + 0.05);
   const netLiq = toFinite(account.net_liq_usd);
   const optionBp = toFinite(account.option_bp_usd) ?? toFinite(data?.debug?.balancesParsed?.derivativeBP);
   const dynamicLimits = portfolio.dynamic_limits || portfolio.metrics?.dynamic_limits || {};
@@ -614,6 +638,23 @@ export default function App() {
     ((showMaintenanceLane || !isGreenPortfolio) && maintainCount > 0);
   const guardrailsClean = !isFailedFetch && availableGuardrailCount > 0 && failCount === 0 && watchCount === 0;
   const flatGuardrailsMode = !isFailedFetch && !hasOpenPositions;
+  const materialDirectionalExposure = (dirExposurePct ?? 0) >= 0.03;
+  const showSubtleMarketContextLine =
+    !isFailedFetch &&
+    portfolioStatus === "YELLOW" &&
+    regimeMisaligned &&
+    materialDirectionalExposure;
+  const showFullRiskContextLayer =
+    !isFailedFetch &&
+    portfolioStatus === "RED" &&
+    regimeMisaligned &&
+    materialDirectionalExposure &&
+    confidencePass &&
+    accelerationWorsening &&
+    debounceSatisfied;
+  const subtleMarketContextText = showSubtleMarketContextLine
+    ? `Market Context: SPY ${regimeTrend.toLowerCase()} while portfolio is directionally opposite (${dirExposureDisplay} net-liq exposure).`
+    : "Market Context: Neutral alignment.";
   const volatilityRegimeDisplay = hasOpenPositions ? `${volatilityRegime} (VIX-based)` : "Neutral - No active risk";
   const closestGuardrailSummary = closestGuardrail
     ? `${closestGuardrail.label} (${Math.round(closestGuardrail.meter * 100)}% of envelope)`
@@ -652,6 +693,10 @@ export default function App() {
     setShowGuardrailBreakdown(!guardrailsClean && guardrails.length > 0);
     if (guardrailsClean) setOpenGuardrailId("");
   }, [guardrailsClean, guardrails.length]);
+
+  useEffect(() => {
+    setShowRiskContextDetails(showFullRiskContextLayer);
+  }, [showFullRiskContextLayer]);
 
   if (loading && !data) {
     return <main className="app loading">Loading portfolio view...</main>;
@@ -892,6 +937,9 @@ export default function App() {
                 ) : null}
               </div>
             )}
+            {showSubtleMarketContextLine ? (
+              <p className="market-context-inline">{subtleMarketContextText}</p>
+            ) : null}
           </section>
 
           <section className={`panel trade-ideas-panel ${ideasLimitedMode ? "limited" : ""}`}>
@@ -1443,6 +1491,43 @@ export default function App() {
             </p>
             {data?.guardrails_note ? <p className="guardrail-calm">{data.guardrails_note}</p> : null}
           </section>
+
+          {showFullRiskContextLayer ? (
+            <section className="panel risk-context-panel">
+              <div className="risk-context-head">
+                <button
+                  type="button"
+                  className="risk-context-toggle"
+                  onClick={() => setShowRiskContextDetails((v) => !v)}
+                >
+                  {showRiskContextDetails ? "▾" : "▸"} Market Context (1)
+                </button>
+                <span className="metric-helper">Contextual intelligence layer</span>
+              </div>
+              <p className="risk-context-summary">
+                Market misalignment detected. SPY is {regimeTrend.toLowerCase()} while portfolio exposure is directionally opposite ({dirExposureDisplay} of net liq).
+              </p>
+              {showRiskContextDetails ? (
+                <div className="risk-context-detail">
+                  <div className="risk-context-grid">
+                    <span><strong>SPY Trend:</strong> {regimeTrend}</span>
+                    <span><strong>Portfolio Exposure:</strong> {regimeAligned}</span>
+                    <span><strong>Acceleration:</strong> {riskAccelerationForecast2d.toFixed(2)}x baseline</span>
+                    <span><strong>Alignment:</strong> Misaligned</span>
+                  </div>
+                  <p className="metric-helper">
+                    Suggested action: Reduce directional risk or add a small hedge to neutralize.
+                  </p>
+                  <div className="risk-context-stats">
+                    <span>SPY vs 50D: {Number.isFinite(toFinite(regimeStats.spy_vs_50d_pct)) ? `${toFinite(regimeStats.spy_vs_50d_pct).toFixed(1)}%` : "N/A"}</span>
+                    <span>50D vs 200D: {Number.isFinite(toFinite(regimeStats.sma50_vs_200d_pct)) ? `${toFinite(regimeStats.sma50_vs_200d_pct).toFixed(1)}%` : "N/A"}</span>
+                    <span>RSI: {Number.isFinite(toFinite(regimeStats.rsi14)) ? toFinite(regimeStats.rsi14).toFixed(0) : "N/A"}</span>
+                    <span>Confidence: {regimeConfidence}</span>
+                  </div>
+                </div>
+              ) : null}
+            </section>
+          ) : null}
         </>
       )}
     </main>

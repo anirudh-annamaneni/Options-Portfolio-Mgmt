@@ -11,6 +11,7 @@ import { buildPortfolioReport, getRulesetSha } from "./lib/ruleEngine.js";
 import { LiveQuoteStream } from "./lib/liveQuoteStream.js";
 import { PendingOrdersReviewService } from "./lib/pendingOrdersReview.js";
 import { RecommendationsService } from "./lib/recommendationsService.js";
+import { MarketRegimeService } from "./lib/marketRegimeService.js";
 
 loadTastytradeEnv();
 const __filename = fileURLToPath(import.meta.url);
@@ -48,10 +49,12 @@ const RULESET_SHA = getRulesetSha();
 const EVAL_LOG_DIR = path.resolve(__dirname, "../data/evaluations");
 const REPLAY_STORE_PATH = path.resolve(__dirname, "../data/replay_bundles.json");
 const RECOMMENDER_STORE_PATH = path.resolve(__dirname, "../data/recommendations_store.json");
+const MARKET_REGIME_STATE_PATH = path.resolve(__dirname, "../data/market_regime_state.json");
 const QUOTE_STALE_SEC = Number(process.env.QUOTE_STALE_SEC || 30);
 const GREEKS_STALE_MIN = Number(process.env.GREEKS_STALE_MIN || 5);
 const ORDERS_STALE_SEC = Number(process.env.ORDERS_STALE_SEC || 20);
 const recommendationsService = new RecommendationsService({ storePath: RECOMMENDER_STORE_PATH });
+const marketRegimeService = new MarketRegimeService({ statePath: MARKET_REGIME_STATE_PATH, symbol: "SPY" });
 
 function normalizeAuthError(message) {
   const raw = String(message || "");
@@ -468,6 +471,30 @@ function makeUnknownBaseReport(mode, errorMessage = "") {
       pendingOrdersTop5: [],
       pendingOrdersAll: [],
     },
+    market_regime: {
+      symbol: "SPY",
+      trend: "NEUTRAL",
+      confidence: "LOW",
+      score: null,
+      reasons: ["Market regime unavailable."],
+      source: {
+        realtime: "tastytrade_dxlink",
+        history: "massive_aggs_daily",
+        history_freshness: "UNAVAILABLE",
+      },
+    },
+    market_alignment: {
+      enabled: true,
+      evaluated: false,
+      portfolio_status_gate: "RED_ONLY",
+      misaligned: false,
+      alert_eligible: false,
+      alert: {
+        should_alert: false,
+        message: "Alignment tracked. Alerts only trigger in RED states.",
+      },
+      reasons: ["Insufficient data."],
+    },
     partial: false,
     missing_sections: [],
     data_quality: {
@@ -550,6 +577,30 @@ function withDashboardContract(baseReport, { mode, fetchState, errors = [] } = {
 
   report.portfolio = report.portfolio || {};
   report.account = report.account || {};
+  report.market_regime = report.market_regime || {
+    symbol: "SPY",
+    trend: "NEUTRAL",
+    confidence: "LOW",
+    score: null,
+    reasons: ["Market regime unavailable."],
+    source: {
+      realtime: "tastytrade_dxlink",
+      history: "massive_aggs_daily",
+      history_freshness: "UNAVAILABLE",
+    },
+  };
+  report.market_alignment = report.market_alignment || {
+    enabled: true,
+    evaluated: false,
+    portfolio_status_gate: "RED_ONLY",
+    misaligned: false,
+    alert_eligible: false,
+    alert: {
+      should_alert: false,
+      message: "Alignment tracked. Alerts only trigger in RED states.",
+    },
+    reasons: [],
+  };
   report.portfolio.dynamic_limits = dynamicLimits;
   report.portfolio.netLiq = asFinite(report.account.net_liq_usd, null);
   report.portfolio.bprUsedPct = asFinite(report.account.bpr_used_pct_netliq, null);
@@ -606,6 +657,40 @@ function buildDemoReport() {
   });
   report.bundle_id = `demo_${RULESET_SHA.slice(0, 12)}`;
   report.report_version = 1;
+  report.market_regime = report.market_regime || {
+    symbol: "SPY",
+    as_of: new Date().toISOString(),
+    trend: "BULLISH",
+    confidence: "MEDIUM",
+    score: 0.68,
+    reasons: [
+      "Price above SMA200",
+      "MA stack bullish (20 > 50 > 200)",
+      "SMA50 rising over 10d",
+    ],
+    stats: {
+      spy_vs_50d_pct: 1.8,
+      sma50_vs_200d_pct: 2.4,
+      rsi14: 58,
+    },
+    source: {
+      realtime: "tastytrade_dxlink",
+      history: "massive_aggs_daily",
+      history_freshness: "FRESH",
+    },
+  };
+  report.market_alignment = report.market_alignment || {
+    enabled: true,
+    evaluated: true,
+    portfolio_status_gate: "RED_ONLY",
+    misaligned: false,
+    alert_eligible: false,
+    alert: {
+      should_alert: false,
+      message: "Alignment tracked. Alerts only trigger in RED states.",
+    },
+    reasons: ["Portfolio status is not RED."],
+  };
   return report;
 }
 
@@ -1414,7 +1499,7 @@ async function bootstrapQuoteStream(client, positions, metricsRows) {
       positions.flatMap((p) => [
         String(p["underlying-symbol"] || p.underlying_symbol || "").toUpperCase(),
         String(p.symbol || "").toUpperCase(),
-      ]).filter(Boolean)
+      ]).concat(["SPY"]).filter(Boolean)
     ),
   ];
   const metricsBySymbol = new Map(
@@ -1670,6 +1755,23 @@ async function computeLiveReport() {
       .sort((a, b) => a.days_to_dividend - b.days_to_dividend)
       .slice(0, 10),
   };
+  const spyLivePrice = firstFiniteNum(
+    liveQuoteStream.quoteMap.get("SPY"),
+    liveQuoteStream.quoteMap.get("SPY:CTA"),
+    liveQuoteStream.quoteMap.get("SPY{=1d}")
+  );
+  const marketRegime = await marketRegimeService.evaluate({
+    spyLivePrice,
+    portfolio: {
+      status: String(report?.portfolio?.status || "UNKNOWN").toUpperCase(),
+      net_delta: firstFiniteNum(report?.portfolio?.net_beta_weighted_delta, 0),
+      net_liq: firstFiniteNum(report?.account?.net_liq_usd, 0),
+      delta_envelope: firstFiniteNum(report?.portfolio?.dynamic_limits?.delta_abs_limit, null),
+    },
+    now: now.toISOString(),
+  });
+  report.market_regime = marketRegime.market_regime;
+  report.market_alignment = marketRegime.market_alignment;
   const pendingOrdersReview = await safeFetch(
     "pending_orders",
     `/accounts/${resolvedAccount}/orders/live`,
@@ -1932,6 +2034,8 @@ liveQuoteStream.on("tick", (tick) => {
     pendingOrdersTop5: [],
     pendingOrdersAll: [],
   };
+  report.market_regime = lastGoodLiveReport?.market_regime || report.market_regime;
+  report.market_alignment = lastGoodLiveReport?.market_alignment || report.market_alignment;
   lastGoodLiveReport = withDashboardContract(report, {
     mode: "live",
     fetchState: report.partial ? "PARTIAL" : "OK",
