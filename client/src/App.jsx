@@ -176,6 +176,23 @@ function severityClass(severity) {
   return "info";
 }
 
+function formatStrategyLabel(value) {
+  const text = String(value || "").trim();
+  if (!text) return "Strategy";
+  return text
+    .split("_")
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1).toLowerCase())
+    .join(" ");
+}
+
+function confidenceCopy(value) {
+  const normalized = String(value || "").toUpperCase();
+  if (normalized === "HIGH") return "Confidence: Strong";
+  if (normalized === "MED") return "Confidence: Moderate";
+  if (normalized === "LOW") return "Confidence: Opportunistic";
+  return "Confidence: Moderate";
+}
+
 function deltaChipDelta(postFill, key) {
   const before = toFinite(postFill?.before?.[key]);
   const after = toFinite(postFill?.after?.[key]);
@@ -200,6 +217,14 @@ export default function App() {
   const [showErrorDetails, setShowErrorDetails] = useState(false);
   const [pendingRefreshing, setPendingRefreshing] = useState(false);
   const [showAllPending, setShowAllPending] = useState(false);
+  const [ideasLoading, setIdeasLoading] = useState(true);
+  const [ideasRefreshing, setIdeasRefreshing] = useState(false);
+  const [ideasData, setIdeasData] = useState(null);
+  const [ideasError, setIdeasError] = useState("");
+  const [ideasUniverse, setIdeasUniverse] = useState("all");
+  const [ideasIntent, setIdeasIntent] = useState("income");
+  const [expandedIdeaId, setExpandedIdeaId] = useState("");
+  const [showIdeasExplain, setShowIdeasExplain] = useState(false);
   const [openGuardrailId, setOpenGuardrailId] = useState("");
   const [showGuardrailBreakdown, setShowGuardrailBreakdown] = useState(false);
   const [showMaintenanceLane, setShowMaintenanceLane] = useState(false);
@@ -258,11 +283,48 @@ export default function App() {
     }
   }, [applyIncomingReport, modeParam]);
 
+  const loadRecommendations = useCallback(async ({ generate = false, showRefreshing = false } = {}) => {
+    if (showRefreshing) setIdeasRefreshing(true);
+    else setIdeasLoading(true);
+    const riskMode = String(
+      data?.portfolio?.dynamic_limits?.risk_mode ||
+        data?.portfolio?.metrics?.dynamic_limits?.risk_mode ||
+        "normal"
+    ).toLowerCase();
+    const body = {
+      universe: ideasUniverse,
+      strategy_intent: ideasIntent,
+      risk_mode: riskMode,
+    };
+    try {
+      const endpoint = generate ? "/api/recommendations/generate" : "/api/recommendations/latest";
+      const resp = await fetch(`${API_BASE}${endpoint}?mode=${modeParam}`, {
+        method: generate ? "POST" : "GET",
+        headers: generate ? { "Content-Type": "application/json" } : undefined,
+        body: generate ? JSON.stringify(body) : undefined,
+      });
+      if (!resp.ok) throw new Error(`Request failed (${resp.status})`);
+      const json = await resp.json();
+      setIdeasData(json);
+      setIdeasError(json?.errors?.[0] || "");
+    } catch (err) {
+      setIdeasError(err instanceof Error ? err.message : "Failed to load ideas");
+      setIdeasData(null);
+    } finally {
+      setIdeasLoading(false);
+      if (showRefreshing) setIdeasRefreshing(false);
+    }
+  }, [data, ideasIntent, ideasUniverse, modeParam]);
+
   useEffect(() => {
     loadReport();
     const interval = setInterval(() => loadReport(), LIVE_REFRESH_INTERVAL_MS);
     return () => clearInterval(interval);
   }, [loadReport]);
+
+  useEffect(() => {
+    loadRecommendations();
+  }, [modeParam, ideasUniverse, ideasIntent]);
 
   useEffect(() => {
     const stream = new EventSource(`${API_BASE}/api/stream/report?mode=${modeParam}`);
@@ -292,6 +354,10 @@ export default function App() {
     latestBundleIdRef.current = "";
     setData(null);
     setLoading(true);
+    setIdeasData(null);
+    setIdeasLoading(true);
+    setIdeasError("");
+    setExpandedIdeaId("");
   }, [demoMode]);
 
   useEffect(() => {
@@ -318,6 +384,13 @@ export default function App() {
   const pendingCount = Number.isFinite(Number(pendingReview.pendingCount))
     ? Number(pendingReview.pendingCount)
     : null;
+  const ideasTop = Array.isArray(ideasData?.top_ideas) ? ideasData.top_ideas : [];
+  const ideasFetchState = String(ideasData?.fetch_state || "OK").toUpperCase();
+  const ideasUpdatedAt = ideasData?.generated_at || null;
+  const ideasLimitedMode = Boolean(ideasData?.guardrails?.limited_mode);
+  const ideasLimitedReason = String(
+    ideasData?.guardrails?.reason || "Portfolio guardrails active. Showing risk-reducing ideas only."
+  );
 
   const bprPct = toFinite(account.bpr_used_pct_netliq);
   const delta = toFinite(portfolio.net_beta_weighted_delta);
@@ -463,6 +536,27 @@ export default function App() {
     }
   }, [loadReport, modeParam]);
 
+  const submitIdeaFeedback = useCallback(async (idea, verdict) => {
+    try {
+      await fetch(`${API_BASE}/api/recommendations/feedback`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          candidate_id: idea?.candidate_id || null,
+          symbol: idea?.symbol || null,
+          verdict,
+          context: {
+            mode: modeParam,
+            strategy: idea?.strategy || null,
+            dte: idea?.dte ?? null,
+          },
+        }),
+      });
+    } catch {
+      // non-blocking UX action
+    }
+  }, [modeParam]);
+
   const passCount = guardrails.filter((g) => g.status === "pass").length;
   const watchCount = guardrails.filter((g) => g.status === "watch").length;
   const failCount = guardrails.filter((g) => g.status === "fail").length;
@@ -498,6 +592,7 @@ export default function App() {
     : "N/A (insufficient data)";
   const healthDisplay = isFailedFetch || health === null ? "—" : `${Math.round(health)}`;
   const showHealthOutOf = Number.isFinite(health) && !isFailedFetch;
+  const noIdeaSignals = !ideasLoading && ideasFetchState !== "FAILED" && ideasTop.length === 0;
   const dataStateTone = demoMode
     ? "demo"
     : isFailedFetch
@@ -768,6 +863,174 @@ export default function App() {
                   </button>
                 ) : null}
               </div>
+            )}
+          </section>
+
+          <section className={`panel trade-ideas-panel ${ideasLimitedMode ? "limited" : ""}`}>
+            <div className="trade-ideas-head">
+              <div>
+                <h2>Today&apos;s Trade Ideas</h2>
+                <p className="trade-ideas-subtitle">
+                  Based on IV regime shifts and portfolio context
+                </p>
+              </div>
+              <div className="trade-ideas-controls">
+                <select
+                  className="ideas-select"
+                  value={ideasUniverse}
+                  onChange={(event) => setIdeasUniverse(event.target.value)}
+                  aria-label="Universe"
+                >
+                  <option value="all">All monitored</option>
+                  <option value="etf">ETFs only</option>
+                  <option value="mega_cap_tech">Mega-cap tech</option>
+                  <option value="crypto_proxy">Crypto proxies</option>
+                </select>
+                <div className="ideas-intent-group" role="tablist" aria-label="Strategy intent">
+                  {[
+                    { key: "income", label: "Income" },
+                    { key: "neutral", label: "Neutral" },
+                    { key: "directional", label: "Directional" },
+                    { key: "hedge", label: "Hedge" },
+                  ].map((intent) => (
+                    <button
+                      key={intent.key}
+                      type="button"
+                      className={`ideas-intent-btn ${ideasIntent === intent.key ? "active" : ""}`}
+                      onClick={() => setIdeasIntent(intent.key)}
+                    >
+                      {intent.label}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  className="ideas-refresh"
+                  onClick={() => loadRecommendations({ generate: true, showRefreshing: true })}
+                  disabled={ideasRefreshing}
+                >
+                  {ideasRefreshing ? "Refreshing..." : "Refresh"}
+                </button>
+                <label className="ideas-explain-toggle">
+                  <input
+                    type="checkbox"
+                    checked={showIdeasExplain}
+                    onChange={(event) => setShowIdeasExplain(event.target.checked)}
+                  />
+                  Explain
+                </label>
+                <span className="metric-helper">
+                  Updated {ideasUpdatedAt ? new Date(ideasUpdatedAt).toLocaleTimeString() : "N/A"}
+                </span>
+              </div>
+            </div>
+
+            {ideasLimitedMode ? (
+              <div className="ideas-limited-banner">{ideasLimitedReason}</div>
+            ) : null}
+            {ideasError ? <p className="ideas-error">{summarizeError(ideasError, 220)}</p> : null}
+
+            {ideasLoading ? (
+              <div className="ideas-loading">
+                {[1, 2, 3].map((index) => (
+                  <div key={index} className="ideas-skeleton-row" />
+                ))}
+              </div>
+            ) : (
+              noIdeaSignals ? (
+                <div className="ideas-empty">
+                  <div className="ideas-empty-icon">◔</div>
+                  <p>No high-quality IV dislocations today.</p>
+                  <span>System prefers patience over forcing trades.</span>
+                </div>
+              ) : (
+                <div className="ideas-rows">
+                  {ideasTop.slice(0, 5).map((idea, index) => {
+                    const ivrValue = toFinite(idea.ivr);
+                    const iv5d = toFinite(idea.implied_volatility_index_5_day_change);
+                    const rowId = `${idea.candidate_id || idea.symbol || index}`;
+                    const expanded = expandedIdeaId === rowId;
+                    const warnings = Array.isArray(idea.warnings) ? idea.warnings : [];
+                    const whyNow = String(idea.why_now || idea.reason_signal || "").trim();
+                    const strategyLabel = `${idea.dte ?? "N/A"} DTE ${formatStrategyLabel(idea.strategy)}`;
+                    const reason = String(idea.reason_1l || "").trim() || "Signal aligned with guardrails and portfolio context.";
+                    return (
+                      <article key={rowId} className="idea-row">
+                        <div className="idea-row-head">
+                          <div className="idea-ticker-line">
+                            <strong>{idea.symbol || "N/A"}</strong>
+                            {Number.isFinite(ivrValue) ? <span className="idea-chip">IVR {ivrValue.toFixed(1)}%</span> : null}
+                            {Number.isFinite(iv5d) ? (
+                              <span className="idea-chip">5D IV {iv5d >= 0 ? "+" : ""}{iv5d.toFixed(2)}</span>
+                            ) : null}
+                            {idea.volatility_regime === "HIGH" ? <span className="idea-chip">VIX Spike</span> : null}
+                            {idea.liquidity_tier ? <span className="idea-chip">Liquidity {idea.liquidity_tier}</span> : null}
+                          </div>
+                          <button
+                            type="button"
+                            className={`idea-chevron ${expanded ? "open" : ""}`}
+                            onClick={() => setExpandedIdeaId((current) => (current === rowId ? "" : rowId))}
+                            aria-expanded={expanded}
+                          >
+                            ▸
+                          </button>
+                        </div>
+                        <p className="idea-strategy">{strategyLabel}</p>
+                        <p className="idea-metrics-line">
+                          BP {fmtUsd(idea.bp_estimate)} • Max Risk {fmtUsd(idea.max_loss_estimate)} • Theta {fmtSigned(idea.theta_estimate, 0)} • POP {fmtPct(idea.pop_proxy)}
+                        </p>
+                        <p className="idea-reason" title={reason}>{reason}</p>
+                        <p className="idea-confidence">{confidenceCopy(idea.confidence)}</p>
+                        <div className="idea-actions">
+                          <button type="button" className="idea-btn primary" onClick={() => submitIdeaFeedback(idea, "simulate")}>
+                            Simulate
+                          </button>
+                          <button type="button" className="idea-btn" onClick={() => submitIdeaFeedback(idea, "watch")}>
+                            Watch
+                          </button>
+                          <button type="button" className="idea-btn" onClick={() => submitIdeaFeedback(idea, "prefill")}>
+                            Prefill
+                          </button>
+                        </div>
+                        {expanded ? (
+                          <div className="idea-expanded">
+                            {showIdeasExplain ? (
+                              <>
+                                <div className="idea-detail-group">
+                                  <h4>Signal Breakdown</h4>
+                                  <ul className="tiny-list">
+                                    {Number.isFinite(ivrValue) ? <li>IVR {ivrValue.toFixed(1)} (signal regime)</li> : null}
+                                    {Number.isFinite(iv5d) ? <li>Implied-volatility-index 5-day-change {iv5d >= 0 ? "+" : ""}{iv5d.toFixed(2)}</li> : null}
+                                    {idea.volatility_regime ? <li>Volatility regime {idea.volatility_regime}</li> : null}
+                                    {whyNow ? <li>{whyNow}</li> : null}
+                                  </ul>
+                                </div>
+                                <div className="idea-detail-group">
+                                  <h4>Why This Strategy</h4>
+                                  <ul className="tiny-list">
+                                    <li>{strategyLabel} aligns to current intent ({formatStrategyLabel(idea.strategy_intent)})</li>
+                                    <li>Portfolio-aware sizing and BP estimate included in rank</li>
+                                  </ul>
+                                </div>
+                              </>
+                            ) : null}
+                            <div className="idea-detail-group">
+                              <h4>Risk Notes</h4>
+                              {warnings.length ? (
+                                <ul className="tiny-list">
+                                  {warnings.map((warning) => <li key={`${rowId}-${warning}`}>{warning}</li>)}
+                                </ul>
+                              ) : (
+                                <p className="metric-helper">No immediate warnings.</p>
+                              )}
+                            </div>
+                          </div>
+                        ) : null}
+                      </article>
+                    );
+                  })}
+                </div>
+              )
             )}
           </section>
 

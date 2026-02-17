@@ -10,6 +10,7 @@ import { TastytradeClient } from "./lib/tastytradeClient.js";
 import { buildPortfolioReport, getRulesetSha } from "./lib/ruleEngine.js";
 import { LiveQuoteStream } from "./lib/liveQuoteStream.js";
 import { PendingOrdersReviewService } from "./lib/pendingOrdersReview.js";
+import { RecommendationsService } from "./lib/recommendationsService.js";
 
 loadTastytradeEnv();
 const __filename = fileURLToPath(import.meta.url);
@@ -46,9 +47,11 @@ const deterministicReportCache = new Map();
 const RULESET_SHA = getRulesetSha();
 const EVAL_LOG_DIR = path.resolve(__dirname, "../data/evaluations");
 const REPLAY_STORE_PATH = path.resolve(__dirname, "../data/replay_bundles.json");
+const RECOMMENDER_STORE_PATH = path.resolve(__dirname, "../data/recommendations_store.json");
 const QUOTE_STALE_SEC = Number(process.env.QUOTE_STALE_SEC || 30);
 const GREEKS_STALE_MIN = Number(process.env.GREEKS_STALE_MIN || 5);
 const ORDERS_STALE_SEC = Number(process.env.ORDERS_STALE_SEC || 20);
+const recommendationsService = new RecommendationsService({ storePath: RECOMMENDER_STORE_PATH });
 
 function normalizeAuthError(message) {
   const raw = String(message || "");
@@ -606,6 +609,104 @@ function buildDemoReport() {
   return report;
 }
 
+function parseCustomSymbols(value) {
+  if (Array.isArray(value)) {
+    return [...new Set(value.map((item) => String(item || "").toUpperCase().trim()).filter(Boolean))];
+  }
+  if (typeof value === "string") {
+    return [...new Set(value.split(",").map((item) => item.toUpperCase().trim()).filter(Boolean))];
+  }
+  return [];
+}
+
+function parseRecommendationFilters(req) {
+  const body = req?.body && typeof req.body === "object" ? req.body : {};
+  const query = req?.query && typeof req.query === "object" ? req.query : {};
+  return {
+    universe: String(body.universe || query.universe || "all").toLowerCase(),
+    strategy_intent: String(body.strategy_intent || query.strategy_intent || "income").toLowerCase(),
+    risk_mode: String(body.risk_mode || query.risk_mode || "normal").toLowerCase(),
+    custom_symbols: parseCustomSymbols(body.custom_symbols || query.custom_symbols || query.symbols),
+  };
+}
+
+function buildRecommendationFailure({ mode, filters, reason, fetchState = "FAILED", errors = [] }) {
+  return {
+    generated_at: new Date().toISOString(),
+    data_source: mode.toUpperCase(),
+    fetch_state: fetchState,
+    version: "1.0.0",
+    ivr_method: (process.env.RECOMMENDER_IVR_METHOD || "rank").toLowerCase() === "percentile" ? "percentile" : "rank",
+    filters,
+    market_context: {
+      vix_now: null,
+      vix_5d_pct: null,
+      volatility_regime: "UNKNOWN",
+    },
+    portfolio_context: {
+      status: "UNKNOWN",
+      bpr_used_pct: null,
+      bp_headroom_pct: null,
+      net_delta: null,
+      risk_mode: String(filters.risk_mode || "normal").toUpperCase(),
+    },
+    guardrails: {
+      limited_mode: true,
+      reason: reason || "Live data unavailable.",
+    },
+    universe: [],
+    signals: [],
+    rejections: [],
+    candidates: [],
+    top_ideas: [],
+    stale: true,
+    errors: [reason, ...(errors || [])].filter(Boolean),
+  };
+}
+
+async function resolveReportForMode(mode) {
+  if (mode === "demo") {
+    if (!lastDemoReport) {
+      lastDemoReport = buildDemoReport();
+    }
+    return lastDemoReport;
+  }
+  if (lastGoodLiveReport) return lastGoodLiveReport;
+  const { report, meta } = await computeLiveReport();
+  const sectionErrors = Object.values(meta?.section_errors || {}).filter(Boolean);
+  const fetchState = meta?.fetch_state || (report?.partial ? "PARTIAL" : "OK");
+  return withDashboardContract(report, {
+    mode: "live",
+    fetchState,
+    errors: sectionErrors,
+  });
+}
+
+async function generateRecommendationsForMode(mode, filters = {}) {
+  if (mode === "demo") {
+    return recommendationsService.generate({ mode: "demo", filters });
+  }
+  const report = await resolveReportForMode("live");
+  const fetchState = String(report?.meta?.fetchState || "FAILED").toUpperCase();
+  if (fetchState === "FAILED") {
+    return buildRecommendationFailure({
+      mode: "live",
+      filters,
+      reason: report?.errors?.[0] || "Unable to load live account data for recommendations.",
+      fetchState,
+      errors: report?.errors || [],
+    });
+  }
+  const client = new TastytradeClient();
+  await client.authenticate();
+  return recommendationsService.generate({
+    mode: "live",
+    client,
+    report,
+    filters,
+  });
+}
+
 app.get("/api/health", (_req, res) => {
   res.json({ status: "ok", now: new Date().toISOString() });
 });
@@ -657,6 +758,130 @@ app.get("/api/report", async (req, res) => {
     }
     return res.status(200).json(failed);
   }
+});
+
+app.get("/api/market/signals", async (req, res) => {
+  const mode = normalizeMode(req.query.mode);
+  const filters = parseRecommendationFilters(req);
+  try {
+    const payload = await generateRecommendationsForMode(mode, filters);
+    return res.json({
+      generated_at: payload.generated_at || new Date().toISOString(),
+      mode,
+      data_source: payload.data_source || mode.toUpperCase(),
+      fetch_state: payload.fetch_state || "OK",
+      ivr_method: payload.ivr_method || "rank",
+      filters: payload.filters || filters,
+      market_context: payload.market_context || {},
+      universe: payload.universe || [],
+      signals: payload.signals || [],
+      rejections: payload.rejections || [],
+      stale: Boolean(payload.stale),
+      errors: payload.errors || [],
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const normalized = normalizeAuthError(message);
+    return res.status(200).json({
+      generated_at: new Date().toISOString(),
+      mode,
+      data_source: mode.toUpperCase(),
+      fetch_state: "FAILED",
+      filters,
+      market_context: {},
+      universe: [],
+      signals: [],
+      rejections: [],
+      stale: true,
+      errors: [normalized],
+    });
+  }
+});
+
+app.post("/api/recommendations/generate", async (req, res) => {
+  const mode = normalizeMode(req.query.mode || req.body?.mode);
+  const filters = parseRecommendationFilters(req);
+  try {
+    const payload = await generateRecommendationsForMode(mode, filters);
+    return res.json(payload);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const normalized = normalizeAuthError(message);
+    return res.status(200).json(buildRecommendationFailure({
+      mode,
+      filters,
+      reason: normalized,
+      fetchState: "FAILED",
+      errors: [normalized],
+    }));
+  }
+});
+
+app.get("/api/recommendations/latest", async (req, res) => {
+  const mode = normalizeMode(req.query.mode);
+  const filters = parseRecommendationFilters(req);
+  try {
+    if (mode === "demo") {
+      const payload = await recommendationsService.generate({
+        mode: "demo",
+        filters,
+      });
+      return res.json(payload);
+    }
+
+    const latest = recommendationsService.latest();
+    if (latest?.data_source === "LIVE" && !filters?.custom_symbols?.length) {
+      return res.json(latest);
+    }
+
+    const payload = await generateRecommendationsForMode("live", filters);
+    return res.json(payload);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const normalized = normalizeAuthError(message);
+    return res.status(200).json(buildRecommendationFailure({
+      mode,
+      filters,
+      reason: normalized,
+      fetchState: "FAILED",
+      errors: [normalized],
+    }));
+  }
+});
+
+app.get("/api/recommendations/history", (req, res) => {
+  const mode = normalizeMode(req.query.mode);
+  const days = Number(req.query.days || 30);
+  const rows = recommendationsService.history(days);
+  const filtered =
+    mode === "live"
+      ? rows.filter((row) => String(row?.data_source || "").toUpperCase() === "LIVE")
+      : mode === "demo"
+        ? rows.filter((row) => String(row?.data_source || "").toUpperCase() === "DEMO")
+        : rows;
+  res.json({
+    mode,
+    days: Number.isFinite(days) ? days : 30,
+    count: filtered.length,
+    items: filtered,
+  });
+});
+
+app.post("/api/recommendations/feedback", (req, res) => {
+  const entry = recommendationsService.feedback(req.body || {});
+  res.json({ ok: true, entry });
+});
+
+app.get("/api/recommendations/why-not", (req, res) => {
+  const symbol = String(req.query.symbol || "").toUpperCase().trim();
+  if (!symbol) {
+    return res.status(400).json({ ok: false, error: "symbol_required" });
+  }
+  const result = recommendationsService.whyNotRecommended(symbol);
+  if (!result) {
+    return res.status(404).json({ ok: false, error: "no_recommendation_history", symbol });
+  }
+  return res.json({ ok: true, ...result });
 });
 
 app.get("/api/debug/connection", async (_req, res) => {
