@@ -186,10 +186,11 @@ function formatStrategyLabel(value) {
 }
 
 function confidenceCopy(value) {
-  const normalized = String(value || "").toUpperCase();
-  if (normalized === "HIGH") return "Confidence: Strong";
-  if (normalized === "MED") return "Confidence: Moderate";
-  if (normalized === "LOW") return "Confidence: Opportunistic";
+  const normalized = String(value || "").trim().toLowerCase();
+  if (normalized === "high") return "Confidence: High";
+  if (normalized === "strong") return "Confidence: High";
+  if (normalized === "medium" || normalized === "med" || normalized === "moderate") return "Confidence: Moderate";
+  if (normalized === "low" || normalized === "opportunistic") return "Confidence: Opportunistic";
   return "Confidence: Moderate";
 }
 
@@ -295,6 +296,7 @@ export default function App() {
       universe: ideasUniverse,
       strategy_intent: ideasIntent,
       risk_mode: riskMode,
+      explain: showIdeasExplain,
     };
     try {
       const endpoint = generate ? "/api/recommendations/generate" : "/api/recommendations/latest";
@@ -314,7 +316,7 @@ export default function App() {
       setIdeasLoading(false);
       if (showRefreshing) setIdeasRefreshing(false);
     }
-  }, [data, ideasIntent, ideasUniverse, modeParam]);
+  }, [data, ideasIntent, ideasUniverse, modeParam, showIdeasExplain]);
 
   useEffect(() => {
     loadReport();
@@ -384,13 +386,39 @@ export default function App() {
   const pendingCount = Number.isFinite(Number(pendingReview.pendingCount))
     ? Number(pendingReview.pendingCount)
     : null;
-  const ideasTop = Array.isArray(ideasData?.top_ideas) ? ideasData.top_ideas : [];
+  const ideasTop = Array.isArray(ideasData?.ideas)
+    ? ideasData.ideas
+    : Array.isArray(ideasData?.top_ideas)
+      ? ideasData.top_ideas
+      : [];
   const ideasFetchState = String(ideasData?.fetch_state || "OK").toUpperCase();
   const ideasUpdatedAt = ideasData?.generated_at || null;
   const ideasLimitedMode = Boolean(ideasData?.guardrails?.limited_mode);
   const ideasLimitedReason = String(
     ideasData?.guardrails?.reason || "Portfolio guardrails active. Showing risk-reducing ideas only."
   );
+  const marketContextLines = Array.isArray(ideasData?.market_context?.lines)
+    ? ideasData.market_context.lines.slice(0, 3)
+    : [];
+  const scannerSummary = ideasData?.scanner_summary || {};
+  const scannedNames = Number.isFinite(Number(scannerSummary.scanned)) ? Number(scannerSummary.scanned) : null;
+  const minorSpikesFiltered = Number.isFinite(Number(scannerSummary.minor_spikes_filtered))
+    ? Number(scannerSummary.minor_spikes_filtered)
+    : null;
+  const passedQualityThreshold = Number.isFinite(Number(scannerSummary.passed_quality_threshold))
+    ? Number(scannerSummary.passed_quality_threshold)
+    : null;
+  const ivThresholdLabel = Number.isFinite(Number(ideasData?.market_context?.iv_expansion_threshold_ivr_5d))
+    ? `≥ +${Number(ideasData.market_context.iv_expansion_threshold_ivr_5d)} IVR / 5D`
+    : "rule-based";
+  const ideasRejections = Array.isArray(ideasData?.rejections) ? ideasData.rejections : [];
+  const ideasNotes = Array.isArray(ideasData?.notes) ? ideasData.notes : [];
+  const ideaStreak = ideasData?.idea_streak || {};
+  const ideasTodayCount = Number.isFinite(Number(ideaStreak.today_count)) ? Number(ideaStreak.today_count) : ideasTop.length;
+  const streakLookbackDays = Number.isFinite(Number(ideaStreak.lookback_days)) ? Number(ideaStreak.lookback_days) : 5;
+  const streakDaysWithTwoPlus = Number.isFinite(Number(ideaStreak.days_with_2plus_ideas))
+    ? Number(ideaStreak.days_with_2plus_ideas)
+    : 0;
 
   const bprPct = toFinite(account.bpr_used_pct_netliq);
   const delta = toFinite(portfolio.net_beta_weighted_delta);
@@ -871,8 +899,12 @@ export default function App() {
               <div>
                 <h2>Today&apos;s Trade Ideas</h2>
                 <p className="trade-ideas-subtitle">
-                  Based on IV regime shifts and portfolio context
+                  Signal-driven opportunities based on IV regime + your portfolio guardrails
                 </p>
+                <div className="trade-ideas-badges">
+                  <span className="idea-chip">IV Regime: {String(ideasData?.market_context?.volatility_regime || "UNKNOWN").toUpperCase()}</span>
+                  <span className="idea-chip">IV Expansion Threshold: {ivThresholdLabel}</span>
+                </div>
               </div>
               <div className="trade-ideas-controls">
                 <select
@@ -922,12 +954,28 @@ export default function App() {
                 <span className="metric-helper">
                   Updated {ideasUpdatedAt ? new Date(ideasUpdatedAt).toLocaleTimeString() : "N/A"}
                 </span>
+                <span className="metric-helper ideas-streak">
+                  {ideasTodayCount} ideas today · {streakDaysWithTwoPlus} of last {streakLookbackDays} days had 2+ ideas
+                </span>
               </div>
             </div>
 
             {ideasLimitedMode ? (
               <div className="ideas-limited-banner">{ideasLimitedReason}</div>
             ) : null}
+            {marketContextLines.length ? (
+              <div className="market-context-block">
+                <p className="metric-helper">Market Context</p>
+                <div className="market-context-lines">
+                  {marketContextLines.map((line) => (
+                    <span key={line}>• {line}</span>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+            <p className="ideas-scanner-summary">
+              Scanned {scannedNames ?? "N/A"} names · {minorSpikesFiltered ?? 0} minor spikes filtered · {passedQualityThreshold ?? 0} passed quality threshold
+            </p>
             {ideasError ? <p className="ideas-error">{summarizeError(ideasError, 220)}</p> : null}
 
             {ideasLoading ? (
@@ -942,18 +990,19 @@ export default function App() {
                   <div className="ideas-empty-icon">◔</div>
                   <p>No high-quality IV dislocations today.</p>
                   <span>System prefers patience over forcing trades.</span>
+                  {ideasNotes.length ? <span>{ideasNotes[0]}</span> : null}
                 </div>
               ) : (
                 <div className="ideas-rows">
                   {ideasTop.slice(0, 5).map((idea, index) => {
-                    const ivrValue = toFinite(idea.ivr);
-                    const iv5d = toFinite(idea.implied_volatility_index_5_day_change);
+                    const ivrValue = toFinite(idea.ivr ?? idea.metrics?.ivr);
+                    const iv5d = toFinite(idea.implied_volatility_index_5_day_change ?? idea.metrics?.deltaIvr5d);
                     const rowId = `${idea.candidate_id || idea.symbol || index}`;
                     const expanded = expandedIdeaId === rowId;
                     const warnings = Array.isArray(idea.warnings) ? idea.warnings : [];
-                    const whyNow = String(idea.why_now || idea.reason_signal || "").trim();
+                    const whyNow = String(idea.why_now || idea.reason_signal || idea.reasonOneLiner || "").trim();
                     const strategyLabel = `${idea.dte ?? "N/A"} DTE ${formatStrategyLabel(idea.strategy)}`;
-                    const reason = String(idea.reason_1l || "").trim() || "Signal aligned with guardrails and portfolio context.";
+                    const reason = String(idea.reasonOneLiner || idea.reason_1l || "").trim() || "Signal aligned with guardrails and portfolio context.";
                     return (
                       <article key={rowId} className="idea-row">
                         <div className="idea-row-head">
@@ -975,12 +1024,38 @@ export default function App() {
                             ▸
                           </button>
                         </div>
+                        <div className="idea-edge-row">
+                          <div className="idea-edge-track" role="img" aria-label={`Edge score ${toFinite(idea.edgeScore)?.toFixed(1) || "N/A"} out of 10`}>
+                            <span className="idea-edge-fill" style={{ width: `${Math.max(0, Math.min(100, (toFinite(idea.edgeScore) || 0) * 10))}%` }} />
+                            <span className="idea-edge-tick tick-3" />
+                            <span className="idea-edge-tick tick-6" />
+                            <span className="idea-edge-tick tick-85" />
+                          </div>
+                          <span className="idea-edge-label">
+                            Edge {toFinite(idea.edgeScore) === null ? "N/A" : `${toFinite(idea.edgeScore).toFixed(1)}/10`} · {confidenceCopy(idea.confidence).replace("Confidence: ", "")}
+                          </span>
+                        </div>
+                        <div className="idea-why-row">
+                          {(Array.isArray(idea.driver_chips) ? idea.driver_chips : [])
+                            .slice(0, 2)
+                            .map((chip) => (
+                              <span key={`${rowId}-${chip}`} className="idea-driver-chip">{chip}</span>
+                            ))}
+                        </div>
                         <p className="idea-strategy">{strategyLabel}</p>
                         <p className="idea-metrics-line">
                           BP {fmtUsd(idea.bp_estimate)} • Max Risk {fmtUsd(idea.max_loss_estimate)} • Theta {fmtSigned(idea.theta_estimate, 0)} • POP {fmtPct(idea.pop_proxy)}
                         </p>
+                        <p className="idea-guardrail-line">
+                          BPR after fill: {Number.isFinite(toFinite(idea?.metrics?.bprAfterFillPct))
+                            ? `${fmtPct(idea.metrics.bprAfterFillPct)} (limit ${fmtPct(idea?.metrics?.bprLimitPct)})`
+                            : "N/A"} • Net delta change: {Number.isFinite(toFinite(idea?.metrics?.netDeltaChangeEstimate))
+                              ? fmtSigned(idea.metrics.netDeltaChangeEstimate, 2)
+                              : "N/A"} {Number.isFinite(toFinite(idea?.metrics?.deltaEnvelope))
+                                ? `(envelope ±${toFinite(idea.metrics.deltaEnvelope).toFixed(1)})`
+                                : ""}
+                        </p>
                         <p className="idea-reason" title={reason}>{reason}</p>
-                        <p className="idea-confidence">{confidenceCopy(idea.confidence)}</p>
                         <div className="idea-actions">
                           <button type="button" className="idea-btn primary" onClick={() => submitIdeaFeedback(idea, "simulate")}>
                             Simulate
@@ -1008,9 +1083,35 @@ export default function App() {
                                 <div className="idea-detail-group">
                                   <h4>Why This Strategy</h4>
                                   <ul className="tiny-list">
-                                    <li>{strategyLabel} aligns to current intent ({formatStrategyLabel(idea.strategy_intent)})</li>
+                                    <li>{strategyLabel} aligns to current intent ({formatStrategyLabel(idea.strategy_intent || idea.strategyType)})</li>
                                     <li>Portfolio-aware sizing and BP estimate included in rank</li>
+                                    {Array.isArray(idea.driversTop) && idea.driversTop.length ? (
+                                      <li>Top drivers: {idea.driversTop.join(", ")}</li>
+                                    ) : null}
                                   </ul>
+                                </div>
+                                <div className="idea-detail-group">
+                                  <h4>Driver Breakdown</h4>
+                                  <table className="idea-breakdown-table">
+                                    <tbody>
+                                      <tr>
+                                        <td>IV dislocation</td>
+                                        <td>{Number.isFinite(toFinite(idea?.explain?.contributions?.iv)) ? toFinite(idea.explain.contributions.iv).toFixed(2) : "N/A"}</td>
+                                      </tr>
+                                      <tr>
+                                        <td>Liquidity</td>
+                                        <td>{Number.isFinite(toFinite(idea?.explain?.contributions?.liquidity)) ? toFinite(idea.explain.contributions.liquidity).toFixed(2) : "N/A"}</td>
+                                      </tr>
+                                      <tr>
+                                        <td>Regime fit</td>
+                                        <td>{Number.isFinite(toFinite(idea?.explain?.contributions?.regime)) ? toFinite(idea.explain.contributions.regime).toFixed(2) : "N/A"}</td>
+                                      </tr>
+                                      <tr>
+                                        <td>Portfolio fit</td>
+                                        <td>{Number.isFinite(toFinite(idea?.explain?.contributions?.portfolioFit)) ? toFinite(idea.explain.contributions.portfolioFit).toFixed(2) : "N/A"}</td>
+                                      </tr>
+                                    </tbody>
+                                  </table>
                                 </div>
                               </>
                             ) : null}
@@ -1024,6 +1125,17 @@ export default function App() {
                                 <p className="metric-helper">No immediate warnings.</p>
                               )}
                             </div>
+                            {idea?.gates?.checks ? (
+                              <div className="idea-detail-group">
+                                <h4>Gate Status</h4>
+                                <ul className="tiny-list">
+                                  <li>IV Dislocation: {idea.gates.checks.ivDislocationPass ? "Pass" : "Fail"}</li>
+                                  <li>Liquidity: {idea.gates.checks.liquidityPass ? "Pass" : "Fail"}</li>
+                                  <li>Portfolio Safety: {idea.gates.checks.portfolioSafetyPass ? "Pass" : "Fail"}</li>
+                                  <li>Event Risk: {idea.gates.checks.eventRiskPass ? "Pass" : "Fail"}</li>
+                                </ul>
+                              </div>
+                            ) : null}
                           </div>
                         ) : null}
                       </article>
@@ -1032,6 +1144,18 @@ export default function App() {
                 </div>
               )
             )}
+            {showIdeasExplain && ideasRejections.length ? (
+              <div className="ideas-rejections">
+                <h4>Filtered Out (Why not recommended)</h4>
+                <ul className="tiny-list">
+                  {ideasRejections.slice(0, 10).map((item, idx) => (
+                    <li key={`${item.symbol || "UNKNOWN"}-${idx}`}>
+                      {item.symbol || "UNKNOWN"}{item.strategy ? ` (${formatStrategyLabel(item.strategy)})` : ""}: {item.reason || "Filtered by quality gate"}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
           </section>
 
           <section className="panel pending-panel">

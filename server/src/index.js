@@ -622,11 +622,13 @@ function parseCustomSymbols(value) {
 function parseRecommendationFilters(req) {
   const body = req?.body && typeof req.body === "object" ? req.body : {};
   const query = req?.query && typeof req.query === "object" ? req.query : {};
+  const rawExplain = body.explain ?? query.explain;
   return {
     universe: String(body.universe || query.universe || "all").toLowerCase(),
     strategy_intent: String(body.strategy_intent || query.strategy_intent || "income").toLowerCase(),
     risk_mode: String(body.risk_mode || query.risk_mode || "normal").toLowerCase(),
     custom_symbols: parseCustomSymbols(body.custom_symbols || query.custom_symbols || query.symbols),
+    explain: rawExplain === true || String(rawExplain || "").toLowerCase() === "true",
   };
 }
 

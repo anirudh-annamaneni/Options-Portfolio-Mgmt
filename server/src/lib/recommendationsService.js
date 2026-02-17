@@ -8,6 +8,12 @@ const HISTORY_LIMIT = Number(process.env.RECOMMENDER_HISTORY_LIMIT || 200);
 const PRE_RANK_LIMIT = Number(process.env.RECOMMENDER_PRE_RANK_LIMIT || 20);
 const MAX_IDEAS = Number(process.env.RECOMMENDER_MAX_IDEAS || 5);
 const IVR_METHOD = (process.env.RECOMMENDER_IVR_METHOD || "rank").toLowerCase() === "percentile" ? "percentile" : "rank";
+const EDGE_MIN_SCORE = Number(process.env.RECOMMENDER_MIN_EDGE_SCORE || 6.8);
+const IVR_DISLOCATION_MIN = Number(process.env.RECOMMENDER_IVR_DISLOCATION_MIN || 8);
+const ZIV_DISLOCATION_MIN = Number(process.env.RECOMMENDER_ZIV_DISLOCATION_MIN || 1.25);
+const LIQUIDITY_MIN_OI_RANK = Number(process.env.RECOMMENDER_MIN_OI_RANK || 0.4);
+const LIQUIDITY_MAX_SPREAD_PCT = Number(process.env.RECOMMENDER_MAX_SPREAD_PCT || 0.015);
+const EARNINGS_BLOCK_DAYS = Number(process.env.RECOMMENDER_EARNINGS_BLOCK_DAYS || 3);
 
 const LIQUIDITY_MIN_BY_TIER = {
   A: 60,
@@ -99,6 +105,45 @@ function clamp(value, min = 0, max = 1) {
   return Math.max(min, Math.min(max, value));
 }
 
+function clamp01(value) {
+  return clamp(value, 0, 1);
+}
+
+function sCurve(value, min, max) {
+  if (!Number.isFinite(value) || !Number.isFinite(min) || !Number.isFinite(max) || max <= min) return 0;
+  return clamp01((value - min) / (max - min));
+}
+
+function mean(values = []) {
+  const rows = values.filter((v) => Number.isFinite(v));
+  if (!rows.length) return null;
+  return rows.reduce((acc, v) => acc + v, 0) / rows.length;
+}
+
+function stdev(values = []) {
+  const rows = values.filter((v) => Number.isFinite(v));
+  if (rows.length < 2) return null;
+  const avg = mean(rows);
+  const variance = rows.reduce((acc, v) => acc + ((v - avg) ** 2), 0) / rows.length;
+  return Math.sqrt(variance);
+}
+
+function zScore(value, series = []) {
+  if (!Number.isFinite(value)) return null;
+  const avg = mean(series);
+  const sd = stdev(series);
+  if (!Number.isFinite(avg) || !Number.isFinite(sd) || sd <= 0) return null;
+  return (value - avg) / sd;
+}
+
+function percentileRank(value, population = []) {
+  if (!Number.isFinite(value)) return null;
+  const rows = population.filter((v) => Number.isFinite(v)).sort((a, b) => a - b);
+  if (!rows.length) return null;
+  const below = rows.filter((v) => v <= value).length;
+  return clamp01(below / rows.length);
+}
+
 function nowIso() {
   return new Date().toISOString();
 }
@@ -165,8 +210,37 @@ function ivrValue(metric) {
   return IVR_METHOD === "percentile" ? pct : rank;
 }
 
+function inferredSpreadPct(metric, liquidityScore = 0) {
+  const explicit = safeNum(
+    metric?.["atm-spread-pct"] ??
+      metric?.["bid-ask-spread-pct"] ??
+      metric?.["bid-ask-spread-percent"] ??
+      metric?.spread_pct ??
+      metric?.spreadPct,
+    null
+  );
+  if (Number.isFinite(explicit) && explicit >= 0) return explicit;
+  const fallback = 0.022 - (clamp01(liquidityScore / 100) * 0.017);
+  return clamp(fallback, 0.0035, 0.03);
+}
+
+function strategyTypeFromStrategy(strategy) {
+  const name = String(strategy || "").toLowerCase();
+  if (name === "hedge_put_debit_spread") return "hedge";
+  if (name === "debit_spread" || name === "diagonal") return "directional";
+  if (name === "iron_condor" || name === "calendar") return "neutral";
+  return "income";
+}
+
 function buildSignals(metricsRows, universeRows) {
   const map = new Map((metricsRows || []).map((row) => [String(row.symbol || "").toUpperCase(), row]));
+  const oiRawRows = universeRows
+    .map((uRow) => safeNum(map.get(uRow.symbol)?.["option-open-interest"], null))
+    .filter((v) => Number.isFinite(v));
+  const volRawRows = universeRows
+    .map((uRow) => safeNum(map.get(uRow.symbol)?.["option-volume"], null))
+    .filter((v) => Number.isFinite(v));
+
   return universeRows.map((uRow) => {
     const metric = map.get(uRow.symbol) || null;
     const ivNow = safeNum(metric?.["implied-volatility-index"], null);
@@ -175,7 +249,23 @@ function buildSignals(metricsRows, universeRows) {
     const ivChangePct = Number.isFinite(ivNow) && Number.isFinite(iv5dAgo) && iv5dAgo > 0 ? (ivNow / iv5dAgo) - 1 : null;
     const ivr = ivrValue(metric);
     const liquidityScore = liquidityScoreFromMetric(metric, uRow.liquidityTier);
+    const oiRaw = safeNum(metric?.["option-open-interest"], null);
+    const volRaw = safeNum(metric?.["option-volume"], null);
+    const oiRank = Number.isFinite(oiRaw) ? percentileRank(oiRaw, oiRawRows) : null;
+    const volRank = Number.isFinite(volRaw) ? percentileRank(volRaw, volRawRows) : null;
+    const spreadPct = inferredSpreadPct(metric, liquidityScore);
     const minLiquidity = LIQUIDITY_MIN_BY_TIER[uRow.liquidityTier] || 60;
+    const earningsDays = safeNum(
+      metric?.["days-to-earnings"] ??
+        metric?.days_to_earnings ??
+        metric?.["earnings-days"] ??
+        metric?.earningsDays,
+      null
+    );
+    const liqPass = liquidityScore >= minLiquidity;
+    const oiPass = oiRank === null ? true : oiRank >= LIQUIDITY_MIN_OI_RANK;
+    const spreadPass = spreadPct <= LIQUIDITY_MAX_SPREAD_PCT;
+    const liquidityPass = liqPass && oiPass && spreadPass;
 
     return {
       symbol: uRow.symbol,
@@ -190,7 +280,11 @@ function buildSignals(metricsRows, universeRows) {
       ivr_method: IVR_METHOD,
       liquidity_score: liquidityScore,
       liquidity_gate_min: minLiquidity,
-      liquidity_pass: liquidityScore >= minLiquidity,
+      oi_rank_atm: oiRank,
+      opt_vol_rank: volRank,
+      spread_pct_atm: spreadPct,
+      earnings_days: earningsDays,
+      liquidity_pass: liquidityPass,
       metric: metric || null,
       timestamp: nowIso(),
     };
@@ -228,69 +322,259 @@ function candidateTemplate(strategy, riskMode = "normal") {
 }
 
 function strategyIntent(strategy) {
-  if (strategy === "hedge_put_debit_spread") return "hedge";
-  if (strategy === "debit_spread" || strategy === "diagonal") return "directional";
-  return "income";
+  return strategyTypeFromStrategy(strategy);
 }
 
-function buildCandidate({ signal, strategy, portfolio, volRegime, riskMode, existingPosition, dailyShownKey }) {
+function regimeCompat(strategyType, regime) {
+  const r = String(regime || "").toUpperCase();
+  const key = String(strategyType || "income").toLowerCase();
+  const map = {
+    income: { LOW: 0.35, NORMAL: 0.85, HIGH: 1.0 },
+    neutral: { LOW: 0.5, NORMAL: 1.0, HIGH: 0.7 },
+    directional: { LOW: 1.0, NORMAL: 0.65, HIGH: 0.35 },
+    hedge: { LOW: 0.45, NORMAL: 0.7, HIGH: 1.0 },
+  };
+  return map[key]?.[r] ?? 0.5;
+}
+
+function penalty(value, watch, red) {
+  return sCurve(value, watch, red);
+}
+
+function driverRankingFromContrib(contributions) {
+  const pairs = [
+    ["iv_dislocation", safeNum(contributions?.iv, 0)],
+    ["liquidity", safeNum(contributions?.liquidity, 0)],
+    ["regime_fit", safeNum(contributions?.regime, 0)],
+    ["portfolio_fit", safeNum(contributions?.portfolioFit, 0)],
+  ];
+  return pairs
+    .sort((a, b) => b[1] - a[1])
+    .filter(([, v]) => v > 0.01)
+    .slice(0, 3)
+    .map(([name]) => name);
+}
+
+function deterministicReasonOneLiner(candidate, portfolioContext = {}) {
+  const metrics = candidate?.metrics || {};
+  const drivers = candidate?.driversTop || [];
+  const primary = drivers[0] || "iv_dislocation";
+  const parts = [];
+  parts.push(`${candidate.symbol}: Edge ${safeNum(candidate.edgeScore, 0).toFixed(1)}/10`);
+
+  if (primary === "iv_dislocation") {
+    const dIvr = safeNum(metrics.deltaIvr5d, null);
+    const zIv = safeNum(metrics.zIv, null);
+    if (Number.isFinite(dIvr)) parts.push(`IVR ${dIvr >= 0 ? "+" : ""}${dIvr.toFixed(0)} in 5D`);
+    if (Number.isFinite(zIv)) parts.push(`zIV ${zIv.toFixed(2)}`);
+  } else if (primary === "liquidity") {
+    parts.push(`ATM spread ${((safeNum(metrics.spreadPctAtm, 0)) * 100).toFixed(2)}%`);
+    parts.push(`OI rank ${(safeNum(metrics.oiRankAtm, 0) * 100).toFixed(0)}%`);
+  } else if (primary === "regime_fit") {
+    parts.push(`vol regime ${String(metrics.volRegime || "unknown").toUpperCase()}`);
+    if (Number.isFinite(metrics.vix5dChangePct)) {
+      parts.push(`VIX 5D ${metrics.vix5dChangePct >= 0 ? "+" : ""}${metrics.vix5dChangePct.toFixed(1)}%`);
+    }
+  } else if (primary === "portfolio_fit") {
+    const bpr = safeNum(portfolioContext?.bprUsedPct, null);
+    if (Number.isFinite(bpr)) parts.push(`BPR used ${(bpr * 100).toFixed(1)}%`);
+    if (Number.isFinite(portfolioContext?.riskAccelerationForecast2d)) {
+      parts.push(`risk accel ${safeNum(portfolioContext.riskAccelerationForecast2d, 1).toFixed(2)}x`);
+    }
+  }
+
+  if (Number.isFinite(metrics.earningsDays) && metrics.earningsDays >= 0 && metrics.earningsDays <= 7) {
+    parts.push(`earnings in ${Math.round(metrics.earningsDays)}D`);
+  }
+  parts.push(`fits ${candidate.strategyType} mode`);
+  const out = parts.join(", ");
+  return out.length > 220 ? `${out.slice(0, 217)}...` : out;
+}
+
+function buildDriverChips(candidate) {
+  const metrics = candidate?.metrics || {};
+  const drivers = Array.isArray(candidate?.driversTop) ? candidate.driversTop : [];
+  const chips = [];
+  const pushUnique = (text) => {
+    if (!text || chips.includes(text) || chips.length >= 2) return;
+    chips.push(text);
+  };
+
+  for (const driver of drivers) {
+    if (driver === "iv_dislocation") {
+      const d = safeNum(metrics.deltaIvr5d, null);
+      if (Number.isFinite(d)) pushUnique(`IVR ${d >= 0 ? "+" : ""}${d.toFixed(1)} in 5D`);
+    } else if (driver === "liquidity") {
+      const spread = safeNum(metrics.spreadPctAtm, null);
+      if (Number.isFinite(spread)) pushUnique(`ATM spread ${(spread * 100).toFixed(2)}%`);
+    } else if (driver === "regime_fit") {
+      const regime = String(metrics.volRegime || "").toUpperCase();
+      if (regime) pushUnique(`Regime ${regime}`);
+    } else if (driver === "portfolio_fit") {
+      const accel = safeNum(metrics.riskAccelerationForecast2d, null);
+      if (Number.isFinite(accel)) pushUnique(`Risk accel ${accel.toFixed(2)}x`);
+    }
+  }
+
+  if (chips.length < 2) {
+    const fallbackSpread = safeNum(metrics.spreadPctAtm, null);
+    const fallbackDeltaIvr = safeNum(metrics.deltaIvr5d, null);
+    if (Number.isFinite(fallbackDeltaIvr)) pushUnique(`IVR ${fallbackDeltaIvr >= 0 ? "+" : ""}${fallbackDeltaIvr.toFixed(1)} in 5D`);
+    if (Number.isFinite(fallbackSpread)) pushUnique(`ATM spread ${(fallbackSpread * 100).toFixed(2)}%`);
+  }
+
+  return chips;
+}
+
+function buildCandidate({
+  signal,
+  strategy,
+  portfolio,
+  volRegime,
+  riskMode,
+  existingPosition,
+  dailyShownKey,
+  ivr5dAgo,
+  ivr20Avg,
+  ivSeries,
+  vix5dPct,
+}) {
   const tpl = candidateTemplate(strategy, riskMode);
+  const strategyType = strategyTypeFromStrategy(strategy);
   const netLiq = safeNum(portfolio?.netLiq, 0);
   const bprUsedPct = safeNum(portfolio?.bprUsedPct, 0);
-  const delta = safeNum(portfolio?.netDelta, 0);
   const bprCap = safeNum(portfolio?.bprCapPct, 0.6);
+  const netDelta = safeNum(portfolio?.netDelta, 0);
+  const portfolioStatus = String(portfolio?.status || "UNKNOWN").toUpperCase();
+  const maxShortDelta = safeNum(portfolio?.maxShortDelta, 0);
+  const nearestDte = safeNum(portfolio?.nearestDte, 999);
+  const riskAcceleration = safeNum(portfolio?.riskAcceleration, 1);
+  const riskAccelerationForecast2d = safeNum(portfolio?.riskAccelerationForecast2d, 1);
+
   const bpEstimate = Math.max(0, netLiq * tpl.bp_pct);
   const projectedBprPct = netLiq > 0 ? bprUsedPct + (bpEstimate / netLiq) : 0;
   const hardBprBreach = projectedBprPct > bprCap;
   const hardDteBreach = tpl.dte <= 21;
-
   const maxLoss = bpEstimate * tpl.max_loss_mult;
   const thetaEstimate = netLiq * tpl.theta_pct;
-  const deltaExposure = strategy === "hedge_put_debit_spread" ? -Math.abs(delta) * 0.35 : tpl.delta_target * 100;
+  const deltaExposure = strategy === "hedge_put_debit_spread" ? -Math.abs(netDelta) * 0.35 : tpl.delta_target * 100;
+  const netDeltaChangeEstimate = deltaExposure / 100;
+  const netDeltaAfterFillEstimate = netDelta + netDeltaChangeEstimate;
   const vegaExposure = netLiq * tpl.vega_pct;
   const popProxy = clamp(tpl.pop, 0.45, 0.85);
+
   const ivr = safeNum(signal.ivr, null);
-  const ivChange = safeNum(signal.implied_volatility_index_5_day_change, 0);
+  const deltaIvr5d = Number.isFinite(ivr) && Number.isFinite(ivr5dAgo) ? ivr - ivr5dAgo : null;
+  const ivNow = safeNum(signal.iv_now, null);
+  const iv20dAvg = safeNum(mean((ivSeries || []).slice(-20)), null);
+  const zIv = zScore(ivNow, (ivSeries || []).slice(-252));
+  const spreadPctAtm = safeNum(signal.spread_pct_atm, 0.03);
+  const oiRankAtm = safeNum(signal.oi_rank_atm, safeNum(signal.liquidity_score, 0) / 100);
+  const optVolRank = safeNum(signal.opt_vol_rank, safeNum(signal.liquidity_score, 0) / 100);
+  const earningsDays = safeNum(signal.earnings_days, null);
 
-  const signalStrength = Math.round(clamp(((Math.abs(ivChange) / 5) * 0.35) + ((safeNum(ivr, 25) / 100) * 0.65), 0, 1) * 100);
-  const liquidityScore = safeNum(signal.liquidity_score, 0);
-  const strategyFit = Math.round(clamp(
-    (volRegime === "HIGH" && strategy === "short_strangle" ? 0.35 : 0.7) +
-      (strategy === "hedge_put_debit_spread" && volRegime === "HIGH" ? 0.25 : 0) +
-      (strategy !== "short_strangle" ? 0.1 : 0),
-    0,
-    1
-  ) * 100);
-  const portfolioFit = Math.round(clamp(1 - Math.abs(delta) / 30, 0, 1) * 100);
-  const simplicity = Math.round((tpl.simplicity || 0.7) * 100);
+  const dislocationPass =
+    (Number.isFinite(deltaIvr5d) && deltaIvr5d >= IVR_DISLOCATION_MIN) ||
+    (Number.isFinite(zIv) && zIv >= ZIV_DISLOCATION_MIN);
+  const liquidityPass = signal.liquidity_pass && oiRankAtm >= LIQUIDITY_MIN_OI_RANK && spreadPctAtm <= LIQUIDITY_MAX_SPREAD_PCT;
+  const portfolioSafetyPass =
+    !hardBprBreach &&
+    !(portfolioStatus === "RED" && strategyType !== "hedge") &&
+    !(portfolioStatus === "YELLOW" && riskAccelerationForecast2d > riskAcceleration && strategyType === "income");
+  const isShortPremium = strategyType === "income" || strategyType === "neutral";
+  const eventRiskPass = !(isShortPremium && Number.isFinite(earningsDays) && earningsDays >= 0 && earningsDays <= EARNINGS_BLOCK_DAYS);
 
-  let score = Math.round(
-    signalStrength * 0.32 +
-    liquidityScore * 0.22 +
-    strategyFit * 0.2 +
-    portfolioFit * 0.16 +
-    simplicity * 0.1
+  const gateChecks = {
+    ivDislocationPass: Boolean(dislocationPass),
+    liquidityPass: Boolean(liquidityPass),
+    portfolioSafetyPass: Boolean(portfolioSafetyPass),
+    eventRiskPass: Boolean(eventRiskPass),
+  };
+  const gatePassed = Object.values(gateChecks).every(Boolean);
+
+  const magnitude = Math.max(
+    sCurve(deltaIvr5d, IVR_DISLOCATION_MIN, 20),
+    sCurve(zIv, ZIV_DISLOCATION_MIN, 2.5)
   );
-  if (hardBprBreach || hardDteBreach) score -= 45;
-  if (existingPosition) score -= 8;
-  if (dailyShownKey) score -= 6;
+  const reversionQuality =
+    Number.isFinite(ivNow) && Number.isFinite(iv20dAvg)
+      ? clamp01(1 - sCurve(ivNow - iv20dAvg, 0, 15))
+      : 0.5;
+  const ivEdge = (0.7 * magnitude) + (0.3 * reversionQuality);
+  const spreadNorm = clamp01(1 - sCurve(spreadPctAtm, 0.005, 0.02));
+  const liquidityEdge = (0.45 * oiRankAtm) + (0.35 * optVolRank) + (0.2 * spreadNorm);
+  const vixBonus = strategyType === "hedge" && Number.isFinite(vix5dPct) && vix5dPct >= 0.08 ? 0.15 : 0;
+  const regimeEdge = clamp01(regimeCompat(strategyType, volRegime) + vixBonus);
 
+  const pBpr = penalty(bprUsedPct, 0.5, 0.6);
+  const pShortDelta = penalty(maxShortDelta, 0.3, 0.35);
+  const pDte = clamp01((21 - nearestDte) / 7);
+  const pAccel = clamp01((riskAccelerationForecast2d - 1.0) / 0.8);
+  let portfolioFitEdge = 1;
+  if (strategyType === "income") portfolioFitEdge = 1 - ((0.45 * pBpr) + (0.25 * pShortDelta) + (0.2 * pAccel) + (0.1 * pDte));
+  if (strategyType === "directional") portfolioFitEdge = 1 - ((0.25 * pBpr) + (0.15 * pShortDelta) + (0.4 * pAccel) + (0.2 * pDte));
+  if (strategyType === "neutral") portfolioFitEdge = 1 - ((0.35 * pBpr) + (0.25 * pShortDelta) + (0.25 * pAccel) + (0.15 * pDte));
+  if (strategyType === "hedge") portfolioFitEdge = 1 - ((0.15 * pBpr) + (0.1 * pShortDelta) + (0.1 * pDte)) + (pAccel > 0.4 ? 0.3 : 0);
+  portfolioFitEdge = clamp01(portfolioFitEdge);
+
+  const weights = { iv: 0.46, liquidity: 0.22, regime: 0.18, portfolioFit: 0.14 };
+  const edgeRaw = gatePassed
+    ? clamp01(
+      (weights.iv * ivEdge) +
+      (weights.liquidity * liquidityEdge) +
+      (weights.regime * regimeEdge) +
+      (weights.portfolioFit * portfolioFitEdge)
+    )
+    : 0;
+  const edgeScore = edgeRaw * 10;
+
+  const contributions = {
+    iv: weights.iv * ivEdge,
+    liquidity: weights.liquidity * liquidityEdge,
+    regime: weights.regime * regimeEdge,
+    portfolioFit: weights.portfolioFit * portfolioFitEdge,
+  };
+  const driversTop = driverRankingFromContrib(contributions);
   const warnings = [];
+  if (!dislocationPass) warnings.push(`IV dislocation below threshold (needs ΔIVR ≥ ${IVR_DISLOCATION_MIN} or zIV ≥ ${ZIV_DISLOCATION_MIN})`);
+  if (!liquidityPass) warnings.push("Liquidity gate failed (spread/OI constraints)");
+  if (!portfolioSafetyPass) warnings.push("Portfolio guardrail safety gate failed");
+  if (!eventRiskPass) warnings.push(`Earnings event risk (≤ ${EARNINGS_BLOCK_DAYS} days)`);
   if (hardBprBreach) warnings.push("Projected BPR exceeds account cap");
   if (hardDteBreach) warnings.push("DTE violates hard minimum");
-  if (!signal.liquidity_pass) warnings.push("Liquidity gate failed");
-  if (volRegime === "HIGH" && strategy === "short_strangle") warnings.push("High VIX regime penalizes naked short premium");
-
-  const reasonParts = [];
-  if (Number.isFinite(ivr)) reasonParts.push(`IVR ${ivr.toFixed(1)}`);
-  if (Number.isFinite(ivChange)) reasonParts.push(`5D IV change ${ivChange >= 0 ? "+" : ""}${ivChange.toFixed(2)}`);
-  reasonParts.push(`Liquidity ${liquidityScore}`);
+  if (existingPosition) warnings.push("Symbol already in portfolio; concentration penalty applied");
 
   const candidateId = `${signal.symbol}_${strategy}_${tpl.dte}`;
-  return {
+  const scorePreRank = Math.round(clamp01(edgeScore / 10) * 100);
+
+  const metrics = {
+    price: safeNum(signal?.metric?.["close"], safeNum(signal?.metric?.["last"], null)),
+    ivr: Number.isFinite(ivr) ? Number(ivr.toFixed(2)) : null,
+    ivr5dAgo: Number.isFinite(ivr5dAgo) ? Number(ivr5dAgo.toFixed(2)) : null,
+    deltaIvr5d: Number.isFinite(deltaIvr5d) ? Number(deltaIvr5d.toFixed(2)) : null,
+    zIv: Number.isFinite(zIv) ? Number(zIv.toFixed(3)) : null,
+    iv: Number.isFinite(ivNow) ? Number(ivNow.toFixed(3)) : null,
+    iv20dAvg: Number.isFinite(iv20dAvg) ? Number(iv20dAvg.toFixed(3)) : null,
+    spreadPctAtm: Number.isFinite(spreadPctAtm) ? Number(spreadPctAtm.toFixed(5)) : null,
+    oiRankAtm: Number.isFinite(oiRankAtm) ? Number(oiRankAtm.toFixed(4)) : null,
+    optVolRank: Number.isFinite(optVolRank) ? Number(optVolRank.toFixed(4)) : null,
+    vix: null,
+    vix5dChangePct: Number.isFinite(vix5dPct) ? Number((vix5dPct * 100).toFixed(2)) : null,
+    earningsDays: Number.isFinite(earningsDays) ? Math.round(earningsDays) : null,
+    volRegime: String(volRegime || "unknown").toLowerCase(),
+    bprAfterFillPct: Number(projectedBprPct.toFixed(4)),
+    netDeltaChangeEstimate: Number(netDeltaChangeEstimate.toFixed(4)),
+    netDeltaAfterFillEstimate: Number(netDeltaAfterFillEstimate.toFixed(4)),
+    bprLimitPct: Number(bprCap.toFixed(4)),
+    deltaEnvelope: safeNum(portfolio?.deltaEnvelope, null),
+    riskAccelerationForecast2d: Number(riskAccelerationForecast2d.toFixed(4)),
+  };
+
+  const candidate = {
     candidate_id: candidateId,
     symbol: signal.symbol,
     strategy,
+    strategyType,
     strategy_intent: strategyIntent(strategy),
     dte: tpl.dte,
     legs_ref: `template:${strategy}:delta_target_${Math.abs(tpl.delta_target).toFixed(2)}`,
@@ -300,36 +584,68 @@ function buildCandidate({ signal, strategy, portfolio, volRegime, riskMode, exis
     delta_exposure: Number(deltaExposure.toFixed(2)),
     vega_exposure: Number(vegaExposure.toFixed(2)),
     pop_proxy: Number(popProxy.toFixed(3)),
-    signal_strength: signalStrength,
-    liquidity_score: liquidityScore,
-    strategy_fit_score: strategyFit,
-    portfolio_fit_score: portfolioFit,
-    simplicity_score: simplicity,
-    score_pre_rank: Math.max(0, Math.min(100, score)),
+    score_pre_rank: scorePreRank,
+    edgeRaw: Number(edgeRaw.toFixed(4)),
+    edgeScore: Number(edgeScore.toFixed(2)),
     ivr: Number.isFinite(ivr) ? Number(ivr.toFixed(2)) : null,
-    implied_volatility_index_5_day_change: Number.isFinite(ivChange) ? Number(ivChange.toFixed(4)) : null,
+    implied_volatility_index_5_day_change: Number.isFinite(signal.implied_volatility_index_5_day_change)
+      ? Number(signal.implied_volatility_index_5_day_change.toFixed(4))
+      : null,
     iv_change_pct: Number.isFinite(signal.iv_change_pct) ? Number(signal.iv_change_pct.toFixed(4)) : null,
     volatility_regime: volRegime,
     risk_mode: String(riskMode || "normal").toUpperCase(),
     warnings,
-    reason_signal: reasonParts.join(" • "),
-    hard_blocked: hardBprBreach || hardDteBreach || !signal.liquidity_pass,
+    hard_blocked: !gatePassed || hardBprBreach || hardDteBreach,
     existing_position: Boolean(existingPosition),
+    metrics,
+    gates: {
+      passed: gatePassed,
+      reasons: warnings,
+      checks: gateChecks,
+    },
+    explain: {
+      components: {
+        ivEdge: Number(ivEdge.toFixed(4)),
+        liquidityEdge: Number(liquidityEdge.toFixed(4)),
+        regimeEdge: Number(regimeEdge.toFixed(4)),
+        portfolioFitEdge: Number(portfolioFitEdge.toFixed(4)),
+      },
+      weights,
+      contributions: {
+        iv: Number(contributions.iv.toFixed(4)),
+        liquidity: Number(contributions.liquidity.toFixed(4)),
+        regime: Number(contributions.regime.toFixed(4)),
+        portfolioFit: Number(contributions.portfolioFit.toFixed(4)),
+      },
+    },
+    driversTop,
+    confidence:
+      edgeScore >= 8 ? "high" : edgeScore >= 6.2 ? "medium" : "low",
   };
+
+  candidate.reasonOneLiner = deterministicReasonOneLiner(candidate, {
+    status: portfolioStatus.toLowerCase(),
+    bprUsedPct,
+    riskAccelerationForecast2d,
+  });
+  candidate.reason_1l = candidate.reasonOneLiner;
+  candidate.why_now = candidate.reasonOneLiner;
+  candidate.driver_chips = buildDriverChips(candidate);
+  return candidate;
 }
 
 function candidateReason(row) {
   const bits = [];
-  if (Number.isFinite(row.ivr)) bits.push(`IVR ${row.ivr.toFixed(1)}`);
-  if (Number.isFinite(row.implied_volatility_index_5_day_change)) {
-    bits.push(`IV 5D ${row.implied_volatility_index_5_day_change >= 0 ? "+" : ""}${row.implied_volatility_index_5_day_change.toFixed(2)}`);
+  if (Number.isFinite(row?.metrics?.ivr)) bits.push(`IVR ${row.metrics.ivr.toFixed(1)}`);
+  if (Number.isFinite(row?.metrics?.deltaIvr5d)) {
+    bits.push(`ΔIVR5D ${row.metrics.deltaIvr5d >= 0 ? "+" : ""}${row.metrics.deltaIvr5d.toFixed(1)}`);
   }
-  if (row.volatility_regime) bits.push(`Regime ${row.volatility_regime}`);
+  if (row?.metrics?.volRegime) bits.push(`Regime ${String(row.metrics.volRegime).toUpperCase()}`);
   return bits.join(" • ");
 }
 
 function defaultExplanation(idea) {
-  return `IV dislocation + portfolio fit. ${candidateReason(idea)}.`;
+  return deterministicReasonOneLiner(idea, {});
 }
 
 function normalizeOpenAiJson(text) {
@@ -470,7 +786,8 @@ export class RecommendationsService {
         candidate_id: "SPY_iron_condor_40",
         symbol: "SPY",
         strategy: "iron_condor",
-        strategy_intent: "income",
+        strategyType: "neutral",
+        strategy_intent: "neutral",
         dte: 40,
         legs_ref: "template:iron_condor:delta_target_0.20",
         bp_estimate: 850,
@@ -485,6 +802,8 @@ export class RecommendationsService {
         portfolio_fit_score: 90,
         simplicity_score: 65,
         score_pre_rank: 84,
+        edgeRaw: 0.74,
+        edgeScore: 7.4,
         ivr: 41.2,
         implied_volatility_index_5_day_change: 2.1,
         iv_change_pct: 0.083,
@@ -492,17 +811,74 @@ export class RecommendationsService {
         risk_mode: "NORMAL",
         warnings: [],
         reason_signal: "IVR 41.2 • IV 5D +2.10 • Regime NORMAL",
+        metrics: {
+          price: 510.34,
+          ivr: 41.2,
+          ivr5dAgo: 34.8,
+          deltaIvr5d: 6.4,
+          zIv: 1.34,
+          iv: 0.196,
+          iv20dAvg: 0.181,
+          spreadPctAtm: 0.0062,
+          oiRankAtm: 0.88,
+          optVolRank: 0.9,
+          vix: 17.4,
+          vix5dChangePct: 1.2,
+          earningsDays: 20,
+          volRegime: "normal",
+          bprAfterFillPct: 0.367,
+          netDeltaChangeEstimate: 0.12,
+          netDeltaAfterFillEstimate: 12.12,
+          bprLimitPct: 0.6,
+          deltaEnvelope: 20,
+          riskAccelerationForecast2d: 1,
+        },
+        gates: {
+          passed: true,
+          reasons: [],
+          checks: {
+            ivDislocationPass: true,
+            liquidityPass: true,
+            portfolioSafetyPass: true,
+            eventRiskPass: true,
+          },
+        },
+        explain: {
+          components: {
+            ivEdge: 0.7,
+            liquidityEdge: 0.83,
+            regimeEdge: 0.85,
+            portfolioFitEdge: 0.9,
+          },
+          weights: { iv: 0.46, liquidity: 0.22, regime: 0.18, portfolioFit: 0.14 },
+          contributions: { iv: 0.322, liquidity: 0.1826, regime: 0.153, portfolioFit: 0.126 },
+        },
+        driversTop: ["iv_dislocation", "liquidity", "regime_fit"],
+        driver_chips: ["IVR +6.4 in 5D", "ATM spread 0.62%"],
       },
     ];
+    const topIdeas = rows.map((row, idx) => ({
+      rank: idx + 1,
+      ...row,
+      reasonOneLiner: deterministicReasonOneLiner(row, { bprUsedPct: 0.35, riskAccelerationForecast2d: 1 }),
+      reason_1l: deterministicReasonOneLiner(row, { bprUsedPct: 0.35, riskAccelerationForecast2d: 1 }),
+      why_now: row.reason_signal,
+      confidence: "medium",
+    }));
     return {
+      asOf: now,
       generated_at: now,
       data_source: "DEMO",
       fetch_state: "OK",
       version: RECOMMENDER_VERSION,
       filters: {
+        mode: filters.strategy_intent || "income",
         universe: filters.universe || "all",
         strategy_intent: filters.strategy_intent || "income",
         risk_mode: filters.risk_mode || "normal",
+        maxIdeas: MAX_IDEAS,
+        minEdgeScore: EDGE_MIN_SCORE,
+        explain: Boolean(filters.explain),
       },
       ivr_method: IVR_METHOD,
       market_context: {
@@ -510,6 +886,22 @@ export class RecommendationsService {
         vix_1d_pct: 0.04,
         vix_5d_pct: 0.1,
         volatility_regime: "NORMAL",
+        iv_expansion_threshold_ivr_5d: IVR_DISLOCATION_MIN,
+        lines: [
+          "Broad IV stable across large caps",
+          "No single-name > +10 IVR expansion",
+          "VIX flat",
+        ],
+      },
+      portfolioContext: {
+        status: "green",
+        riskMode: "normal",
+        netLiq: 50000,
+        bprUsedPct: 0.35,
+        netDelta: 12,
+        thetaPerDay: 58,
+        riskAcceleration: 1,
+        riskAccelerationForecast2d: 1,
       },
       portfolio_context: {
         status: "GREEN",
@@ -521,17 +913,29 @@ export class RecommendationsService {
         limited_mode: false,
         reason: null,
       },
-      universe: universeByFilter(filters.universe, filters.custom_symbols || []),
+      universe: {
+        name: filters.universe || "all",
+        tickers: universeByFilter(filters.universe, filters.custom_symbols || []).map((row) => row.symbol),
+        counts: { scanned: 1, passedGates: 1, returned: topIdeas.length },
+      },
+      universe_items: universeByFilter(filters.universe, filters.custom_symbols || []),
+      scanner_summary: {
+        scanned: 1,
+        passed_quality_threshold: 1,
+        returned: topIdeas.length,
+        minor_spikes_filtered: 0,
+      },
+      idea_streak: {
+        today_count: topIdeas.length,
+        lookback_days: 5,
+        days_with_2plus_ideas: 3,
+      },
       signals: [],
       rejections: [],
       candidates: rows,
-      top_ideas: rows.map((row, idx) => ({
-        rank: idx + 1,
-        ...row,
-        reason_1l: defaultExplanation(row),
-        why_now: row.reason_signal,
-        confidence: "MED",
-      })),
+      ideas: topIdeas,
+      top_ideas: topIdeas,
+      notes: [],
       stale: false,
       errors: [],
     };
@@ -557,23 +961,49 @@ export class RecommendationsService {
     const bprUsedPct = safeNum(report?.account?.bpr_used_pct_netliq, 0);
     const bprCapPct = safeNum(report?.portfolio?.dynamic_limits?.bpr_max_pct, 0.6);
     const netDelta = safeNum(report?.portfolio?.net_beta_weighted_delta, 0);
+    const netTheta = safeNum(report?.portfolio?.net_theta_usd_per_day, 0);
     const netLiq = safeNum(report?.account?.net_liq_usd, 0);
     const existingSymbols = new Set((report?.tickers || []).map((row) => String(row.symbol || "").toUpperCase()));
     const riskMode = String(filters.risk_mode || report?.portfolio?.dynamic_limits?.risk_mode || "normal").toLowerCase();
     const intent = String(filters.strategy_intent || "income").toLowerCase();
+    const deltaEnvelope = safeNum(report?.portfolio?.dynamic_limits?.delta_abs_limit, null);
+    const positions = (report?.tickers || []).flatMap((ticker) =>
+      (ticker?.positions || []).map((position) => ({ ...position, symbol: ticker.symbol }))
+    );
+    const maxShortDelta = positions.reduce(
+      (max, row) => Math.max(max, safeNum(row.short_strike_abs_delta_max, 0)),
+      0
+    );
+    const nearestDteRaw = positions
+      .map((row) => safeNum(row.dte, null))
+      .filter((v) => Number.isFinite(v));
+    const nearestDte = nearestDteRaw.length ? Math.min(...nearestDteRaw) : 999;
+    const riskAcceleration = safeNum(
+      report?.portfolio?.metrics?.risk_acceleration ?? report?.portfolio?.metrics?.gamma_risk_score,
+      1
+    );
+    const riskAccelerationForecast2d = safeNum(
+      report?.portfolio?.metrics?.risk_acceleration_forecast_2d ??
+        report?.portfolio?.metrics?.gamma_risk_forecast_2d,
+      riskAcceleration
+    );
 
     const portfolioContext = {
-      status: portfolioStatus,
-      bpr_used_pct: Number(bprUsedPct.toFixed(4)),
-      bp_headroom_pct: Number(Math.max(0, bprCapPct - bprUsedPct).toFixed(4)),
-      net_delta: Number(netDelta.toFixed(2)),
-      risk_mode: riskMode.toUpperCase(),
+      status: portfolioStatus.toLowerCase(),
+      riskMode: riskMode,
+      netLiq: Number(netLiq.toFixed(2)),
+      bprUsedPct: Number(bprUsedPct.toFixed(4)),
+      netDelta: Number(netDelta.toFixed(2)),
+      thetaPerDay: Number(netTheta.toFixed(2)),
+      riskAcceleration: Number(riskAcceleration.toFixed(4)),
+      riskAccelerationForecast2d: Number(riskAccelerationForecast2d.toFixed(4)),
     };
     const marketContext = {
       vix_now: Number.isFinite(vixNow) ? Number(vixNow.toFixed(2)) : null,
       vix_5d_pct: Number.isFinite(vix5dPct) ? Number(vix5dPct.toFixed(4)) : null,
       volatility_regime: volRegime,
       ivr_method: IVR_METHOD,
+      iv_expansion_threshold_ivr_5d: IVR_DISLOCATION_MIN,
     };
 
     const limitedMode =
@@ -588,10 +1018,42 @@ export class RecommendationsService {
     const dayKey = startOfDayKey();
     store.snapshots[dayKey] = store.snapshots[dayKey] || {};
 
+    const snapshotDays = Object.keys(store.snapshots || {}).sort();
+    function historySeries(symbol, key, lookback = 252) {
+      const rows = snapshotDays
+        .map((day) => safeNum(store?.snapshots?.[day]?.[symbol]?.[key], null))
+        .filter((v) => Number.isFinite(v));
+      return rows.slice(-lookback);
+    }
+
+    const largeCapSet = new Set([
+      "AAPL", "MSFT", "NVDA", "AMZN", "META", "GOOGL", "GOOG", "TSLA", "SPY", "QQQ",
+    ]);
+    const largeCapChanges = signals
+      .filter((row) => largeCapSet.has(row.symbol))
+      .map((row) => safeNum(row.implied_volatility_index_5_day_change, null))
+      .filter((v) => Number.isFinite(v));
+    const avgLargeCapAbsIvChange = largeCapChanges.length
+      ? mean(largeCapChanges.map((v) => Math.abs(v)))
+      : null;
+    const maxDeltaIvr = signals.reduce((max, row) => {
+      const ivrSeries = historySeries(row.symbol, "ivr", 30);
+      const ivr5dAgo = ivrSeries.length >= 5 ? ivrSeries[ivrSeries.length - 5] : null;
+      const ivrNow = safeNum(row.ivr, null);
+      const deltaIvr = Number.isFinite(ivrNow) && Number.isFinite(ivr5dAgo) ? ivrNow - ivr5dAgo : null;
+      if (!Number.isFinite(deltaIvr)) return max;
+      return Math.max(max, deltaIvr);
+    }, Number.NEGATIVE_INFINITY);
+
     const candidates = [];
     const rejections = [];
+    let minorSpikesFiltered = 0;
 
     for (const signal of signals) {
+      const ivSeries = historySeries(signal.symbol, "iv_now", 252);
+      const ivrSeries = historySeries(signal.symbol, "ivr", 252);
+      const ivr5dAgo = ivrSeries.length >= 5 ? ivrSeries[ivrSeries.length - 5] : null;
+      const ivr20Avg = mean(ivrSeries.slice(-20));
       store.snapshots[dayKey][signal.symbol] = {
         timestamp: signal.timestamp,
         iv_now: signal.iv_now,
@@ -627,12 +1089,31 @@ export class RecommendationsService {
             bprUsedPct,
             bprCapPct,
             netDelta,
+            status: portfolioStatus,
+            maxShortDelta,
+            nearestDte,
+            riskAcceleration,
+            riskAccelerationForecast2d,
+            deltaEnvelope,
           },
           volRegime,
           riskMode,
           existingPosition: existingSymbols.has(signal.symbol),
           dailyShownKey: store.shown_history?.[`${signal.symbol}|${strategy}`] || null,
+          ivr5dAgo,
+          ivr20Avg,
+          ivSeries,
+          vix5dPct,
         });
+        row.metrics.vix = Number.isFinite(vixNow) ? Number(vixNow.toFixed(2)) : null;
+        if (
+          Number.isFinite(row.metrics.deltaIvr5d) &&
+          row.metrics.deltaIvr5d > 0 &&
+          row.metrics.deltaIvr5d < IVR_DISLOCATION_MIN &&
+          !row.gates?.passed
+        ) {
+          minorSpikesFiltered += 1;
+        }
         if (row.hard_blocked) {
           rejections.push({
             symbol: signal.symbol,
@@ -645,16 +1126,27 @@ export class RecommendationsService {
       }
     }
 
-    const ranked = sortByDeterministicRank(candidates, this.universeOrderMap);
+    const gatePassed = candidates.filter((row) => row.gates?.passed);
+    const belowEdge = gatePassed.filter((row) => safeNum(row.edgeScore, 0) < EDGE_MIN_SCORE);
+    belowEdge.forEach((row) => {
+      rejections.push({
+        symbol: row.symbol,
+        strategy: row.strategy,
+        reason: `Edge score ${safeNum(row.edgeScore, 0).toFixed(1)} below threshold ${EDGE_MIN_SCORE.toFixed(1)}`,
+      });
+    });
+    const scarce = gatePassed.filter((row) => safeNum(row.edgeScore, 0) >= EDGE_MIN_SCORE);
+    const ranked = sortByDeterministicRank(scarce, this.universeOrderMap);
     const preRank = ranked.slice(0, PRE_RANK_LIMIT);
     const nowTs = Date.now();
     const shownAdjusted = this.applyShownHistory(preRank, store.shown_history || {}, nowTs);
     const deterministicTop = shownAdjusted.slice(0, MAX_IDEAS).map((row, idx) => ({
       rank: idx + 1,
       ...row,
-      reason_1l: defaultExplanation(row),
-      why_now: row.reason_signal,
-      confidence: row.score_pre_rank >= 80 ? "HIGH" : row.score_pre_rank >= 65 ? "MED" : "LOW",
+      reason_1l: row.reasonOneLiner || defaultExplanation(row),
+      reasonOneLiner: row.reasonOneLiner || defaultExplanation(row),
+      why_now: row.why_now || row.reasonOneLiner || defaultExplanation(row),
+      confidence: String(row.confidence || "medium").toUpperCase(),
       warnings: row.warnings || [],
     }));
 
@@ -663,35 +1155,114 @@ export class RecommendationsService {
       portfolioContext,
       marketContext,
     });
-    const topIdeas = (llmTop || deterministicTop).slice(0, MAX_IDEAS).map((row, idx) => ({ rank: idx + 1, ...row }));
+    const topIdeas = (llmTop || deterministicTop).slice(0, MAX_IDEAS).map((row, idx) => ({
+      rank: idx + 1,
+      ...row,
+      strategyType: row.strategyType || strategyTypeFromStrategy(row.strategy),
+      reasonOneLiner: row.reasonOneLiner || row.reason_1l || defaultExplanation(row),
+      reason_1l: row.reasonOneLiner || row.reason_1l || defaultExplanation(row),
+      driversTop: row.driversTop || driverRankingFromContrib(row?.explain?.contributions || {}),
+      confidence: String(row.confidence || "medium").toLowerCase(),
+    }));
 
     for (const row of topIdeas) {
       const key = `${row.symbol}|${row.strategy}`;
       store.shown_history[key] = now;
     }
 
+    const vixContext = Number.isFinite(vix5dPct)
+      ? Math.abs(vix5dPct) < 0.03
+        ? "VIX flat"
+        : vix5dPct > 0
+          ? `VIX up ${Math.round(vix5dPct * 100)}%`
+          : `VIX down ${Math.abs(Math.round(vix5dPct * 100))}%`
+      : "VIX unavailable";
+    const regimeContextLines = [
+      Number.isFinite(avgLargeCapAbsIvChange) && avgLargeCapAbsIvChange <= 2.5
+        ? "Broad IV stable across large caps"
+        : "Broad IV elevated across large caps",
+      Number.isFinite(maxDeltaIvr) && maxDeltaIvr > 10
+        ? `Single-name IVR expansion detected (max +${Math.round(maxDeltaIvr)})`
+        : "No single-name > +10 IVR expansion",
+      vixContext,
+    ];
+
+    const scannerSummary = {
+      scanned: signals.length,
+      passed_quality_threshold: scarce.length,
+      returned: topIdeas.length,
+      minor_spikes_filtered: minorSpikesFiltered,
+    };
+
+    const recentWithCurrent = [
+      { data_source: "LIVE", ideas: topIdeas },
+      ...((store.history || []).map((row) => ({ ...row, ideas: row?.ideas || row?.top_ideas || [] }))),
+    ].filter((row) => String(row?.data_source || "LIVE").toUpperCase() === "LIVE");
+    const lookbackRows = recentWithCurrent.slice(0, 5);
+    const daysWithTwoPlusIdeas = lookbackRows.filter((row) => Array.isArray(row?.ideas) && row.ideas.length >= 2).length;
+    const ideaStreak = {
+      today_count: topIdeas.length,
+      lookback_days: lookbackRows.length,
+      days_with_2plus_ideas: daysWithTwoPlusIdeas,
+    };
+
+    const notes = [];
+    if (!topIdeas.length) {
+      notes.push("No high-quality IV dislocations today.");
+      notes.push("System prefers patience over forcing trades.");
+      notes.push("Filters are strict: IV dislocation + liquidity + portfolio safety must all pass.");
+    }
+
     const result = {
+      asOf: now,
       generated_at: now,
       data_source: "LIVE",
       fetch_state: "OK",
       version: RECOMMENDER_VERSION,
       ivr_method: IVR_METHOD,
       filters: {
+        mode: intent,
         universe: filters.universe || "all",
         strategy_intent: intent,
         risk_mode: riskMode,
+        maxIdeas: MAX_IDEAS,
+        minEdgeScore: EDGE_MIN_SCORE,
+        explain: Boolean(filters.explain),
       },
-      market_context: marketContext,
-      portfolio_context: portfolioContext,
+      market_context: {
+        ...marketContext,
+        lines: regimeContextLines,
+      },
+      portfolio_context: {
+        status: portfolioContext.status.toUpperCase(),
+        bpr_used_pct: portfolioContext.bprUsedPct,
+        bp_headroom_pct: Number(Math.max(0, bprCapPct - bprUsedPct).toFixed(4)),
+        net_delta: portfolioContext.netDelta,
+        risk_mode: String(portfolioContext.riskMode || "normal").toUpperCase(),
+      },
+      portfolioContext,
       guardrails: {
         limited_mode: limitedMode,
         reason: limitedReason,
       },
-      universe: universeRows,
+      universe: {
+        name: filters.universe || "all",
+        tickers: universeSymbols,
+        counts: {
+          scanned: scannerSummary.scanned,
+          passedGates: scannerSummary.passed_quality_threshold,
+          returned: scannerSummary.returned,
+        },
+      },
+      universe_items: universeRows,
+      scanner_summary: scannerSummary,
+      idea_streak: ideaStreak,
       signals,
       rejections,
       candidates: preRank,
+      ideas: topIdeas,
       top_ideas: topIdeas,
+      notes,
       stale: false,
       errors: [],
       hash: stableHash({

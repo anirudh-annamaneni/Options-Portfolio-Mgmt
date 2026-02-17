@@ -30,13 +30,13 @@
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_e578fe98379961f633a9"
+      "last_cycle_key": "bundle_d627f8acde6b501ca2a6"
     },
     "r_bpr_act_now|R_BPR_ACT_NOW||": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_e578fe98379961f633a9"
+      "last_cycle_key": "bundle_d627f8acde6b501ca2a6"
     }
   },
   "hysteresis": {
