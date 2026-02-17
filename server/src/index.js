@@ -55,6 +55,19 @@ const GREEKS_STALE_MIN = Number(process.env.GREEKS_STALE_MIN || 5);
 const ORDERS_STALE_SEC = Number(process.env.ORDERS_STALE_SEC || 20);
 const recommendationsService = new RecommendationsService({ storePath: RECOMMENDER_STORE_PATH });
 const marketRegimeService = new MarketRegimeService({ statePath: MARKET_REGIME_STATE_PATH, symbol: "SPY" });
+const MARKET_TAPE_DEFAULT_SYMBOLS = ["SPX", "NDX", "GLD", "BTC/USD"];
+const MARKET_TAPE_DEMO_ITEMS = [
+  { symbol: "SPX", label: "SPX", name: "S&P 500", last: 6895.63, priorClose: 6841.0, pctChange: 0.8, source: "demo" },
+  { symbol: "NDX", label: "NDX", name: "Nasdaq 100", last: 21540.12, priorClose: 21410.44, pctChange: 0.61, source: "demo" },
+  { symbol: "GLD", label: "GLD", name: "SPDR Gold Shares", last: 189.42, priorClose: 188.1, pctChange: 0.7, source: "demo" },
+  { symbol: "BTC/USD", label: "BTC/USD", name: "Bitcoin", last: 66761.44, priorClose: 66097.13, pctChange: 1.0, source: "demo" },
+];
+let marketTapeCache = {
+  key: "",
+  expiresAtMs: 0,
+  payload: null,
+  ttlSeconds: 15,
+};
 
 function normalizeAuthError(message) {
   const raw = String(message || "");
@@ -166,6 +179,175 @@ function quoteStalenessSeconds() {
 
 function normalizeMode(rawMode) {
   return String(rawMode || "").toLowerCase() === "live" ? "live" : "demo";
+}
+
+function etNowParts(now = new Date()) {
+  const formatter = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York",
+    weekday: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+  const parts = formatter.formatToParts(now);
+  const byType = parts.reduce((acc, part) => {
+    acc[part.type] = part.value;
+    return acc;
+  }, {});
+  return {
+    weekday: String(byType.weekday || "").toUpperCase(),
+    hour: Number(byType.hour || 0),
+    minute: Number(byType.minute || 0),
+  };
+}
+
+function isUsRegularSessionOpen(now = new Date()) {
+  const { weekday, hour, minute } = etNowParts(now);
+  if (!["MON", "TUE", "WED", "THU", "FRI"].includes(weekday)) return false;
+  const minutes = hour * 60 + minute;
+  return minutes >= 570 && minutes <= 960; // 9:30am-4:00pm ET
+}
+
+function marketTapeTtlSeconds(now = new Date()) {
+  return isUsRegularSessionOpen(now) ? 15 : 60;
+}
+
+function normalizeMarketTapeSymbol(raw = "") {
+  const text = String(raw || "").trim().toUpperCase();
+  if (!text) return "";
+  if (text === "BTC" || text === "BTCUSD" || text === "XBTUSD") return "BTC/USD";
+  return text;
+}
+
+function parseMarketTapeSymbols(rawSymbols) {
+  if (!rawSymbols) return [...MARKET_TAPE_DEFAULT_SYMBOLS];
+  const pieces = Array.isArray(rawSymbols) ? rawSymbols : String(rawSymbols || "").split(",");
+  const normalized = pieces
+    .map((symbol) => normalizeMarketTapeSymbol(symbol))
+    .filter(Boolean);
+  const unique = [...new Set(normalized)];
+  return unique.length ? unique : [...MARKET_TAPE_DEFAULT_SYMBOLS];
+}
+
+function marketTapeLabel(symbol) {
+  const upper = String(symbol || "").toUpperCase();
+  if (upper === "BTC/USD") return "BTC/USD";
+  return upper;
+}
+
+function marketTapeName(symbol) {
+  const upper = String(symbol || "").toUpperCase();
+  if (upper === "SPX") return "S&P 500";
+  if (upper === "NDX") return "Nasdaq 100";
+  if (upper === "GLD") return "SPDR Gold Shares";
+  if (upper === "BTC/USD") return "Bitcoin";
+  return upper;
+}
+
+function matchMarketTapeDetails(symbol) {
+  const details = liveQuoteStream.getQuoteDetails(symbol);
+  if (details) return details;
+  const aliases = [];
+  if (symbol === "BTC/USD") aliases.push("BTCUSD", "BTC/USD:CXTALP");
+  if (symbol === "SPX") aliases.push(".SPX", "$SPX");
+  if (symbol === "NDX") aliases.push(".NDX", "$NDX");
+  for (const alias of aliases) {
+    const byAlias = liveQuoteStream.getQuoteDetails(alias);
+    if (byAlias) return byAlias;
+  }
+  return null;
+}
+
+async function waitForMarketTapeData(symbols, timeoutMs = 1200) {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    const anyReady = symbols.some((symbol) => Boolean(matchMarketTapeDetails(symbol)));
+    if (anyReady) return;
+    await new Promise((resolve) => setTimeout(resolve, 120));
+  }
+}
+
+function buildDemoMarketTapePayload(symbols, ttlSeconds) {
+  const nowIso = new Date().toISOString();
+  const bySymbol = new Map(MARKET_TAPE_DEMO_ITEMS.map((item) => [item.symbol, item]));
+  const items = symbols.map((symbol) => {
+    const row = bySymbol.get(symbol) || null;
+    if (!row) {
+      return {
+        symbol,
+        label: marketTapeLabel(symbol),
+        name: marketTapeName(symbol),
+        last: null,
+        priorClose: null,
+        pctChange: null,
+        source: "demo",
+        status: "unavailable",
+        stale: false,
+        updatedAt: nowIso,
+      };
+    }
+    return {
+      ...row,
+      symbol,
+      label: marketTapeLabel(symbol),
+      name: row.name || marketTapeName(symbol),
+      status: "ok",
+      stale: false,
+      updatedAt: nowIso,
+    };
+  });
+  return {
+    asOf: nowIso,
+    source: "demo",
+    ttlSeconds,
+    items,
+  };
+}
+
+async function buildLiveMarketTapePayload(symbols, ttlSeconds) {
+  const client = new TastytradeClient();
+  liveQuoteStream.setClient(client);
+  await liveQuoteStream.ensureConnected(symbols);
+  await waitForMarketTapeData(symbols);
+  const now = Date.now();
+  const asOfIso = new Date(now).toISOString();
+  const staleThresholdMs = ttlSeconds * 3 * 1000;
+
+  const items = symbols.map((symbol) => {
+    const details = matchMarketTapeDetails(symbol) || {};
+    const bid = firstFiniteNum(details.bid);
+    const ask = firstFiniteNum(details.ask);
+    const last = firstFiniteNum(details.last);
+    const mark = firstFiniteNum(details.mark);
+    const mid = Number.isFinite(bid) && Number.isFinite(ask) ? (bid + ask) / 2 : firstFiniteNum(details.mid);
+    const px = firstFiniteNum(last, mark, mid, bid, ask);
+    const priorClose = firstFiniteNum(details.priorClose);
+    const pctChange =
+      Number.isFinite(px) && Number.isFinite(priorClose) && priorClose !== 0
+        ? ((px - priorClose) / priorClose) * 100
+        : null;
+    const updatedAtMs = Number.isFinite(Number(details.updatedAtMs)) ? Number(details.updatedAtMs) : null;
+    const stale = updatedAtMs ? now - updatedAtMs > staleThresholdMs : true;
+    return {
+      symbol,
+      label: marketTapeLabel(symbol),
+      name: marketTapeName(symbol),
+      last: Number.isFinite(px) ? Number(px.toFixed(4)) : null,
+      priorClose: Number.isFinite(priorClose) ? Number(priorClose.toFixed(4)) : null,
+      pctChange: Number.isFinite(pctChange) ? Number(pctChange.toFixed(2)) : null,
+      source: "tastytrade",
+      status: Number.isFinite(pctChange) ? "ok" : "unavailable",
+      stale,
+      updatedAt: updatedAtMs ? new Date(updatedAtMs).toISOString() : null,
+    };
+  });
+
+  return {
+    asOf: asOfIso,
+    source: "live",
+    ttlSeconds,
+    items,
+  };
 }
 
 function asFinite(value, fallback = null) {
@@ -712,6 +894,13 @@ function parseRecommendationFilters(req) {
     universe: String(body.universe || query.universe || "all").toLowerCase(),
     strategy_intent: String(body.strategy_intent || query.strategy_intent || "income").toLowerCase(),
     risk_mode: String(body.risk_mode || query.risk_mode || "normal").toLowerCase(),
+    sensitivity_mode: String(
+      body.sensitivity_mode ||
+      body.idea_sensitivity_mode ||
+      query.sensitivity_mode ||
+      query.idea_sensitivity_mode ||
+      ""
+    ).toLowerCase(),
     custom_symbols: parseCustomSymbols(body.custom_symbols || query.custom_symbols || query.symbols),
     explain: rawExplain === true || String(rawExplain || "").toLowerCase() === "true",
   };
@@ -843,6 +1032,56 @@ app.get("/api/report", async (req, res) => {
       failed.report_version = lastGoodLiveReport.report_version;
       failed.bundle_id = lastGoodLiveReport.bundle_id || null;
     }
+    return res.status(200).json(failed);
+  }
+});
+
+app.get("/api/market/daily-changes", async (req, res) => {
+  const mode = normalizeMode(req.query.mode);
+  const symbols = parseMarketTapeSymbols(req.query.symbols);
+  const now = new Date();
+  const ttlSeconds = marketTapeTtlSeconds(now);
+  const cacheKey = `${mode}:${symbols.join(",")}`;
+  if (
+    marketTapeCache.payload &&
+    marketTapeCache.key === cacheKey &&
+    Date.now() < marketTapeCache.expiresAtMs
+  ) {
+    return res.json(marketTapeCache.payload);
+  }
+
+  try {
+    const payload =
+      mode === "demo"
+        ? buildDemoMarketTapePayload(symbols, ttlSeconds)
+        : await buildLiveMarketTapePayload(symbols, ttlSeconds);
+    marketTapeCache = {
+      key: cacheKey,
+      payload,
+      ttlSeconds,
+      expiresAtMs: Date.now() + ttlSeconds * 1000,
+    };
+    return res.json(payload);
+  } catch (error) {
+    const message = normalizeAuthError(error instanceof Error ? error.message : String(error));
+    const failed = {
+      asOf: new Date().toISOString(),
+      source: mode,
+      ttlSeconds,
+      items: symbols.map((symbol) => ({
+        symbol,
+        label: marketTapeLabel(symbol),
+        name: marketTapeName(symbol),
+        last: null,
+        priorClose: null,
+        pctChange: null,
+        source: mode,
+        status: "unavailable",
+        stale: true,
+        updatedAt: null,
+      })),
+      error: message,
+    };
     return res.status(200).json(failed);
   }
 });

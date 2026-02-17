@@ -411,6 +411,100 @@ body {
   gap: 24px;
 }
 
+.market-tape-section {
+  display: grid;
+  gap: 10px;
+}
+
+.market-tape-title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.market-tape-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 24px;
+}
+
+.market-tape-card {
+  min-height: 112px;
+  display: grid;
+  align-content: center;
+  gap: 2px;
+}
+
+.market-tape-card.unavailable {
+  opacity: 0.88;
+}
+
+.market-tape-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.market-tape-stale-dot {
+  color: #8fa5ba;
+  font-size: 11px;
+  line-height: 1;
+}
+
+.market-tape-value {
+  font-size: 28px;
+  letter-spacing: -0.2px;
+}
+
+.market-tape-value.tone-up {
+  color: var(--green);
+}
+
+.market-tape-value.tone-down {
+  color: #f1a6a8;
+}
+
+.market-tape-value.tone-flat,
+.market-tape-value.tone-na {
+  color: #a3b2c2;
+}
+
+.market-tape-card.loading .metric-label,
+.market-tape-card.loading .metric-value,
+.market-tape-card.loading .metric-helper {
+  color: transparent;
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.04), rgba(255, 255, 255, 0.08), rgba(255, 255, 255, 0.04));
+  background-size: 200% 100%;
+  border-radius: 6px;
+  animation: ideas-skeleton 1.2s ease infinite;
+}
+
+.market-tape-card.loading .metric-label {
+  width: 56px;
+  height: 14px;
+}
+
+.market-tape-card.loading .metric-value {
+  width: 120px;
+  height: 34px;
+}
+
+.market-tape-card.loading .metric-helper {
+  width: 44px;
+  height: 12px;
+}
+
+.market-tape-card.loading .market-tape-stale-dot {
+  display: none;
+}
+
+.market-tape-loading {
+  margin-top: -2px;
+}
+
 .metric-label {
   margin: 0;
   font-size: 13px;
@@ -971,6 +1065,19 @@ body {
   gap: 12px;
   transition: border-color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
   animation: ideas-fade-in 0.2s ease;
+}
+
+.idea-row.tier-premium {
+  border-color: rgba(39, 217, 128, 0.35);
+  background: linear-gradient(160deg, rgba(39, 217, 128, 0.08), rgba(255, 255, 255, 0.01)), #1b2030;
+}
+
+.idea-row.tier-strong {
+  border-color: rgba(60, 168, 255, 0.26);
+}
+
+.idea-row.tier-moderate {
+  opacity: 0.93;
 }
 
 @keyframes ideas-fade-in {
@@ -1837,5 +1944,17 @@ body {
 
   .idea-actions {
     justify-content: flex-start;
+  }
+}
+
+@media (max-width: 1199px) {
+  .market-tape-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 799px) {
+  .market-tape-strip {
+    grid-template-columns: 1fr;
   }
 }

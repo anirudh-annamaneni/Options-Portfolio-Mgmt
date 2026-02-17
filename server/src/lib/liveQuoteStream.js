@@ -20,6 +20,7 @@ const FEED_CHANNEL = 3;
 const EVENT_FIELDS = {
   Quote: ["eventType", "eventSymbol", "bidPrice", "askPrice"],
   Trade: ["eventType", "eventSymbol", "price"],
+  Summary: ["eventType", "eventSymbol", "prevDayClosePrice", "dayClosePrice"],
 };
 
 function chunkArray(values, size) {
@@ -31,9 +32,17 @@ function chunkArray(values, size) {
   return out;
 }
 
-function extractTicksFromFeedData(payload) {
-  const ticks = [];
-  if (!payload || payload.type !== "FEED_DATA" || !Array.isArray(payload.data)) return ticks;
+function normalizeSymbol(value) {
+  return String(value || "").trim().toUpperCase();
+}
+
+function normalizeSymbolKey(value) {
+  return normalizeSymbol(value).replace(/[^A-Z0-9]/g, "");
+}
+
+function extractQuoteUpdatesFromFeedData(payload) {
+  const updates = [];
+  if (!payload || payload.type !== "FEED_DATA" || !Array.isArray(payload.data)) return updates;
 
   const raw = payload.data;
   for (let i = 0; i + 1 < raw.length; i += 2) {
@@ -50,29 +59,46 @@ function extractTicksFromFeedData(payload) {
       for (let f = 0; f < fields.length; f += 1) {
         valueByField[fields[f]] = row[f];
       }
-      const symbol = String(valueByField.eventSymbol || "").toUpperCase();
+      const symbol = normalizeSymbol(valueByField.eventSymbol || "");
       if (!symbol) continue;
       if (eventType === "Quote") {
         const bid = pickPrice(valueByField.bidPrice);
         const ask = pickPrice(valueByField.askPrice);
         const mid = bid !== null && ask !== null ? (bid + ask) / 2 : bid ?? ask;
-        if (mid !== null) ticks.push({ symbol, price: Number(mid) });
+        updates.push({
+          symbol,
+          bid,
+          ask,
+          mid,
+          price: mid !== null ? Number(mid) : null,
+        });
       } else if (eventType === "Trade") {
         const px = pickPrice(valueByField.price);
-        if (px !== null) ticks.push({ symbol, price: Number(px) });
+        updates.push({
+          symbol,
+          last: px,
+          price: px !== null ? Number(px) : null,
+        });
+      } else if (eventType === "Summary") {
+        const priorClose = pickPrice(valueByField.prevDayClosePrice ?? valueByField.dayClosePrice);
+        updates.push({
+          symbol,
+          priorClose,
+          price: null,
+        });
       }
     }
   }
 
-  return ticks;
+  return updates;
 }
 
-function extractTicksFromPayload(payload) {
-  const fromFeed = extractTicksFromFeedData(payload);
+function extractQuoteUpdatesFromPayload(payload) {
+  const fromFeed = extractQuoteUpdatesFromFeedData(payload);
   if (fromFeed.length) return fromFeed;
 
-  const ticks = [];
-  if (!payload || typeof payload !== "object") return ticks;
+  const updates = [];
+  if (!payload || typeof payload !== "object") return updates;
 
   const walk = (node) => {
     if (!node || typeof node !== "object") return;
@@ -92,10 +118,27 @@ function extractTicksFromPayload(payload) {
     const ask = pickPrice(node.askPrice ?? node.ask ?? node.bestAskPrice);
     const last = pickPrice(node.last ?? node.lastPrice ?? node.price);
     const mark = pickPrice(node.mark ?? node.markPrice);
+    const priorClose = pickPrice(
+      node.prevDayClosePrice ??
+        node.previousClose ??
+        node.previous_close ??
+        node.priorClose ??
+        node.prior_close ??
+        node.close
+    );
     const mid = bid !== null && ask !== null ? (bid + ask) / 2 : null;
     const px = mark ?? last ?? mid ?? bid ?? ask;
-    if (symbol && px !== null) {
-      ticks.push({ symbol: String(symbol).toUpperCase(), price: Number(px) });
+    if (symbol && (px !== null || priorClose !== null)) {
+      updates.push({
+        symbol: normalizeSymbol(symbol),
+        bid,
+        ask,
+        last,
+        mark,
+        mid,
+        priorClose,
+        price: px !== null ? Number(px) : null,
+      });
     }
 
     for (const value of Object.values(node)) {
@@ -104,7 +147,7 @@ function extractTicksFromPayload(payload) {
   };
 
   walk(payload);
-  return ticks;
+  return updates;
 }
 
 export class LiveQuoteStream extends EventEmitter {
@@ -117,6 +160,7 @@ export class LiveQuoteStream extends EventEmitter {
     this.wsUrl = "";
     this.symbols = new Set();
     this.quoteMap = new Map();
+    this.quoteDetailMap = new Map();
     this.connected = false;
     this.reconnectTimer = null;
     this.reconnectMs = 4000;
@@ -195,11 +239,9 @@ export class LiveQuoteStream extends EventEmitter {
           return;
         }
         this.handleProtocolMessage(payload);
-        const ticks = extractTicksFromPayload(payload);
-        for (const tick of ticks) {
-          this.quoteMap.set(tick.symbol, tick.price);
-          this.lastTickAtMs = Date.now();
-          this.emit("tick", tick);
+        const updates = extractQuoteUpdatesFromPayload(payload);
+        for (const update of updates) {
+          this.ingestQuoteUpdate(update);
         }
       } catch (error) {
         this.logger.warn(`quote stream parse error: ${error instanceof Error ? error.message : String(error)}`);
@@ -299,8 +341,52 @@ export class LiveQuoteStream extends EventEmitter {
       add: add.flatMap((s) => [
         { type: "Quote", symbol: s },
         { type: "Trade", symbol: s },
+        { type: "Summary", symbol: s },
       ]),
     });
+  }
+
+  ingestQuoteUpdate(update = {}) {
+    const symbol = normalizeSymbol(update.symbol);
+    if (!symbol) return;
+    const existing = this.quoteDetailMap.get(symbol) || {};
+    const now = Date.now();
+
+    const bid = pickPrice(update.bid);
+    const ask = pickPrice(update.ask);
+    const last = pickPrice(update.last ?? update.price);
+    const mark = pickPrice(update.mark);
+    const priorClose = pickPrice(update.priorClose);
+    const midFromUpdate = bid !== null && ask !== null ? (bid + ask) / 2 : pickPrice(update.mid);
+    const mid =
+      midFromUpdate !== null
+        ? midFromUpdate
+        : existing.bid !== null && existing.ask !== null
+          ? (existing.bid + existing.ask) / 2
+          : pickPrice(existing.mid);
+
+    const merged = {
+      symbol,
+      bid: bid ?? pickPrice(existing.bid),
+      ask: ask ?? pickPrice(existing.ask),
+      last: last ?? pickPrice(existing.last),
+      mark: mark ?? pickPrice(existing.mark),
+      mid,
+      priorClose: priorClose ?? pickPrice(existing.priorClose),
+      updatedAtMs: now,
+    };
+
+    const price = merged.mark ?? merged.last ?? merged.mid ?? merged.bid ?? merged.ask;
+    if (price !== null) {
+      merged.price = Number(price);
+      this.quoteMap.set(symbol, merged.price);
+      this.lastTickAtMs = now;
+      this.emit("tick", { symbol, price: merged.price });
+    } else {
+      merged.price = pickPrice(existing.price);
+    }
+
+    this.quoteDetailMap.set(symbol, merged);
   }
 
   scheduleReconnect() {
@@ -338,6 +424,47 @@ export class LiveQuoteStream extends EventEmitter {
   }
 
   getQuote(symbol) {
-    return this.quoteMap.get(String(symbol || "").toUpperCase());
+    const details = this.findQuoteDetails(symbol);
+    return pickPrice(details?.price);
+  }
+
+  findQuoteDetails(symbol) {
+    const target = normalizeSymbol(symbol);
+    if (!target) return null;
+    if (this.quoteDetailMap.has(target)) return this.quoteDetailMap.get(target) || null;
+
+    const targetKey = normalizeSymbolKey(target);
+    for (const [candidate, details] of this.quoteDetailMap.entries()) {
+      const candidateText = normalizeSymbol(candidate);
+      const candidateKey = normalizeSymbolKey(candidateText);
+      if (
+        candidateText === target ||
+        candidateText.startsWith(`${target}:`) ||
+        candidateKey === targetKey ||
+        candidateKey.startsWith(targetKey)
+      ) {
+        return details || null;
+      }
+    }
+    return null;
+  }
+
+  getQuoteDetails(symbol) {
+    const found = this.findQuoteDetails(symbol);
+    return found ? { ...found } : null;
+  }
+
+  getQuotesSnapshot(symbols = []) {
+    if (!Array.isArray(symbols) || !symbols.length) {
+      return [...this.quoteDetailMap.entries()].reduce((acc, [symbol, details]) => {
+        acc[symbol] = { ...details };
+        return acc;
+      }, {});
+    }
+    return symbols.reduce((acc, symbol) => {
+      const found = this.findQuoteDetails(symbol);
+      if (found) acc[normalizeSymbol(symbol)] = { ...found };
+      return acc;
+    }, {});
   }
 }

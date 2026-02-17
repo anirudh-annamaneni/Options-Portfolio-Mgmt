@@ -5,6 +5,7 @@ import StatusBadge from "./components/StatusBadge.jsx";
 const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:8787";
 const DEMO_MODE_STORAGE_KEY = "portfolioHealth_demoMode";
 const LIVE_REFRESH_INTERVAL_MS = 15000;
+const MARKET_TAPE_DEFAULT_SYMBOLS = ["SPX", "NDX", "GLD", "BTC/USD"];
 
 function clamp(value, min = 0, max = 1) {
   if (!Number.isFinite(value)) return min;
@@ -32,6 +33,25 @@ function fmtSigned(value, digits = 2) {
   const n = toFinite(value);
   if (n === null) return "N/A";
   return `${n >= 0 ? "+" : ""}${n.toFixed(digits)}`;
+}
+
+function fmtDayChangePct(value) {
+  const n = toFinite(value);
+  if (n === null) return "—";
+  return `${n >= 0 ? "+" : ""}${n.toFixed(2)}%`;
+}
+
+function fmtTapeNum(value) {
+  const n = toFinite(value);
+  if (n === null) return "N/A";
+  return n.toLocaleString(undefined, { maximumFractionDigits: 2 });
+}
+
+function tapeTone(value) {
+  const n = toFinite(value);
+  if (n === null) return "na";
+  if (Math.abs(n) < 0.05) return "flat";
+  return n > 0 ? "up" : "down";
 }
 
 function fmtClock(value) {
@@ -194,6 +214,16 @@ function confidenceCopy(value) {
   return "Confidence: Moderate";
 }
 
+function ideaEdgeTier(score, explicitTier) {
+  const tier = String(explicitTier || "").toUpperCase();
+  if (tier === "PREMIUM" || tier === "STRONG" || tier === "MODERATE") return tier.toLowerCase();
+  const n = toFinite(score);
+  if (n === null) return "moderate";
+  if (n >= 80) return "premium";
+  if (n >= 70) return "strong";
+  return "moderate";
+}
+
 function deltaChipDelta(postFill, key) {
   const before = toFinite(postFill?.before?.[key]);
   const after = toFinite(postFill?.after?.[key]);
@@ -203,6 +233,8 @@ function deltaChipDelta(postFill, key) {
 
 export default function App() {
   const [data, setData] = useState(null);
+  const [marketTape, setMarketTape] = useState(null);
+  const [marketTapeLoading, setMarketTapeLoading] = useState(true);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [demoMode, setDemoMode] = useState(() => {
@@ -216,6 +248,7 @@ export default function App() {
   });
   const [error, setError] = useState("");
   const [showErrorDetails, setShowErrorDetails] = useState(false);
+  const [marketTapeError, setMarketTapeError] = useState("");
   const [pendingRefreshing, setPendingRefreshing] = useState(false);
   const [showAllPending, setShowAllPending] = useState(false);
   const [ideasLoading, setIdeasLoading] = useState(true);
@@ -285,6 +318,20 @@ export default function App() {
     }
   }, [applyIncomingReport, modeParam]);
 
+  const loadMarketTape = useCallback(async () => {
+    try {
+      const resp = await fetch(`${API_BASE}/api/market/daily-changes?mode=${modeParam}`);
+      if (!resp.ok) throw new Error(`Request failed (${resp.status})`);
+      const json = await resp.json();
+      setMarketTape(json);
+      setMarketTapeError(String(json?.error || ""));
+    } catch (err) {
+      setMarketTapeError(err instanceof Error ? err.message : "Failed to load market tape");
+    } finally {
+      setMarketTapeLoading(false);
+    }
+  }, [modeParam]);
+
   const loadRecommendations = useCallback(async ({ generate = false, showRefreshing = false } = {}) => {
     if (showRefreshing) setIdeasRefreshing(true);
     else setIdeasLoading(true);
@@ -326,6 +373,12 @@ export default function App() {
   }, [loadReport]);
 
   useEffect(() => {
+    loadMarketTape();
+    const interval = setInterval(() => loadMarketTape(), LIVE_REFRESH_INTERVAL_MS);
+    return () => clearInterval(interval);
+  }, [loadMarketTape]);
+
+  useEffect(() => {
     loadRecommendations();
   }, [modeParam, ideasUniverse, ideasIntent]);
 
@@ -356,10 +409,13 @@ export default function App() {
     latestReportVersionRef.current = 0;
     latestBundleIdRef.current = "";
     setData(null);
+    setMarketTape(null);
+    setMarketTapeLoading(true);
     setLoading(true);
     setIdeasData(null);
     setIdeasLoading(true);
     setIdeasError("");
+    setMarketTapeError("");
     setExpandedIdeaId("");
   }, [demoMode]);
 
@@ -656,12 +712,51 @@ export default function App() {
     ? `Market Context: SPY ${regimeTrend.toLowerCase()} while portfolio is directionally opposite (${dirExposureDisplay} net-liq exposure).`
     : "Market Context: Neutral alignment.";
   const volatilityRegimeDisplay = hasOpenPositions ? `${volatilityRegime} (VIX-based)` : "Neutral - No active risk";
+  const tapeBySymbol = useMemo(() => {
+    const map = new Map();
+    for (const row of marketTape?.items || []) {
+      const symbol = String(row?.symbol || "").toUpperCase();
+      if (!symbol) continue;
+      map.set(symbol, row);
+    }
+    return map;
+  }, [marketTape]);
+  const marketTapeCards = useMemo(
+    () =>
+      MARKET_TAPE_DEFAULT_SYMBOLS.map((symbol) => {
+        const row = tapeBySymbol.get(symbol.toUpperCase()) || null;
+        const label = String(row?.label || symbol);
+        return {
+          symbol,
+          label,
+          last: toFinite(row?.last),
+          priorClose: toFinite(row?.priorClose),
+          pctChange: toFinite(row?.pctChange),
+          source: String(row?.source || marketTape?.source || "N/A"),
+          status: String(row?.status || (row ? "ok" : "unavailable")),
+          stale: Boolean(row?.stale),
+          updatedAt: row?.updatedAt || marketTape?.asOf || null,
+        };
+      }),
+    [marketTape?.asOf, marketTape?.source, tapeBySymbol]
+  );
+  const marketTapeAsOfMs = marketTape?.asOf ? Date.parse(marketTape.asOf) : NaN;
+  const marketTapeTtlSeconds = toFinite(marketTape?.ttlSeconds);
+  const marketTapeGlobalStale =
+    Number.isFinite(marketTapeAsOfMs) &&
+    Number.isFinite(marketTapeTtlSeconds) &&
+    Date.now() - marketTapeAsOfMs > marketTapeTtlSeconds * 3 * 1000;
+  const showTapeSkeleton = marketTapeLoading && !(marketTape?.items?.length);
   const closestGuardrailSummary = closestGuardrail
     ? `${closestGuardrail.label} (${Math.round(closestGuardrail.meter * 100)}% of envelope)`
     : "N/A (insufficient data)";
   const healthDisplay = isFailedFetch || health === null ? "—" : `${Math.round(health)}`;
   const showHealthOutOf = Number.isFinite(health) && !isFailedFetch;
   const noIdeaSignals = !ideasLoading && ideasFetchState !== "FAILED" && ideasTop.length === 0;
+  const handleForceRefresh = useCallback(() => {
+    loadReport({ showRefreshing: true });
+    loadMarketTape();
+  }, [loadMarketTape, loadReport]);
   const dataStateTone = demoMode
     ? "demo"
     : isFailedFetch
@@ -777,7 +872,7 @@ export default function App() {
           ) : null}
         </div>
         <div className="hero-right">
-          <button type="button" className="refresh-button" onClick={() => loadReport({ showRefreshing: true })} disabled={refreshing}>
+          <button type="button" className="refresh-button" onClick={handleForceRefresh} disabled={refreshing}>
             {refreshing ? "Refreshing..." : "Force Refresh"}
           </button>
           {isGreenPortfolio ? (
@@ -861,12 +956,45 @@ export default function App() {
         </article>
       </section>
 
+      <section className="market-tape-section" aria-label="Market tape">
+        <p className="market-tape-title">Market</p>
+        <div className="market-tape-strip">
+          {marketTapeCards.map((item) => {
+            const tone = tapeTone(item.pctChange);
+            const stale = item.stale || marketTapeGlobalStale;
+            const noData = item.pctChange === null || item.status === "unavailable";
+            const tooltip = [
+              `Last: ${fmtTapeNum(item.last)}`,
+              `Prior close: ${fmtTapeNum(item.priorClose)}`,
+              `Updated: ${item.updatedAt ? new Date(item.updatedAt).toLocaleTimeString() : "N/A"}`,
+              `Source: ${item.source || "N/A"}`,
+            ].join("\n");
+            return (
+              <article
+                key={item.symbol}
+                className={`metric-card market-tape-card ${noData ? "unavailable" : ""} ${showTapeSkeleton ? "loading" : ""}`}
+                title={tooltip}
+              >
+                <p className="metric-label market-tape-label">
+                  {item.label}
+                  {stale ? <span className="market-tape-stale-dot" title="Data delayed">•</span> : null}
+                </p>
+                <p className={`metric-value market-tape-value tone-${tone}`}>{fmtDayChangePct(item.pctChange)}</p>
+                <p className="metric-helper">Today</p>
+              </article>
+            );
+          })}
+        </div>
+        {marketTapeLoading ? <p className="metric-helper market-tape-loading">Loading market tape...</p> : null}
+        {!marketTapeLoading && marketTapeError ? <p className="metric-helper market-tape-loading">{marketTapeError}</p> : null}
+      </section>
+
       {isFailedFetch ? (
         <section className="panel failed-detail-panel">
           <h2>Live data unavailable</h2>
           <p>No priority evaluation — live data unavailable.</p>
           <div className="failed-actions">
-            <button type="button" className="refresh-button" onClick={() => loadReport({ showRefreshing: true })} disabled={refreshing}>
+            <button type="button" className="refresh-button" onClick={handleForceRefresh} disabled={refreshing}>
               {refreshing ? "Retrying..." : "Retry"}
             </button>
             {!demoMode ? (
@@ -1045,6 +1173,8 @@ export default function App() {
                   {ideasTop.slice(0, 5).map((idea, index) => {
                     const ivrValue = toFinite(idea.ivr ?? idea.metrics?.ivr);
                     const iv5d = toFinite(idea.implied_volatility_index_5_day_change ?? idea.metrics?.deltaIvr5d);
+                    const edgeScoreValue = toFinite(idea.edgeScore);
+                    const rowTier = ideaEdgeTier(edgeScoreValue, idea.edge_tier);
                     const rowId = `${idea.candidate_id || idea.symbol || index}`;
                     const expanded = expandedIdeaId === rowId;
                     const warnings = Array.isArray(idea.warnings) ? idea.warnings : [];
@@ -1052,7 +1182,7 @@ export default function App() {
                     const strategyLabel = `${idea.dte ?? "N/A"} DTE ${formatStrategyLabel(idea.strategy)}`;
                     const reason = String(idea.reasonOneLiner || idea.reason_1l || "").trim() || "Signal aligned with guardrails and portfolio context.";
                     return (
-                      <article key={rowId} className="idea-row">
+                      <article key={rowId} className={`idea-row tier-${rowTier}`}>
                         <div className="idea-row-head">
                           <div className="idea-ticker-line">
                             <strong>{idea.symbol || "N/A"}</strong>
@@ -1073,14 +1203,14 @@ export default function App() {
                           </button>
                         </div>
                         <div className="idea-edge-row">
-                          <div className="idea-edge-track" role="img" aria-label={`Edge score ${toFinite(idea.edgeScore)?.toFixed(1) || "N/A"} out of 10`}>
-                            <span className="idea-edge-fill" style={{ width: `${Math.max(0, Math.min(100, (toFinite(idea.edgeScore) || 0) * 10))}%` }} />
+                          <div className="idea-edge-track" role="img" aria-label={`Edge score ${edgeScoreValue?.toFixed(1) || "N/A"} out of 100`}>
+                            <span className="idea-edge-fill" style={{ width: `${Math.max(0, Math.min(100, edgeScoreValue || 0))}%` }} />
                             <span className="idea-edge-tick tick-3" />
                             <span className="idea-edge-tick tick-6" />
                             <span className="idea-edge-tick tick-85" />
                           </div>
                           <span className="idea-edge-label">
-                            Edge {toFinite(idea.edgeScore) === null ? "N/A" : `${toFinite(idea.edgeScore).toFixed(1)}/10`} · {confidenceCopy(idea.confidence).replace("Confidence: ", "")}
+                            Edge {edgeScoreValue === null ? "N/A" : `${edgeScoreValue.toFixed(1)}/100`} · {confidenceCopy(idea.confidence).replace("Confidence: ", "")}
                           </span>
                         </div>
                         <div className="idea-why-row">
