@@ -492,7 +492,7 @@ export default function App() {
     ((showMaintenanceLane || !isGreenPortfolio) && maintainCount > 0);
   const guardrailsClean = !isFailedFetch && availableGuardrailCount > 0 && failCount === 0 && watchCount === 0;
   const flatGuardrailsMode = !isFailedFetch && !hasOpenPositions;
-  const volatilityRegimeDisplay = hasOpenPositions ? volatilityRegime : "N/A";
+  const volatilityRegimeDisplay = hasOpenPositions ? `${volatilityRegime} (VIX-based)` : "Neutral - No active risk";
   const closestGuardrailSummary = closestGuardrail
     ? `${closestGuardrail.label} (${Math.round(closestGuardrail.meter * 100)}% of envelope)`
     : "N/A (insufficient data)";
@@ -973,7 +973,8 @@ export default function App() {
                 <span><strong>Risk guardrails not applicable (no open positions).</strong></span>
                 <span><strong>BPR Used:</strong> {bprPct === null ? "N/A" : fmtPct(bprPct)}</span>
                 <span><strong>Account status:</strong> {hasTradingRestriction ? "Review required" : "Operational"}</span>
-                <span><strong>Volatility Regime (VIX-based):</strong> {volatilityRegimeDisplay}</span>
+                <span><strong>Volatility Regime:</strong> {volatilityRegimeDisplay}</span>
+                <span><strong>Suggested Mode:</strong> Conservative entry sizing</span>
               </div>
             ) : (
               <div className="guardrails-summary">
@@ -991,7 +992,7 @@ export default function App() {
                   <strong>Rules Passing:</strong>{" "}
                   {availableGuardrailCount ? `${passCount}/${availableGuardrailCount}` : "N/A"}
                 </span>
-                <span><strong>Volatility Regime (VIX-based):</strong> {volatilityRegimeDisplay}</span>
+                <span><strong>Volatility Regime:</strong> {volatilityRegimeDisplay}</span>
               </div>
             )}
 

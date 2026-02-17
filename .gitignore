@@ -4,3 +4,4 @@ node_modules
 server/.env
 client/dist
 server/tests/tmp_engine_state_*.json
+server/data/evaluations/
