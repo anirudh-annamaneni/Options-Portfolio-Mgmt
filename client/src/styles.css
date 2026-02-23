@@ -407,7 +407,7 @@ body {
 
 .metrics-strip {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 24px;
 }
 
@@ -634,9 +634,9 @@ body {
 }
 
 .breadth-controls {
-  display: grid;
-  grid-template-columns: auto auto 1fr;
-  align-items: start;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 12px 24px;
 }
 
@@ -648,8 +648,13 @@ body {
   min-width: 0;
 }
 
+.breadth-control-group.signals {
+  padding-left: 24px;
+  border-left: 1px solid rgba(255, 255, 255, 0.08);
+}
+
 .breadth-control-group.view {
-  justify-self: end;
+  margin-left: auto;
 }
 
 .breadth-grid {
@@ -659,6 +664,7 @@ body {
 }
 
 .breadth-tile {
+  appearance: none;
   border: 1px solid rgba(255, 255, 255, 0.1);
   background: rgba(16, 32, 50, 0.72);
   border-radius: 12px;
@@ -786,7 +792,7 @@ body {
 
 .breadth-tile-mid {
   display: grid;
-  grid-template-columns: 1fr auto;
+  grid-template-columns: auto 1fr;
   align-items: center;
   gap: 8px;
   min-width: 0;
@@ -802,10 +808,14 @@ body {
 .breadth-tile-mid > small {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  justify-content: flex-end;
+  gap: 6px;
   font-size: 13px;
   color: #c9d8e8;
-  white-space: nowrap;
+  min-width: 0;
+  white-space: normal;
+  line-height: 1.2;
+  text-align: right;
 }
 
 .breadth-tile.tier-high .breadth-tile-mid > small {
@@ -835,7 +845,7 @@ body {
   padding: 2px 8px;
   color: #cedced;
   background: rgba(255, 255, 255, 0.04);
-  max-width: 96px;
+  max-width: 86px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -898,7 +908,9 @@ body {
 .breadth-shock-value {
   display: inline-flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 6px;
+  min-width: 0;
 }
 
 .ideas-empty.ideas-empty-compact {
@@ -2353,6 +2365,215 @@ body {
   background: #9ad2ff;
 }
 
+.api-playground-page {
+  max-width: 1400px;
+  margin: 0 auto;
+  padding: 28px 32px;
+  display: grid;
+  gap: 18px;
+}
+
+.api-playground-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+}
+
+.api-playground-head h1 {
+  margin: 6px 0 4px;
+}
+
+.api-back-link {
+  color: #b7ddff;
+  text-decoration: none;
+  border: 1px solid rgba(60, 168, 255, 0.45);
+  border-radius: 999px;
+  padding: 8px 12px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.api-back-link:hover {
+  border-color: #5db8ff;
+}
+
+.api-request-panel {
+  display: grid;
+  gap: 8px;
+}
+
+.api-request-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.api-symbol-input {
+  width: 180px;
+  height: 36px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: #1a2637;
+  color: var(--text);
+  padding: 0 12px;
+  font-size: 14px;
+  font-weight: 600;
+  text-transform: uppercase;
+}
+
+.api-symbol-input:focus {
+  outline: 1px solid rgba(60, 168, 255, 0.5);
+}
+
+.api-errors-only {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.api-request-note {
+  margin: 0;
+  font-size: 12px;
+}
+
+.api-summary-panel {
+  padding-top: 16px;
+  padding-bottom: 16px;
+}
+
+.api-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.api-summary-grid .metric-value {
+  margin: 6px 0 0;
+  font-size: 18px;
+}
+
+.api-results-panel {
+  padding: 0;
+  overflow: hidden;
+}
+
+.api-results-columns {
+  display: grid;
+  grid-template-columns: 360px 1fr;
+  min-height: 620px;
+}
+
+.api-endpoint-list {
+  border-right: 1px solid rgba(255, 255, 255, 0.08);
+  padding: 16px;
+  display: grid;
+  align-content: start;
+  gap: 10px;
+}
+
+.api-endpoint-list h2,
+.api-response-viewer h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.api-endpoint-item {
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.015);
+  color: var(--text);
+  border-radius: 10px;
+  padding: 10px;
+  text-align: left;
+  display: grid;
+  gap: 4px;
+  cursor: pointer;
+}
+
+.api-endpoint-item.active {
+  border-color: rgba(60, 168, 255, 0.6);
+  background: rgba(60, 168, 255, 0.1);
+}
+
+.api-endpoint-item p,
+.api-endpoint-item small {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.api-endpoint-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.api-status-badge {
+  border-radius: 999px;
+  padding: 3px 8px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.api-status-badge.ok {
+  background: rgba(39, 217, 128, 0.2);
+  color: #9df5d2;
+}
+
+.api-status-badge.warn {
+  background: rgba(245, 185, 66, 0.2);
+  color: #ffd88c;
+}
+
+.api-status-badge.bad {
+  background: rgba(255, 77, 79, 0.2);
+  color: #ffb3b4;
+}
+
+.api-status-badge.na {
+  background: rgba(255, 255, 255, 0.12);
+  color: #cfdced;
+}
+
+.api-response-viewer {
+  padding: 16px;
+  display: grid;
+  align-content: start;
+  gap: 10px;
+}
+
+.api-response-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.api-response-meta {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.api-json-block {
+  margin: 0;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: #0e1a28;
+  color: #d7e7f6;
+  border-radius: 10px;
+  padding: 12px;
+  max-height: 560px;
+  overflow: auto;
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre;
+}
+
 @media (max-width: 1024px) {
   .app {
     padding: 20px;
@@ -2417,13 +2638,26 @@ body {
     grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
   }
 
-  .breadth-controls {
-    grid-template-columns: 1fr 1fr;
+  .breadth-control-group.view {
+    margin-left: 0;
   }
 
-  .breadth-control-group.view {
-    grid-column: 1 / -1;
-    justify-self: start;
+  .api-playground-page {
+    padding: 20px;
+  }
+
+  .api-results-columns {
+    grid-template-columns: 1fr;
+    min-height: 0;
+  }
+
+  .api-endpoint-list {
+    border-right: 0;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  .api-summary-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
@@ -2436,18 +2670,17 @@ body {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .breadth-controls {
-    display: grid;
-    grid-template-columns: 1fr;
-    gap: 10px;
-  }
-
   .breadth-control-group {
     flex-wrap: wrap;
     gap: 8px;
   }
 
+  .breadth-control-group.signals {
+    padding-left: 0;
+    border-left: 0;
+  }
+
   .breadth-control-group.view {
-    justify-self: start;
+    margin-left: 0;
   }
 }

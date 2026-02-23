@@ -41,6 +41,8 @@ function mkPos({
     symbol,
     "instrument-type": "Option",
     quantity: qty,
+    "quantity-direction": qty < 0 ? "Short" : "Long",
+    multiplier: 100,
     "average-open-price": avg,
     "mark-price": mark,
     "expiration-date": dteDate,

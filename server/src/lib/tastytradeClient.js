@@ -740,6 +740,30 @@ export class TastytradeClient {
     return firstData(payload);
   }
 
+  async getPreviousEquitySession(date = null) {
+    const params = {};
+    if (date) params.date = date;
+    const payload = await this.apiGet("/market-time/equities/sessions/previous", params);
+    return firstData(payload);
+  }
+
+  async getEquitySessions({ fromDate, toDate } = {}) {
+    if (!toDate) return [];
+    const payload = await this.apiGet("/market-time/sessions", {
+      "instrument-collection": "Equity",
+      "from-date": fromDate,
+      "to-date": toDate,
+    });
+    const data = firstData(payload);
+    return Array.isArray(data) ? data : data ? [data] : [];
+  }
+
+  async getEquityHolidays() {
+    const payload = await this.apiGet("/market-time/equities/holidays");
+    const data = firstData(payload);
+    return Array.isArray(data) ? data : data ? [data] : [];
+  }
+
   async getMarginRequirementsReport() {
     const accountNumber = await this.resolveAccountNumber();
     const payload = await this.apiGet(`/margin/accounts/${accountNumber}/requirements`);

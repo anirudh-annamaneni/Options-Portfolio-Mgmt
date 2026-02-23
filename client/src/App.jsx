@@ -4,6 +4,8 @@ import StatusBadge from "./components/StatusBadge.jsx";
 
 const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:8787";
 const DEMO_MODE_STORAGE_KEY = "portfolioHealth_demoMode";
+const SIGNAL_MODULES_STORAGE_KEY = "portfolioHealth_signalModulesVisible";
+const PRIORITY_QUEUE_STORAGE_KEY = "portfolioHealth_priorityQueueVisible";
 const LIVE_REFRESH_INTERVAL_MS = 15000;
 const MARKET_TAPE_DEFAULT_SYMBOLS = ["SPX", "NDX", "VIX", "GLD", "IBIT"];
 
@@ -205,12 +207,6 @@ function gammaLevel(position) {
   return "Low";
 }
 
-function trendArrow(value) {
-  if (value > 0) return "↑";
-  if (value < 0) return "↓";
-  return "→";
-}
-
 function primarySignalByTier({ tier, position, profitPct, shortDeltaActNow = 0.35, shortDeltaWatch = 0.3 }) {
   const shortDelta = Number(position?.short_strike_abs_delta_max || 0);
   const dte = Number(position?.dte || 999);
@@ -293,6 +289,176 @@ function formatStrategyLabel(value) {
     .join(" ");
 }
 
+function optionPositionLabel(position = {}) {
+  const structure = String(position?.structure || "").toLowerCase();
+  const structureMap = {
+    short_put: "SHORT PUT",
+    short_call: "SHORT CALL",
+    long_put: "LONG PUT",
+    long_call: "LONG CALL",
+    short_strangle: "SHORT STRANGLE",
+    long_strangle: "LONG STRANGLE",
+    iron_condor: "IRON CONDOR",
+    put_credit_spread: "PUT CREDIT SPREAD",
+    put_debit_spread: "PUT DEBIT SPREAD",
+    call_credit_spread: "CALL CREDIT SPREAD",
+    call_debit_spread: "CALL DEBIT SPREAD",
+    spread: "SPREAD",
+  };
+  if (structureMap[structure]) return structureMap[structure];
+
+  const direction = String(position?.quantity_direction || "").toUpperCase();
+  const optionType = String(position?.option_type || "").toUpperCase();
+  if ((direction === "SHORT" || direction === "LONG") && (optionType === "PUT" || optionType === "CALL")) {
+    return `${direction} ${optionType}`;
+  }
+  return formatStrategyLabel(structure || "option").toUpperCase();
+}
+
+function toExpiryKey(value) {
+  const text = String(value || "").trim();
+  if (!text) return "UNKNOWN";
+  if (text.length >= 10) return text.slice(0, 10);
+  return text;
+}
+
+function severityRank(items = []) {
+  const rankMap = { CRITICAL: 5, HIGH: 4, MEDIUM: 3, LOW: 2, INFO: 1 };
+  return items.reduce((max, item) => {
+    const severity = String(item?.severity_tier || item?.severity || "").toUpperCase();
+    return Math.max(max, rankMap[severity] || 0);
+  }, 0);
+}
+
+function inferCombinedStructureFromLegs(legs = []) {
+  const shortsCall = legs.filter((l) => String(l.quantity_direction || "").toUpperCase() === "SHORT" && String(l.option_type || "").toUpperCase() === "CALL");
+  const shortsPut = legs.filter((l) => String(l.quantity_direction || "").toUpperCase() === "SHORT" && String(l.option_type || "").toUpperCase() === "PUT");
+  const longsCall = legs.filter((l) => String(l.quantity_direction || "").toUpperCase() === "LONG" && String(l.option_type || "").toUpperCase() === "CALL");
+  const longsPut = legs.filter((l) => String(l.quantity_direction || "").toUpperCase() === "LONG" && String(l.option_type || "").toUpperCase() === "PUT");
+
+  if (shortsCall.length && shortsPut.length && longsCall.length && longsPut.length) return "iron_condor";
+  if (shortsCall.length && shortsPut.length) return "short_strangle";
+  if (longsCall.length && longsPut.length) return "long_strangle";
+
+  if (shortsPut.length && longsPut.length && !shortsCall.length && !longsCall.length) {
+    const maxShortPut = Math.max(...shortsPut.map((l) => toFinite(l.strike) ?? -Infinity));
+    const minLongPut = Math.min(...longsPut.map((l) => toFinite(l.strike) ?? Infinity));
+    return Number.isFinite(maxShortPut) && Number.isFinite(minLongPut) && maxShortPut > minLongPut
+      ? "put_credit_spread"
+      : "put_debit_spread";
+  }
+
+  if (shortsCall.length && longsCall.length && !shortsPut.length && !longsPut.length) {
+    const minShortCall = Math.min(...shortsCall.map((l) => toFinite(l.strike) ?? Infinity));
+    const maxLongCall = Math.max(...longsCall.map((l) => toFinite(l.strike) ?? -Infinity));
+    return Number.isFinite(minShortCall) && Number.isFinite(maxLongCall) && minShortCall < maxLongCall
+      ? "call_credit_spread"
+      : "call_debit_spread";
+  }
+
+  if (shortsPut.length && !shortsCall.length && !longsCall.length && !longsPut.length) return "short_put";
+  if (shortsCall.length && !shortsPut.length && !longsCall.length && !longsPut.length) return "short_call";
+  if (longsPut.length && !shortsPut.length && !shortsCall.length && !longsCall.length) return "long_put";
+  if (longsCall.length && !shortsCall.length && !shortsPut.length && !longsPut.length) return "long_call";
+
+  return String(legs[0]?.structure || "spread").toLowerCase();
+}
+
+function combineTickerPositionsByExpiry(positions = []) {
+  if (!Array.isArray(positions) || positions.length === 0) return [];
+  const grouped = new Map();
+  for (const leg of positions) {
+    const key = toExpiryKey(leg.expiration_date || leg.expiration_cycle);
+    if (!grouped.has(key)) grouped.set(key, []);
+    grouped.get(key).push(leg);
+  }
+
+  const combined = [];
+  for (const [expiryKey, legs] of grouped.entries()) {
+    const template = legs[0] || {};
+    const structure = inferCombinedStructureFromLegs(legs);
+    const allItems = legs.flatMap((leg) => (Array.isArray(leg.items) ? leg.items : []));
+    const dedupedItems = Array.from(
+      new Map(
+        allItems.map((item) => [
+          `${String(item?.rule_id || "")}|${String(item?.message || "")}|${String(item?.position_id || "")}`,
+          item,
+        ])
+      ).values()
+    );
+    const finiteTouches = legs.map((l) => toFinite(l.touch_probability)).filter((v) => v !== null);
+    const finiteShortDeltas = legs.map((l) => toFinite(l.short_strike_abs_delta_max)).filter((v) => v !== null);
+    const finiteDtes = legs.map((l) => toFinite(l.dte)).filter((v) => v !== null);
+
+    const shortPutStrikes = legs
+      .filter((l) => String(l.quantity_direction || "").toUpperCase() === "SHORT" && String(l.option_type || "").toUpperCase() === "PUT")
+      .map((l) => toFinite(l.strike))
+      .filter((v) => v !== null)
+      .sort((a, b) => a - b);
+    const shortCallStrikes = legs
+      .filter((l) => String(l.quantity_direction || "").toUpperCase() === "SHORT" && String(l.option_type || "").toUpperCase() === "CALL")
+      .map((l) => toFinite(l.strike))
+      .filter((v) => v !== null)
+      .sort((a, b) => a - b);
+    const strikeParts = [];
+    if (shortPutStrikes.length) strikeParts.push(`$${shortPutStrikes[0].toFixed(shortPutStrikes[0] >= 100 ? 0 : 2)}P`);
+    if (shortCallStrikes.length) strikeParts.push(`$${shortCallStrikes[0].toFixed(shortCallStrikes[0] >= 100 ? 0 : 2)}C`);
+    const strategyStrikeLabel = strikeParts.join(" / ");
+
+    const greekSources = new Set(legs.map((l) => String(l.greeks_source || "").trim()).filter(Boolean));
+    const dxlinkPresent = [...greekSources].some((value) => value.toLowerCase().includes("dxlink"));
+
+    combined.push({
+      ...template,
+      structure,
+      strategy_strike_label: strategyStrikeLabel || null,
+      expiration_cycle: expiryKey,
+      expiration_date: template.expiration_date || expiryKey,
+      dte: finiteDtes.length ? Math.min(...finiteDtes) : template.dte,
+      touch_probability: finiteTouches.length ? Math.max(...finiteTouches) : template.touch_probability,
+      short_strike_abs_delta_max: finiteShortDeltas.length ? Math.max(...finiteShortDeltas) : template.short_strike_abs_delta_max,
+      delta_exposure: legs.reduce((sum, leg) => sum + (toFinite(leg.delta_exposure ?? leg.delta) ?? 0), 0),
+      theta_exposure: legs.reduce((sum, leg) => sum + (toFinite(leg.theta_exposure ?? leg.theta) ?? 0), 0),
+      gamma_exposure: legs.reduce((sum, leg) => sum + (toFinite(leg.gamma_exposure ?? leg.gamma) ?? 0), 0),
+      greeks_source: dxlinkPresent ? "dxlink_greeks" : [...greekSources][0] || "",
+      leg_count: legs.length,
+      contract_symbol: `${legs.length} leg${legs.length === 1 ? "" : "s"}`,
+      items: dedupedItems,
+      _severity_rank: severityRank(dedupedItems),
+    });
+  }
+
+  return combined.sort((a, b) => {
+    if (b._severity_rank !== a._severity_rank) return b._severity_rank - a._severity_rank;
+    const touchA = toFinite(a.touch_probability) ?? -1;
+    const touchB = toFinite(b.touch_probability) ?? -1;
+    if (touchB !== touchA) return touchB - touchA;
+    const dteA = toFinite(a.dte) ?? Number.POSITIVE_INFINITY;
+    const dteB = toFinite(b.dte) ?? Number.POSITIVE_INFINITY;
+    return dteA - dteB;
+  });
+}
+
+function selectTickerDisplayPosition(positions = []) {
+  const combined = combineTickerPositionsByExpiry(positions);
+  return combined[0] || null;
+}
+
+function hasPrepareOrAdjustSignal(position = {}) {
+  const items = Array.isArray(position?.items) ? position.items : [];
+  return items.some((item) => {
+    const tier = String(item?.tier || "").toUpperCase();
+    const severity = String(item?.severity_tier || item?.severity || "").toUpperCase();
+    return (
+      tier === "ACT_NOW" ||
+      tier === "PREPARE" ||
+      severity === "CRITICAL" ||
+      severity === "HIGH" ||
+      severity === "MEDIUM"
+    );
+  });
+}
+
 function confidenceCopy(value) {
   const normalized = String(value || "").trim().toLowerCase();
   if (normalized === "high") return "Confidence: High";
@@ -332,6 +498,24 @@ export default function App() {
       return raw === "true";
     } catch {
       return true;
+    }
+  });
+  const [showSignalModules, setShowSignalModules] = useState(() => {
+    try {
+      const raw = window.localStorage.getItem(SIGNAL_MODULES_STORAGE_KEY);
+      if (raw === null) return false;
+      return raw === "true";
+    } catch {
+      return false;
+    }
+  });
+  const [showPriorityQueue, setShowPriorityQueue] = useState(() => {
+    try {
+      const raw = window.localStorage.getItem(PRIORITY_QUEUE_STORAGE_KEY);
+      if (raw === null) return false;
+      return raw === "true";
+    } catch {
+      return false;
     }
   });
   const [error, setError] = useState("");
@@ -507,12 +691,20 @@ export default function App() {
   }, [loadMarketTape]);
 
   useEffect(() => {
+    if (!showSignalModules) {
+      setIdeasLoading(false);
+      return;
+    }
     loadRecommendations();
-  }, [modeParam, ideasUniverse, ideasIntent]);
+  }, [modeParam, ideasUniverse, ideasIntent, showSignalModules]);
 
   useEffect(() => {
+    if (!showSignalModules) {
+      setBreadthLoading(false);
+      return;
+    }
     loadVolatilityBreadth();
-  }, [loadVolatilityBreadth]);
+  }, [loadVolatilityBreadth, showSignalModules]);
 
   useEffect(() => {
     setBreadthShowAll(false);
@@ -562,6 +754,22 @@ export default function App() {
   }, [demoMode]);
 
   useEffect(() => {
+    try {
+      window.localStorage.setItem(SIGNAL_MODULES_STORAGE_KEY, String(showSignalModules));
+    } catch {
+      // ignore storage failures
+    }
+  }, [showSignalModules]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(PRIORITY_QUEUE_STORAGE_KEY, String(showPriorityQueue));
+    } catch {
+      // ignore storage failures
+    }
+  }, [showPriorityQueue]);
+
+  useEffect(() => {
     setShowErrorDetails(false);
   }, [error]);
 
@@ -569,7 +777,6 @@ export default function App() {
   const fetchState = String(meta.fetchState || "FAILED").toUpperCase();
   const isPartialFetch = fetchState === "PARTIAL";
   const isFailedFetch = fetchState === "FAILED";
-  const sourceLabel = String(meta.dataSource || (demoMode ? "DEMO" : "LIVE")).toUpperCase();
   const lastUpdatedAt = meta.lastUpdatedAt || data?.timestamp || null;
   const account = data?.account || {};
   const portfolio = data?.portfolio || {};
@@ -607,14 +814,21 @@ export default function App() {
   const passedQualityThreshold = Number.isFinite(Number(scannerSummary.passed_quality_threshold))
     ? Number(scannerSummary.passed_quality_threshold)
     : null;
-  const ivThresholdLabel = Number.isFinite(Number(ideasData?.market_context?.iv_expansion_threshold_ivr_5d))
-    ? `≥ +${Number(ideasData.market_context.iv_expansion_threshold_ivr_5d)} IVR / 5D`
-    : "rule-based";
+  const ivx5dThresholdPct = toFinite(
+    ideasData?.market_context?.ivx_5d_change_threshold_pct ??
+    ideasData?.market_context?.iv_expansion_threshold_ivr_5d ??
+    ideasData?.market_context?.layered_thresholds?.ivx_5d_change_min ??
+    ideasData?.market_context?.layered_thresholds?.iv_5d_change_min
+  );
+  const ivThresholdLabel = ivx5dThresholdPct === null
+    ? "rule-based"
+    : `≥ +${ivx5dThresholdPct}% IVx 5dCh`;
   const layeredThresholds = ideasData?.market_context?.layered_thresholds || {};
+  const layeredIvrMin = toFinite(layeredThresholds.ivr_min);
+  const layeredIvx5dMin = toFinite(layeredThresholds.ivx_5d_change_min ?? layeredThresholds.iv_5d_change_min);
   const layeredThresholdLabel =
-    Number.isFinite(Number(layeredThresholds.ivr_min)) &&
-    Number.isFinite(Number(layeredThresholds.iv_5d_change_min))
-      ? `IVR ≥ ${Number(layeredThresholds.ivr_min)} or 5D IV ≥ +${Number(layeredThresholds.iv_5d_change_min)}`
+    layeredIvrMin !== null && layeredIvx5dMin !== null
+      ? `IVR ≥ ${layeredIvrMin} or IVx 5dCh ≥ +${layeredIvx5dMin}%`
       : ivThresholdLabel;
   const ideasRejections = Array.isArray(ideasData?.rejections) ? ideasData.rejections : [];
   const ideasNotes = Array.isArray(ideasData?.notes) ? ideasData.notes : [];
@@ -645,9 +859,6 @@ export default function App() {
   const bprPct = toFinite(account.bpr_used_pct_netliq);
   const delta = toFinite(portfolio.net_beta_weighted_delta);
   const theta = toFinite(portfolio.net_theta_usd_per_day);
-  const health = toFinite(portfolio.health_score);
-  const deltaChange = toFinite(portfolio.metrics?.delta_change_1d) ?? 0;
-  const thetaDrift = toFinite(portfolio.metrics?.theta_change_1d) ?? 0;
   const riskAcceleration = toFinite(portfolio.metrics?.risk_acceleration ?? portfolio.metrics?.gamma_risk_score) ?? 1;
   const riskAccelerationForecast2d = toFinite(
     portfolio.metrics?.risk_acceleration_forecast_2d ??
@@ -660,7 +871,6 @@ export default function App() {
     riskAccelerationForecast2d >= 1.2 &&
     riskAccelerationForecast2d > (riskAcceleration + 0.05);
   const netLiq = toFinite(account.net_liq_usd);
-  const optionBp = toFinite(account.option_bp_usd) ?? toFinite(data?.debug?.balancesParsed?.derivativeBP);
   const dynamicLimits = portfolio.dynamic_limits || portfolio.metrics?.dynamic_limits || {};
   const deltaLimitAbs = toFinite(dynamicLimits.delta_abs_limit);
 
@@ -711,59 +921,10 @@ export default function App() {
     () => new Map(guardrails.map((row) => [row.id, row])),
     [guardrails]
   );
-  const bprGuardrail = guardrailMap.get("bpr_used");
   const deltaGuardrail = guardrailMap.get("portfolio_delta");
-  const shortDeltaGuardrail = guardrailMap.get("max_short_delta");
-  const dteGuardrail = guardrailMap.get("nearest_dte");
-  const bprState = bprGuardrail?.status || "na";
   const deltaState = deltaGuardrail?.status || "na";
-  const shortDeltaState = shortDeltaGuardrail?.status || "na";
-  const dteState = dteGuardrail?.status || "na";
 
   const riskPills = [
-    {
-      label: "BP Usage",
-      value:
-        bprState === "fail"
-          ? "Needs Attention"
-          : bprState === "watch"
-            ? "Approaching Limit"
-            : bprState === "pass"
-              ? "Safe"
-              : "Unavailable",
-      tone: toneFromStatus(
-        bprState === "fail" ? "RED" : bprState === "watch" ? "YELLOW" : bprState === "pass" ? "GREEN" : "RED"
-      ),
-      icon: bprState === "pass" ? "✔" : "⚠",
-    },
-    {
-      label: "Gamma",
-      value:
-        shortDeltaState === "fail" || dteState === "fail"
-          ? "Rising Risk"
-          : shortDeltaState === "watch" || dteState === "watch"
-            ? "Approaching Limit"
-            : shortDeltaState === "pass" || dteState === "pass"
-              ? "Controlled"
-              : "Unavailable",
-      tone: toneFromStatus(
-        shortDeltaState === "fail" || dteState === "fail"
-          ? "RED"
-          : shortDeltaState === "watch" || dteState === "watch"
-            ? "YELLOW"
-            : shortDeltaState === "pass" || dteState === "pass"
-              ? "GREEN"
-              : "RED"
-      ),
-      icon:
-        shortDeltaState === "fail" ||
-        dteState === "fail" ||
-        shortDeltaState === "watch" ||
-        dteState === "watch" ||
-        shortDeltaState === "na"
-          ? "⚠"
-          : "✔",
-    },
     {
       label: "Direction",
       value:
@@ -837,7 +998,6 @@ export default function App() {
     !hasTradingRestriction &&
     pendingCount === 0;
   const systemOperational = noPositionsCleanState || systemsWithinPlan;
-  const stableSinceYesterday = Math.abs(deltaChange) < 2 && Math.abs(thetaDrift) < 3 && alerts.length === 0;
   const actNowCount = priorityQueue.act_now?.length || 0;
   const prepareCount = priorityQueue.prepare?.length || 0;
   const maintainCount = priorityQueue.maintain?.length || 0;
@@ -853,6 +1013,20 @@ export default function App() {
     portfolioStatus === "YELLOW" &&
     regimeMisaligned &&
     materialDirectionalExposure;
+  const openPositionWarningCount = useMemo(
+    () =>
+      (tickers || []).reduce((count, ticker) => {
+        const combinedPositions = combineTickerPositionsByExpiry(ticker?.positions || []);
+        const tickerCount = combinedPositions.reduce(
+          (acc, position) => acc + (hasPrepareOrAdjustSignal(position) ? 1 : 0),
+          0
+        );
+        return count + tickerCount;
+      }, 0),
+    [tickers]
+  );
+  const openPositionsStatus =
+    openPositionWarningCount > 5 ? "RED" : openPositionWarningCount > 2 ? "YELLOW" : "GREEN";
   const showFullRiskContextLayer =
     !isFailedFetch &&
     portfolioStatus === "RED" &&
@@ -911,7 +1085,9 @@ export default function App() {
     return [...groups];
   }, [breadthTiles]);
   const normalizedBreadthTiles = useMemo(() => breadthTiles.map((tile) => {
-    const iv5dPct = toFinite(tile?.iv_5d_pct) ?? (toFinite(tile?.iv_chg_5d_pct) === null ? null : toFinite(tile?.iv_chg_5d_pct) * 100);
+    const iv5dPct = toFinite(tile?.ivx_5d_ch_pct)
+      ?? toFinite(tile?.iv_5d_pct)
+      ?? (toFinite(tile?.iv_chg_5d_pct) === null ? null : toFinite(tile?.iv_chg_5d_pct) * 100);
     const shock = toFinite(tile?.volshock);
     const tierMeta = String(tile?.iv_5d_tier || "").trim()
       ? { label: String(tile.iv_5d_tier).toUpperCase(), key: String(tile?.iv_5d_tier_key || "").toLowerCase() || "quiet" }
@@ -1022,14 +1198,15 @@ export default function App() {
   const closestGuardrailSummary = closestGuardrail
     ? `${closestGuardrail.label} (${Math.round(closestGuardrail.meter * 100)}% of envelope)`
     : "N/A (insufficient data)";
-  const healthDisplay = isFailedFetch || health === null ? "—" : `${Math.round(health)}`;
-  const showHealthOutOf = Number.isFinite(health) && !isFailedFetch;
   const noIdeaSignals = !ideasLoading && ideasFetchState !== "FAILED" && ideasTop.length === 0;
   const handleForceRefresh = useCallback(() => {
     loadReport({ showRefreshing: true });
     loadMarketTape();
-    loadVolatilityBreadth({ showRefreshing: true, force: true });
-  }, [loadMarketTape, loadReport, loadVolatilityBreadth]);
+    if (showSignalModules) {
+      loadVolatilityBreadth({ showRefreshing: true, force: true });
+      loadRecommendations({ generate: false, showRefreshing: true });
+    }
+  }, [loadMarketTape, loadRecommendations, loadReport, loadVolatilityBreadth, showSignalModules]);
   const dataStateTone = demoMode
     ? "demo"
     : isFailedFetch
@@ -1045,18 +1222,9 @@ export default function App() {
         ? "LIVE mode — partial data. Some metrics are unavailable."
         : "LIVE mode — fetch OK.";
   const netLiqDisplay = isFailedFetch ? "N/A" : fmtUsd(netLiq);
-  const optionBpDisplay = isFailedFetch ? "N/A" : fmtUsd(optionBp);
   const bprDisplay = isFailedFetch ? "N/A" : fmtUsd(account.bpr_used_usd);
   const deltaDisplay = isFailedFetch ? "N/A" : hasOpenPositions ? fmtSigned(delta, 1) : "Neutral (Flat)";
   const thetaDisplay = isFailedFetch ? "N/A" : fmtUsd(theta);
-  const heroDecisionText = isFailedFetch
-    ? "Unable to load live data."
-    : noPositionsCleanState
-      ? "No open positions. No risk exposure."
-      : alerts.length
-        ? "Portfolio needs focused action today."
-        : "No action required.";
-
   useEffect(() => {
     setShowGuardrailBreakdown(!guardrailsClean && guardrails.length > 0);
     if (guardrailsClean) setOpenGuardrailId("");
@@ -1073,6 +1241,28 @@ export default function App() {
   return (
     <main className="app">
       <div className="top-tools">
+        <label className="demo-toggle" title="Show or hide Priority Queue panel">
+          <span>Priority Queue</span>
+          <button
+            type="button"
+            className={`demo-switch ${showPriorityQueue ? "on" : "off"}`}
+            aria-pressed={showPriorityQueue}
+            onClick={() => setShowPriorityQueue((prev) => !prev)}
+          >
+            <span className="knob" />
+          </button>
+        </label>
+        <label className="demo-toggle" title="Show or hide Volatility Breadth and Trade Ideas panels">
+          <span>Signal Modules</span>
+          <button
+            type="button"
+            className={`demo-switch ${showSignalModules ? "on" : "off"}`}
+            aria-pressed={showSignalModules}
+            onClick={() => setShowSignalModules((prev) => !prev)}
+          >
+            <span className="knob" />
+          </button>
+        </label>
         <label className="demo-toggle" title="Switch between deterministic demo payload and live broker data">
           <span>Demo Data</span>
           <button
@@ -1116,16 +1306,15 @@ export default function App() {
       <section className={`hero-card ${isGreenPortfolio ? "hero-green" : ""}`}>
         <div className="hero-left">
           <p className="eyebrow">Daily Review Summary</p>
-          <h1>Portfolio Health: {healthDisplay}{showHealthOutOf ? " / 100" : ""}</h1>
+          <h1>Portfolio Health</h1>
           <p className="meta-line">
-            Last updated: {fmtClock(lastUpdatedAt)} · Source: {sourceLabel} · Fetch: {fetchState}
+            Last updated: {fmtClock(lastUpdatedAt)}
           </p>
           <div className="hero-status-row">
-            <StatusBadge status={portfolioStatus} />
+            <StatusBadge status={portfolioStatus} label="Portfolio rules" />
+            <StatusBadge status={openPositionsStatus} label="Open positions" />
             {demoMode ? <span className="demo-badge">DEMO MODE</span> : null}
-            <span className="mode-pill">Mode: {mode}</span>
           </div>
-          <p className="hero-decision">{heroDecisionText}</p>
           <p
             className={`system-status-line ${systemOperational ? "ok" : "warn"}`}
             title={systemBreakdown}
@@ -1148,21 +1337,6 @@ export default function App() {
           <button type="button" className="refresh-button" onClick={handleForceRefresh} disabled={refreshing}>
             {refreshing ? "Refreshing..." : "Force Refresh"}
           </button>
-          {isGreenPortfolio ? (
-            <div className="subtle compact-trend">
-              <p>{stableSinceYesterday ? "Stable since yesterday ✔" : "Minor changes since yesterday."}</p>
-              <p>Delta drift: {fmtSigned(deltaChange, 1)} · Theta drift: {thetaDrift >= 0 ? "+" : "-"}${Math.abs(thetaDrift).toFixed(0)}</p>
-              <p>Risk mode: {mode}</p>
-            </div>
-          ) : (
-            <div className="subtle">
-              <p>Since Yesterday</p>
-              <p>{Math.abs(deltaChange) < 2 ? "No material changes." : "Changes detected."}</p>
-              <p>Delta: {fmtSigned(delta, 1)} ({trendArrow(-deltaChange)} {Math.abs(deltaChange).toFixed(1)})</p>
-              <p>Theta: {fmtUsd(theta)} ({Math.abs(thetaDrift) < 3 ? "Stable" : "Changed"})</p>
-              <p>Risk Level: {alerts.length ? "Changed" : "Unchanged"}</p>
-            </div>
-          )}
         </div>
       </section>
 
@@ -1187,13 +1361,6 @@ export default function App() {
           <div className={`bar ${isFailedFetch || bprPct === null || bprCapPct === null ? "bar-na" : ""}`}>
             <span style={{ width: `${barPct(bprPct, bprCapPct)}%` }} />
           </div>
-        </article>
-        <article className="metric-card">
-          <p className="metric-label">Option BP</p>
-          <p className="metric-value">{optionBpDisplay}</p>
-          <p className="metric-helper">
-            {isFailedFetch || optionBp === null ? "N/A" : "Options buying power available"}
-          </p>
         </article>
         <article className="metric-card">
           <p className="metric-label">Direction (Net Delta)</p>
@@ -1267,6 +1434,7 @@ export default function App() {
         {!marketTapeLoading && marketTapeError ? <p className="metric-helper market-tape-loading">{marketTapeError}</p> : null}
       </section>
 
+      {showSignalModules ? (
       <section className="panel breadth-panel" aria-label="Volatility breadth heatmap">
         <div className="breadth-head">
           <div className="breadth-head-left">
@@ -1372,10 +1540,11 @@ export default function App() {
               const tooltip = [
                 `IV: ${toFinite(tile?.iv_current) === null ? "N/A" : `${(toFinite(tile.iv_current) * 100).toFixed(1)}%`}`,
                 `+1D: ${toFinite(tile?.iv_chg_1d_pct) === null ? "N/A" : `${(toFinite(tile.iv_chg_1d_pct) * 100).toFixed(1)}%`}`,
-                `+5D: ${iv5dPct === null ? "N/A" : `${iv5dPct >= 0 ? "+" : ""}${iv5dPct.toFixed(1)}%`} (${tierMeta.label})`,
+                `IVx 5D (tastytrade): ${iv5dPct === null ? "N/A" : `${iv5dPct >= 0 ? "+" : ""}${iv5dPct.toFixed(1)}%`} (${tierMeta.label})`,
                 `z20: ${toFinite(tile?.iv_z20) === null ? "N/A" : toFinite(tile.iv_z20).toFixed(2)}`,
                 `IVR: ${toFinite(tile?.ivr) === null ? "N/A" : toFinite(tile.ivr).toFixed(0)}`,
                 `Earnings: ${toFinite(tile?.earnings_in_days) === null ? "N/A" : `${Math.round(toFinite(tile.earnings_in_days))}D`}`,
+                `Source: ${String(tile?.ivx_5d_ch_source || "tastytrade_direct") === "tastytrade_direct" ? "tastytrade market-metrics" : "computed fallback"}`,
               ].join("\n");
               return (
                 <button
@@ -1420,6 +1589,7 @@ export default function App() {
         )}
         <p className="guardrail-calm">{breadthFooterText}</p>
       </section>
+      ) : null}
 
       {isFailedFetch ? (
         <section className="panel failed-detail-panel">
@@ -1438,70 +1608,73 @@ export default function App() {
         </section>
       ) : (
         <>
-          <section className="panel focus-panel priority-panel">
-            <h2>Priority Queue</h2>
-            {showPriorityColumns ? (
-              <div className="priority-lanes">
-                {priorityQueue.act_now?.length ? (
-                  <article className="priority-lane priority-act-now">
-                    <h3>Act Now</h3>
-                    <ul className="priority-items">
-                      {priorityQueue.act_now.slice(0, 4).map((item) => (
-                        <li key={`${item.rule_id}-${item.symbol || ""}-${item.position_id || ""}`}>
-                          <span className={`severity-badge ${severityClass(item.severity_tier)}`}>{item.severity_tier}</span>
-                          <span>{item.rule_trigger}</span>
-                          <span className="metric-helper">Next: {item.recommended_next_step}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </article>
-                ) : null}
+          {showPriorityQueue ? (
+            <section className="panel focus-panel priority-panel">
+              <h2>Priority Queue</h2>
+              {showPriorityColumns ? (
+                <div className="priority-lanes">
+                  {priorityQueue.act_now?.length ? (
+                    <article className="priority-lane priority-act-now">
+                      <h3>Act Now</h3>
+                      <ul className="priority-items">
+                        {priorityQueue.act_now.slice(0, 4).map((item) => (
+                          <li key={`${item.rule_id}-${item.symbol || ""}-${item.position_id || ""}`}>
+                            <span className={`severity-badge ${severityClass(item.severity_tier)}`}>{item.severity_tier}</span>
+                            <span>{item.rule_trigger}</span>
+                            <span className="metric-helper">Next: {item.recommended_next_step}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </article>
+                  ) : null}
 
-                {priorityQueue.prepare?.length ? (
-                  <article className="priority-lane priority-prepare">
-                    <h3>Prepare</h3>
-                    <ul className="priority-items">
-                      {priorityQueue.prepare.slice(0, 4).map((item) => (
-                        <li key={`${item.rule_id}-${item.symbol || ""}-${item.position_id || ""}`}>
-                          <span className={`severity-badge ${severityClass(item.severity_tier)}`}>{item.severity_tier}</span>
-                          <span>{item.rule_trigger}</span>
-                          <span className="metric-helper">Next: {item.recommended_next_step}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </article>
-                ) : null}
+                  {priorityQueue.prepare?.length ? (
+                    <article className="priority-lane priority-prepare">
+                      <h3>Prepare</h3>
+                      <ul className="priority-items">
+                        {priorityQueue.prepare.slice(0, 4).map((item) => (
+                          <li key={`${item.rule_id}-${item.symbol || ""}-${item.position_id || ""}`}>
+                            <span className={`severity-badge ${severityClass(item.severity_tier)}`}>{item.severity_tier}</span>
+                            <span>{item.rule_trigger}</span>
+                            <span className="metric-helper">Next: {item.recommended_next_step}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </article>
+                  ) : null}
 
-                {(showMaintenanceLane || !isGreenPortfolio) && priorityQueue.maintain?.length ? (
-                  <article className="priority-lane priority-maintain">
-                    <h3>Maintain</h3>
-                    <ul className="priority-items">
-                      {priorityQueue.maintain.slice(0, 4).map((item) => (
-                        <li key={`${item.rule_id}-${item.symbol || ""}-${item.position_id || ""}`}>
-                          <span className={`severity-badge ${severityClass(item.severity_tier)}`}>{item.severity_tier}</span>
-                          <span>{item.rule_trigger}</span>
-                          <span className="metric-helper">Next: {item.recommended_next_step}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </article>
-                ) : null}
-              </div>
-            ) : (
-              <div className="priority-stable">
-                <strong>System stable. No priority actions.</strong>
-                {maintainCount ? (
-                  <button type="button" className="link-button" onClick={() => setShowMaintenanceLane((v) => !v)}>
-                    {showMaintenanceLane ? "Hide Maintenance" : `Show Maintenance (${maintainCount})`}
-                  </button>
-                ) : null}
-              </div>
-            )}
-            {showSubtleMarketContextLine ? (
-              <p className="market-context-inline">{subtleMarketContextText}</p>
-            ) : null}
-          </section>
+                  {(showMaintenanceLane || !isGreenPortfolio) && priorityQueue.maintain?.length ? (
+                    <article className="priority-lane priority-maintain">
+                      <h3>Maintain</h3>
+                      <ul className="priority-items">
+                        {priorityQueue.maintain.slice(0, 4).map((item) => (
+                          <li key={`${item.rule_id}-${item.symbol || ""}-${item.position_id || ""}`}>
+                            <span className={`severity-badge ${severityClass(item.severity_tier)}`}>{item.severity_tier}</span>
+                            <span>{item.rule_trigger}</span>
+                            <span className="metric-helper">Next: {item.recommended_next_step}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </article>
+                  ) : null}
+                </div>
+              ) : (
+                <div className="priority-stable">
+                  <strong>System stable. No priority actions.</strong>
+                  {maintainCount ? (
+                    <button type="button" className="link-button" onClick={() => setShowMaintenanceLane((v) => !v)}>
+                      {showMaintenanceLane ? "Hide Maintenance" : `Show Maintenance (${maintainCount})`}
+                    </button>
+                  ) : null}
+                </div>
+              )}
+              {showSubtleMarketContextLine ? (
+                <p className="market-context-inline">{subtleMarketContextText}</p>
+              ) : null}
+            </section>
+          ) : null}
 
+          {showSignalModules ? (
           <section className={`panel trade-ideas-panel ${ideasLimitedMode ? "limited" : ""}`}>
             <div className="trade-ideas-head">
               <div>
@@ -1624,7 +1797,7 @@ export default function App() {
                 <div className="ideas-rows">
                   {ideasTop.slice(0, 5).map((idea, index) => {
                     const ivrValue = toFinite(idea.ivr ?? idea.metrics?.ivr);
-                    const iv5d = toFinite(idea.implied_volatility_index_5_day_change ?? idea.metrics?.deltaIvr5d);
+                    const iv5d = toFinite(idea.implied_volatility_index_5_day_change ?? idea.metrics?.ivx5dChPct);
                     const edgeScoreValue = toFinite(idea.edgeScore);
                     const rowTier = ideaEdgeTier(edgeScoreValue, idea.edge_tier);
                     const rowId = `${idea.candidate_id || idea.symbol || index}`;
@@ -1640,7 +1813,7 @@ export default function App() {
                             <strong>{idea.symbol || "N/A"}</strong>
                             {Number.isFinite(ivrValue) ? <span className="idea-chip">IVR {ivrValue.toFixed(1)}%</span> : null}
                             {Number.isFinite(iv5d) ? (
-                              <span className="idea-chip">5D IV {iv5d >= 0 ? "+" : ""}{iv5d.toFixed(2)}</span>
+                              <span className="idea-chip">IVx 5dCh {iv5d >= 0 ? "+" : ""}{iv5d.toFixed(1)}%</span>
                             ) : null}
                             {idea.volatility_regime === "HIGH" ? <span className="idea-chip">VIX Spike</span> : null}
                             {idea.liquidity_tier ? <span className="idea-chip">Liquidity {idea.liquidity_tier}</span> : null}
@@ -1787,6 +1960,7 @@ export default function App() {
               </div>
             ) : null}
           </section>
+          ) : null}
 
           <section className="panel pending-panel">
             <div className="pending-header">
@@ -1861,7 +2035,7 @@ export default function App() {
           <section className="snapshot-grid">
             {hasOpenPositions ? (
               tickers.map((ticker) => {
-            const p = ticker.positions?.[0];
+            const p = selectTickerDisplayPosition(ticker.positions || []);
             if (!p) return null;
             const tier = tierFromTickerStatus(ticker.status);
             const isGreenTier = tier === "GREEN";
@@ -1892,19 +2066,36 @@ export default function App() {
             const shortDelta = Number(p.short_strike_abs_delta_max || 0);
             const touch = Number(p.touch_probability || 0);
             const dte = Number(p.dte || 999);
+            const deltaExposure = toFinite(p.delta_exposure ?? p.delta);
+            const thetaExposure = toFinite(p.theta_exposure ?? p.theta);
+            const gammaExposure = toFinite(p.gamma_exposure ?? p.gamma);
             const riskBarPct = barPct(shortDelta, shortDeltaActNow);
             const compactMetricsGreen = `Short Δ ${shortDelta.toFixed(2)} · Touch ${fmtPct(touch)} · DTE ${Number.isFinite(dte) ? dte : "N/A"}`;
-            const structureLabel = String(p.structure || "").replaceAll("_", " ").toLowerCase();
+            const strategyLabel = optionPositionLabel(p);
+            const strikeValue = toFinite(p.strike);
+            const strikeLabel = String(p.strategy_strike_label || "").trim()
+              ? `${p.strategy_strike_label} strike`
+              : strikeValue === null
+                ? ""
+                : `$${strikeValue.toFixed(strikeValue >= 100 ? 0 : 2)} strike`;
+            const structureLabel = [strategyLabel, strikeLabel, `${p.dte ?? "N/A"} DTE`].filter(Boolean).join(" · ");
             const autoExpanded = tier !== "GREEN";
             const greenOutcome = isProfitLockCandidate ? "Profit target reached ✔" : "On plan ✔";
             const showActionButton = !isGreenTier || isProfitLockCandidate;
+            const contractSymbol = String(p.contract_symbol || "").trim();
+            const greekSource = String(p.greeks_source || "").trim();
 
             const riskSnapshotContent = (
               <div className="risk-snapshot-grid">
                 <span>Short Delta: {shortDelta.toFixed(2)}{tier === "YELLOW" && shortDelta >= shortDeltaWatch ? " (Rising)" : ""}</span>
+                <span>Position Δ: {deltaExposure === null ? "N/A" : fmtSigned(deltaExposure, 1)}</span>
+                <span>Theta/day: {thetaExposure === null ? "N/A" : fmtSigned(thetaExposure, 1)}</span>
                 <span>Touch: {fmtPct(touch)}</span>
+                <span>Gamma: {gammaExposure === null ? "N/A" : fmtSigned(gammaExposure, 3)}</span>
                 <span>Gamma Risk: {gammaLevel(p)}</span>
                 <span>DTE: {Number.isFinite(dte) ? dte : "N/A"}</span>
+                {contractSymbol ? <span>Contract: {contractSymbol.replace(/\s+/g, "")}</span> : null}
+                {greekSource ? <span>Greeks: {greekSource.replaceAll("_", " ")}</span> : null}
               </div>
             );
 
@@ -1918,7 +2109,7 @@ export default function App() {
                     </button>
                   ) : null}
                 </div>
-                <p className="subtle">{structureLabel} · {p.dte ?? "N/A"} DTE</p>
+                <p className="subtle">{structureLabel}</p>
 
                 {isGreenTier ? (
                   <>

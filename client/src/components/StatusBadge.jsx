@@ -1,6 +1,11 @@
-export default function StatusBadge({ status }) {
+export default function StatusBadge({ status, label = "" }) {
   const value = String(status || "UNKNOWN").toUpperCase();
   const normalizedClass = value.startsWith("RED") ? "red" : value.toLowerCase();
   const display = value.replaceAll("_", " ");
-  return <span className={`status status-${normalizedClass}`}>{display}</span>;
+  const prefix = String(label || "").trim();
+  return (
+    <span className={`status status-${normalizedClass}`}>
+      {prefix ? `${prefix}: ${display}` : display}
+    </span>
+  );
 }

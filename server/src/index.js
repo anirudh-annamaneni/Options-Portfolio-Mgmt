@@ -378,6 +378,54 @@ function parseStatusFromError(error) {
   return match ? Number(match[1]) : null;
 }
 
+function parsePlaygroundSymbol(rawSymbol) {
+  const value = String(rawSymbol || "AAPL")
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9./-]/g, "");
+  return value || "AAPL";
+}
+
+function todayYmd() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function addDaysYmdSafe(ymd, days) {
+  const d = new Date(`${ymd}T00:00:00.000Z`);
+  if (Number.isNaN(d.getTime())) return ymd;
+  d.setUTCDate(d.getUTCDate() + Number(days || 0));
+  return d.toISOString().slice(0, 10);
+}
+
+async function runPlaygroundFetch({ client, name, method = "GET", path, fn }) {
+  const started = Date.now();
+  try {
+    const response = await fn();
+    return {
+      name,
+      method,
+      path,
+      ok: true,
+      status: 200,
+      duration_ms: Date.now() - started,
+      error: null,
+      response,
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return {
+      name,
+      method,
+      path,
+      ok: false,
+      status: parseStatusFromError(error),
+      duration_ms: Date.now() - started,
+      error: normalizeAuthError(message),
+      response: null,
+    };
+  }
+}
+
 function extractAccountNumber(value) {
   return String(
     value?.["account-number"] ||
@@ -1024,6 +1072,176 @@ app.get("/api/debug/tt-auth", (_req, res) => {
   }
 });
 
+async function handleApiPlayground(req, res) {
+  const symbol = parsePlaygroundSymbol(req.body?.symbol || req.query?.symbol);
+  const client = new TastytradeClient();
+  const generatedAt = new Date().toISOString();
+
+  try {
+    await client.authenticate();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return res.status(200).json({
+      ok: false,
+      generated_at: generatedAt,
+      symbol,
+      selected_account_number: null,
+      summary: { total: 0, ok: 0, failed: 1 },
+      results: [],
+      error: normalizeAuthError(message),
+    });
+  }
+
+  const accountNumber =
+    (await (async () => {
+      try {
+        return await client.resolveAccountNumber();
+      } catch {
+        return String(process.env.TT_ACCOUNT_NUMBER || "").trim() || null;
+      }
+    })()) || null;
+
+  const accountPath = accountNumber ? `/accounts/${accountNumber}` : "/accounts/{account_number}";
+  const marginPath = accountNumber ? `/margin/accounts/${accountNumber}` : "/margin/accounts/{account_number}";
+  const fromDate = todayYmd();
+  const toDate = addDaysYmdSafe(fromDate, 60);
+  const marketSymbols = [...new Set([symbol, "SPY", "QQQ", "VIX", "GLD", "IBIT"])].join(",");
+
+  const calls = [
+    {
+      name: "customer_accounts",
+      method: "GET",
+      path: "/customers/me/accounts",
+      fn: () => client.apiGet("/customers/me/accounts"),
+    },
+    {
+      name: "balances",
+      method: "GET",
+      path: `${accountPath}/balances`,
+      fn: () => (accountNumber ? client.apiGet(`${accountPath}/balances`) : Promise.reject(new Error("No resolved account"))),
+    },
+    {
+      name: "positions",
+      method: "GET",
+      path: `${accountPath}/positions`,
+      fn: () => (accountNumber ? client.apiGet(`${accountPath}/positions`) : Promise.reject(new Error("No resolved account"))),
+    },
+    {
+      name: "trading_status",
+      method: "GET",
+      path: `${accountPath}/trading-status`,
+      fn: () => (accountNumber ? client.apiGet(`${accountPath}/trading-status`) : Promise.reject(new Error("No resolved account"))),
+    },
+    {
+      name: "margin_requirements",
+      method: "GET",
+      path: `${marginPath}/requirements`,
+      fn: () => (accountNumber ? client.apiGet(`${marginPath}/requirements`) : Promise.reject(new Error("No resolved account"))),
+    },
+    {
+      name: "live_orders",
+      method: "GET",
+      path: `${accountPath}/orders/live`,
+      fn: () => (accountNumber ? client.apiGet(`${accountPath}/orders/live`) : Promise.reject(new Error("No resolved account"))),
+    },
+    {
+      name: "live_complex_orders",
+      method: "GET",
+      path: `${accountPath}/complex-orders/live`,
+      fn: () => (accountNumber ? client.apiGet(`${accountPath}/complex-orders/live`) : Promise.reject(new Error("No resolved account"))),
+    },
+    {
+      name: "market_metrics",
+      method: "GET",
+      path: `/market-metrics?symbols=${marketSymbols}`,
+      fn: () => client.apiGet("/market-metrics", { symbols: marketSymbols }),
+    },
+    {
+      name: "earnings_reports_symbol",
+      method: "GET",
+      path: `/market-metrics/historic-corporate-events/earnings-reports/${encodeURIComponent(symbol)}`,
+      fn: () => client.apiGet(`/market-metrics/historic-corporate-events/earnings-reports/${encodeURIComponent(symbol)}`),
+    },
+    {
+      name: "dividends_symbol",
+      method: "GET",
+      path: `/market-metrics/historic-corporate-events/dividends/${encodeURIComponent(symbol)}`,
+      fn: () => client.apiGet(`/market-metrics/historic-corporate-events/dividends/${encodeURIComponent(symbol)}`),
+    },
+    {
+      name: "equity_session_current",
+      method: "GET",
+      path: "/market-time/equities/sessions/current",
+      fn: () => client.apiGet("/market-time/equities/sessions/current"),
+    },
+    {
+      name: "equity_session_next",
+      method: "GET",
+      path: "/market-time/equities/sessions/next",
+      fn: () => client.apiGet("/market-time/equities/sessions/next"),
+    },
+    {
+      name: "equity_session_previous",
+      method: "GET",
+      path: `/market-time/equities/sessions/previous?date=${fromDate}`,
+      fn: () => client.apiGet("/market-time/equities/sessions/previous", { date: fromDate }),
+    },
+    {
+      name: "equity_sessions_range",
+      method: "GET",
+      path: `/market-time/sessions?instrument-collection=Equity&from-date=${fromDate}&to-date=${toDate}`,
+      fn: () =>
+        client.apiGet("/market-time/sessions", {
+          "instrument-collection": "Equity",
+          "from-date": fromDate,
+          "to-date": toDate,
+        }),
+    },
+    {
+      name: "equity_holidays",
+      method: "GET",
+      path: "/market-time/equities/holidays",
+      fn: () => client.apiGet("/market-time/equities/holidays"),
+    },
+    {
+      name: "api_quote_tokens",
+      method: "GET",
+      path: "/api-quote-tokens",
+      fn: () => client.apiGet("/api-quote-tokens"),
+    },
+  ];
+
+  const results = await Promise.all(
+    calls.map((call) =>
+      runPlaygroundFetch({
+        client,
+        name: call.name,
+        method: call.method,
+        path: call.path,
+        fn: call.fn,
+      })
+    )
+  );
+
+  const okCount = results.filter((row) => row.ok).length;
+  const failedCount = results.length - okCount;
+  return res.json({
+    ok: failedCount === 0,
+    generated_at: generatedAt,
+    symbol,
+    selected_account_number: accountNumber,
+    summary: {
+      total: results.length,
+      ok: okCount,
+      failed: failedCount,
+    },
+    results,
+  });
+}
+
+app.post("/api/playground/tastytrade", handleApiPlayground);
+app.get("/api/playground/tastytrade", handleApiPlayground);
+
 app.get("/api/report", async (req, res) => {
   const mode = normalizeMode(req.query.mode);
   if (mode === "demo") {
@@ -1546,12 +1764,90 @@ function daysUntil(dateText) {
   return Math.ceil(ms / (1000 * 60 * 60 * 24));
 }
 
+function toYmd(value) {
+  const d = new Date(value || "");
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toISOString().slice(0, 10);
+}
+
+function addDaysYmd(ymd, days) {
+  const base = new Date(`${ymd}T00:00:00.000Z`);
+  if (Number.isNaN(base.getTime())) return null;
+  base.setUTCDate(base.getUTCDate() + Number(days || 0));
+  return base.toISOString().slice(0, 10);
+}
+
+function normalizeSessionDate(row) {
+  return (
+    toYmd(row?.["session-date"]) ||
+    toYmd(row?.session_date) ||
+    toYmd(row?.["open-at"]) ||
+    toYmd(row?.open_at) ||
+    toYmd(row?.["start-at"]) ||
+    toYmd(row?.start_at) ||
+    null
+  );
+}
+
+function buildSessionCalendar(sessionRows = [], holidayRows = [], today = new Date()) {
+  const holidaySet = new Set();
+  for (const row of holidayRows || []) {
+    const holidays = row?.["market-holidays"] || row?.market_holidays || {};
+    for (const key of Object.keys(holidays || {})) {
+      const ymd = toYmd(key);
+      if (ymd) holidaySet.add(ymd);
+    }
+  }
+  const set = new Set();
+  for (const row of sessionRows || []) {
+    const ymd = normalizeSessionDate(row);
+    if (!ymd || holidaySet.has(ymd)) continue;
+    set.add(ymd);
+  }
+  const sessionDates = [...set].sort();
+  return {
+    as_of: toYmd(today),
+    session_dates: sessionDates,
+    session_set: set,
+    holiday_set: holidaySet,
+  };
+}
+
+function tradingDaysBetween(sessionCalendar, fromDate, toDate) {
+  if (!sessionCalendar || !Array.isArray(sessionCalendar.session_dates)) return null;
+  const fromYmd = toYmd(fromDate);
+  const toYmdValue = toYmd(toDate);
+  if (!fromYmd || !toYmdValue) return null;
+  if (toYmdValue < fromYmd) return null;
+  let count = 0;
+  for (const ymd of sessionCalendar.session_dates) {
+    if (ymd > fromYmd && ymd <= toYmdValue) count += 1;
+  }
+  return count;
+}
+
 function getNearestFutureDays(rows, field) {
   const days = (rows || [])
     .map((row) => daysUntil(row?.[field]))
     .filter((v) => Number.isFinite(v) && v >= 0)
     .sort((a, b) => a - b);
   return days.length ? days[0] : null;
+}
+
+function expectedEarningsDateFromMetric(metric = {}) {
+  return (
+    metric?.earnings?.["expected-report-date"] ||
+    metric?.earnings?.expected_report_date ||
+    metric?.["earnings-expected-report-date"] ||
+    metric?.earnings_expected_report_date ||
+    null
+  );
+}
+
+function nearestFutureDaysFromMetric(metric = {}) {
+  const expectedReportDate = expectedEarningsDateFromMetric(metric);
+  const days = daysUntil(expectedReportDate);
+  return Number.isFinite(days) && days >= 0 ? days : null;
 }
 
 function isShortCallPosition(position) {
@@ -1597,37 +1893,203 @@ function buildPositionIndex(positions) {
   return map;
 }
 
-async function buildEventsBySymbol(client, symbols) {
+async function buildEventsBySymbol(client, symbols, metricsBySymbol = new Map(), sessionCalendar = null) {
   const out = new Map();
   await Promise.all(
     symbols.map(async (symbol) => {
+      const metric = metricsBySymbol.get(symbol) || {};
+      const expectedReportDate = toYmd(expectedEarningsDateFromMetric(metric));
+      const tradingDaysToEarnings = tradingDaysBetween(sessionCalendar, new Date(), expectedReportDate);
+      const metricDays = nearestFutureDaysFromMetric(metric);
+      const daysToEarnings = Number.isFinite(tradingDaysToEarnings) ? tradingDaysToEarnings : metricDays;
       try {
-        const [earningsRows, dividendRows] = await Promise.all([
-          client.getEarningsReports(symbol),
+        const [dividendRows] = await Promise.all([
           client.getDividends(symbol),
         ]);
         out.set(symbol, {
-          days_to_earnings_api: getNearestFutureDays(earningsRows, "occurred-date"),
+          // Use market-metrics earnings expected-report-date as source of truth.
+          earnings_expected_report_date: expectedReportDate,
+          days_to_earnings_api: daysToEarnings,
           days_to_dividend_api: getNearestFutureDays(dividendRows, "occurred-date"),
         });
       } catch {
-        out.set(symbol, { days_to_earnings_api: null, days_to_dividend_api: null });
+        out.set(symbol, {
+          earnings_expected_report_date: expectedReportDate,
+          days_to_earnings_api: daysToEarnings,
+          days_to_dividend_api: null,
+        });
       }
     })
   );
   return out;
 }
 
-function enrichPositionsWithEventData(positions, eventsBySymbol) {
+function parseOptionSymbol(symbolText) {
+  const compact = String(symbolText || "").toUpperCase().replace(/\s+/g, "");
+  const match = compact.match(/^([A-Z./]{1,8})(\d{6})([CP])(\d{8})$/);
+  if (!match) return null;
+  const [, root, yymmdd, cp, strikeRaw] = match;
+  const yy = Number(yymmdd.slice(0, 2));
+  const mm = yymmdd.slice(2, 4);
+  const dd = yymmdd.slice(4, 6);
+  const year = 2000 + yy;
+  const strike = Number(strikeRaw) / 1000;
+  if (!Number.isFinite(strike) || strike <= 0) return null;
+  return {
+    root,
+    expirationDate: `${year}-${mm}-${dd}`,
+    isCall: cp === "C",
+    strike,
+  };
+}
+
+function erf(x) {
+  const sign = x < 0 ? -1 : 1;
+  const absX = Math.abs(x);
+  const a1 = 0.254829592;
+  const a2 = -0.284496736;
+  const a3 = 1.421413741;
+  const a4 = -1.453152027;
+  const a5 = 1.061405429;
+  const p = 0.3275911;
+  const t = 1 / (1 + p * absX);
+  const y = 1 - (((((a5 * t + a4) * t + a3) * t + a2) * t + a1) * t * Math.exp(-absX * absX));
+  return sign * y;
+}
+
+function normalCdf(x) {
+  return 0.5 * (1 + erf(x / Math.SQRT2));
+}
+
+function normalPdf(x) {
+  return Math.exp(-0.5 * x * x) / Math.sqrt(2 * Math.PI);
+}
+
+function resolvePositionSide(position) {
+  const direction = String(position?.["quantity-direction"] || position?.quantity_direction || "").toLowerCase();
+  if (direction === "short") return -1;
+  if (direction === "long") return 1;
+  const qty = Number(position?.quantity || 0);
+  return qty < 0 ? -1 : 1;
+}
+
+function resolveContracts(position) {
+  const qtyRaw = firstFinite(position?.quantity, position?.["quantity"], 0) ?? 0;
+  const absContracts = Math.abs(qtyRaw);
+  const sideSign = resolvePositionSide(position);
+  const signedContracts = absContracts * sideSign;
+  return { absContracts, signedContracts };
+}
+
+function resolveGreekScale(position) {
+  const multiplier = firstFinite(position?.multiplier, position?.["multiplier"], 100) ?? 100;
+  const { absContracts, signedContracts } = resolveContracts(position);
+  return {
+    multiplier,
+    absContracts,
+    signedContracts,
+    scale: signedContracts * multiplier,
+  };
+}
+
+function deriveGreekRatio(rawValue, explicitRatio, scale) {
+  if (Number.isFinite(explicitRatio)) return explicitRatio;
+  if (!Number.isFinite(rawValue)) return null;
+  if (Math.abs(rawValue) <= 1.5) return rawValue;
+  if (Number.isFinite(scale) && Math.abs(scale) > 0) return rawValue / scale;
+  return null;
+}
+
+function deriveGreekExposure(rawValue, explicitExposure, ratio, scale) {
+  if (Number.isFinite(explicitExposure)) return explicitExposure;
+  if (Number.isFinite(rawValue) && Math.abs(rawValue) > 1.5) return rawValue;
+  if (Number.isFinite(ratio) && Number.isFinite(scale)) return ratio * scale;
+  return null;
+}
+
+function impliedVolForPosition(metrics, expirationDate) {
+  if (!metrics || !expirationDate) return ivToFraction(metrics?.["implied-volatility-index"]);
+  const expirations =
+    metrics?.["option-expiration-implied-volatilities"] ||
+    metrics?.option_expiration_implied_volatilities ||
+    [];
+  if (Array.isArray(expirations)) {
+    const matched = expirations.find((row) => {
+      const rowDate = String(row?.["expiration-date"] || row?.expiration_date || "").slice(0, 10);
+      return rowDate === expirationDate;
+    });
+    const byExpiry = ivToFraction(matched?.["implied-volatility"] ?? matched?.implied_volatility);
+    if (Number.isFinite(byExpiry) && byExpiry > 0) return byExpiry;
+  }
+  return ivToFraction(metrics?.["implied-volatility-index"]);
+}
+
+function computeBlackScholesGreeks({ underlyingPx, strike, dte, iv, isCall }) {
+  if (!Number.isFinite(underlyingPx) || underlyingPx <= 0) return null;
+  if (!Number.isFinite(strike) || strike <= 0) return null;
+  if (!Number.isFinite(iv) || iv <= 0) return null;
+  const t = Math.max(1, Number(dte || 0)) / 365;
+  if (!Number.isFinite(t) || t <= 0) return null;
+  const sqrtT = Math.sqrt(t);
+  const sigmaSqrtT = iv * sqrtT;
+  if (!Number.isFinite(sigmaSqrtT) || sigmaSqrtT <= 0) return null;
+  const r = Number.isFinite(Number(process.env.RISK_FREE_RATE)) ? Number(process.env.RISK_FREE_RATE) : 0.045;
+  const d1 =
+    (Math.log(underlyingPx / strike) + (r + 0.5 * iv * iv) * t) / sigmaSqrtT;
+  const d2 = d1 - sigmaSqrtT;
+  const nd1 = normalPdf(d1);
+  const cdfD1 = normalCdf(d1);
+  const cdfD2 = normalCdf(d2);
+  const cdfNegD1 = normalCdf(-d1);
+  const cdfNegD2 = normalCdf(-d2);
+  const baseDelta = isCall ? cdfD1 : cdfD1 - 1;
+  const thetaPerYear = isCall
+    ? (-(underlyingPx * nd1 * iv) / (2 * sqrtT)) - (r * strike * Math.exp(-r * t) * cdfD2)
+    : (-(underlyingPx * nd1 * iv) / (2 * sqrtT)) + (r * strike * Math.exp(-r * t) * cdfNegD2);
+  const gammaPerShare = nd1 / (underlyingPx * sigmaSqrtT);
+  return {
+    deltaRatio: baseDelta,
+    thetaRatio: thetaPerYear / 365,
+    gammaRatio: gammaPerShare,
+    shortStrikeAbsDeltaMax: Math.abs(baseDelta),
+    touchProbability: Math.min(1, Math.abs(baseDelta) * 2),
+  };
+}
+
+function enrichPositionsWithEventData(positions, eventsBySymbol, sessionCalendar = null) {
   return (positions || []).map((position) => {
     const symbol = String(position["underlying-symbol"] || position.underlying_symbol || position.symbol || "").toUpperCase();
     if (!symbol) return position;
     const eventData = eventsBySymbol.get(symbol) || {};
-    const daysToEarnings = firstFinite(eventData.days_to_earnings_api, position.days_to_earnings);
-    const daysToDividend = firstFinite(eventData.days_to_dividend_api, position.days_to_dividend);
+    const optionExpiryDate = toYmd(position["expiration-date"] || position["expires-at"] || position.expiration_date);
+    const earningsDate = toYmd(eventData.earnings_expected_report_date);
+    const todayYmd = toYmd(new Date());
+    const earningsBeforeExpiry = Boolean(
+      earningsDate &&
+      optionExpiryDate &&
+      todayYmd &&
+      earningsDate >= todayYmd &&
+      earningsDate <= optionExpiryDate
+    );
+    const tradingDaysToEarnings = tradingDaysBetween(sessionCalendar, new Date(), earningsDate);
+    const fallbackDaysToEarnings = Number.isFinite(Number(eventData.days_to_earnings_api))
+      ? Number(eventData.days_to_earnings_api)
+      : null;
+    const daysToEarningsRaw = Number.isFinite(tradingDaysToEarnings)
+      ? tradingDaysToEarnings
+      : fallbackDaysToEarnings;
+    const daysToEarnings = earningsBeforeExpiry && Number.isFinite(daysToEarningsRaw)
+      ? daysToEarningsRaw
+      : null;
+    const daysToDividend = Number.isFinite(Number(eventData.days_to_dividend_api))
+      ? Number(eventData.days_to_dividend_api)
+      : null;
     const exDivRisk = Number.isFinite(daysToDividend) && daysToDividend <= 3 && isShortCallPosition(position);
     return {
       ...position,
+      earnings_expected_report_date: earningsDate,
+      option_expiry_date: optionExpiryDate,
+      has_earnings_before_expiry: earningsBeforeExpiry,
       days_to_earnings: daysToEarnings,
       days_to_dividend: daysToDividend,
       ex_div_assignment_risk: exDivRisk || Boolean(position.ex_div_assignment_risk),
@@ -1750,7 +2212,7 @@ async function evaluateActionQueueFeasibility(client, report, positionIndex, mar
   return out;
 }
 
-function enrichPositionsWithLiveMoves(positions, quotesMap, metricsBySymbol) {
+function enrichPositionsWithLiveMoves(positions, quotesMap, metricsBySymbol, quoteStream = liveQuoteStream) {
   return positions.map((position) => {
     const underlying = String(
       position["underlying-symbol"] ||
@@ -1778,11 +2240,107 @@ function enrichPositionsWithLiveMoves(positions, quotesMap, metricsBySymbol) {
     const moveAbs = Math.abs(underlyingPx - referencePx);
     const ratio = expectedMove && expectedMove > 0 ? moveAbs / expectedMove : null;
 
+    const optionMeta = parseOptionSymbol(position.symbol);
+    const impliedVol = optionMeta
+      ? impliedVolForPosition(metrics, optionMeta.expirationDate)
+      : ivFraction;
+    const { scale: greekScale } = resolveGreekScale(position);
+    const streamerSymbol = String(position["streamer-symbol"] || position.streamer_symbol || "").toUpperCase().trim();
+    const streamedGreeks = streamerSymbol
+      ? quoteStream?.getQuoteDetails?.(streamerSymbol) || null
+      : null;
+    const streamDeltaRatio = firstFinite(streamedGreeks?.delta);
+    const streamThetaRatio = firstFinite(streamedGreeks?.theta);
+    const streamGammaRatio = firstFinite(streamedGreeks?.gamma);
+    const streamVegaRatio = firstFinite(streamedGreeks?.vega);
+    const streamRhoRatio = firstFinite(streamedGreeks?.rho);
+    const streamVolatility = firstFinite(streamedGreeks?.volatility);
+    const rawDelta = firstFinite(position.delta, position["delta"]);
+    const rawTheta = firstFinite(position.theta, position["theta"]);
+    const rawGamma = firstFinite(position.gamma, position["gamma"]);
+    const explicitDeltaRatio = firstFinite(position.delta_ratio, position["delta-ratio"]);
+    const explicitThetaRatio = firstFinite(position.theta_ratio, position["theta-ratio"]);
+    const explicitGammaRatio = firstFinite(position.gamma_ratio, position["gamma-ratio"]);
+    const explicitDeltaExposure = firstFinite(position.delta_exposure, position["delta-exposure"]);
+    const explicitThetaExposure = firstFinite(position.theta_exposure, position["theta-exposure"]);
+    const explicitGammaExposure = firstFinite(position.gamma_exposure, position["gamma-exposure"]);
+    const existingDeltaRatio = deriveGreekRatio(rawDelta, explicitDeltaRatio, greekScale);
+    const existingThetaRatio = deriveGreekRatio(rawTheta, explicitThetaRatio, greekScale);
+    const existingGammaRatio = deriveGreekRatio(rawGamma, explicitGammaRatio, greekScale);
+    const syntheticGreeks =
+      existingDeltaRatio === null || existingThetaRatio === null || existingGammaRatio === null
+        ? computeBlackScholesGreeks({
+            underlyingPx,
+            strike: optionMeta?.strike,
+            dte,
+            iv: impliedVol,
+            isCall: Boolean(optionMeta?.isCall),
+          })
+        : null;
+    const deltaRatio = firstFinite(streamDeltaRatio, existingDeltaRatio, syntheticGreeks?.deltaRatio);
+    const thetaRatio = firstFinite(streamThetaRatio, existingThetaRatio, syntheticGreeks?.thetaRatio);
+    const gammaRatio = firstFinite(streamGammaRatio, existingGammaRatio, syntheticGreeks?.gammaRatio);
+    const vegaRatio = firstFinite(streamVegaRatio, position.vega_ratio, position["vega-ratio"]);
+    const rhoRatio = firstFinite(streamRhoRatio, position.rho_ratio, position["rho-ratio"]);
+
+    const deltaExposure = deriveGreekExposure(rawDelta, explicitDeltaExposure, deltaRatio, greekScale);
+    const thetaExposure = deriveGreekExposure(rawTheta, explicitThetaExposure, thetaRatio, greekScale);
+    const gammaExposure = deriveGreekExposure(rawGamma, explicitGammaExposure, gammaRatio, greekScale);
+
+    const streamHasAnyGreeks =
+      streamDeltaRatio !== null ||
+      streamThetaRatio !== null ||
+      streamGammaRatio !== null;
+    const existingHasCompleteGreeks =
+      existingDeltaRatio !== null &&
+      existingThetaRatio !== null &&
+      existingGammaRatio !== null;
+
     return {
       ...position,
       live_underlying_price: Number(underlyingPx.toFixed(4)),
       expected_move: expectedMove ? Number(expectedMove.toFixed(4)) : null,
       underlying_move_vs_expected: ratio !== null ? Number(ratio.toFixed(4)) : null,
+      delta: deltaExposure !== null ? Number(deltaExposure.toFixed(4)) : null,
+      theta: thetaExposure !== null ? Number(thetaExposure.toFixed(4)) : null,
+      gamma: gammaExposure !== null ? Number(gammaExposure.toFixed(6)) : null,
+      delta_ratio: deltaRatio !== null ? Number(deltaRatio.toFixed(6)) : null,
+      theta_ratio: thetaRatio !== null ? Number(thetaRatio.toFixed(6)) : null,
+      gamma_ratio: gammaRatio !== null ? Number(gammaRatio.toFixed(8)) : null,
+      vega_ratio: vegaRatio !== null ? Number(vegaRatio.toFixed(6)) : null,
+      rho_ratio: rhoRatio !== null ? Number(rhoRatio.toFixed(6)) : null,
+      delta_exposure: deltaExposure !== null ? Number(deltaExposure.toFixed(4)) : null,
+      theta_exposure: thetaExposure !== null ? Number(thetaExposure.toFixed(4)) : null,
+      gamma_exposure: gammaExposure !== null ? Number(gammaExposure.toFixed(6)) : null,
+      greeks_volatility: streamVolatility !== null ? Number(streamVolatility.toFixed(6)) : null,
+      short_strike_abs_delta_max:
+        Number.isFinite(Number(position.short_strike_abs_delta_max))
+          ? Number(position.short_strike_abs_delta_max)
+          : Number.isFinite(deltaRatio)
+            ? Number(Math.abs(deltaRatio).toFixed(4))
+            : Number.isFinite(syntheticGreeks?.shortStrikeAbsDeltaMax)
+            ? Number(syntheticGreeks.shortStrikeAbsDeltaMax.toFixed(4))
+            : null,
+      touch_probability:
+        Number.isFinite(Number(position.touch_probability))
+          ? Number(position.touch_probability)
+          : Number.isFinite(deltaRatio)
+            ? Number(Math.min(1, Math.abs(deltaRatio) * 2).toFixed(4))
+          : Number.isFinite(syntheticGreeks?.touchProbability)
+            ? Number(syntheticGreeks.touchProbability.toFixed(4))
+            : null,
+      greeks_updated_at:
+        Number.isFinite(Number(streamedGreeks?.updatedAtMs))
+          ? new Date(Number(streamedGreeks.updatedAtMs)).toISOString()
+          : position.greeks_updated_at || null,
+      greeks_source:
+        streamHasAnyGreeks
+          ? "dxlink_greeks"
+          : existingHasCompleteGreeks
+          ? "tastytrade_position"
+          : syntheticGreeks
+            ? "black_scholes_estimate"
+            : "unavailable",
     };
   });
 }
@@ -1810,8 +2368,8 @@ async function bootstrapQuoteStream(client, positions, metricsRows) {
   const quoteSymbols = [
     ...new Set(
       positions.flatMap((p) => [
-        String(p["underlying-symbol"] || p.underlying_symbol || "").toUpperCase(),
-        String(p.symbol || "").toUpperCase(),
+        String(p["underlying-symbol"] || p.underlying_symbol || "").toUpperCase().trim(),
+        String(p["streamer-symbol"] || p.streamer_symbol || "").toUpperCase().trim(),
       ]).concat(["SPY"]).filter(Boolean)
     ),
   ];
@@ -1861,7 +2419,9 @@ async function computeLiveReport() {
     }
   }
 
-  const [balancesRaw, positions, accountProfile, tradingStatus, marginReport, currentSession, nextSession] = await Promise.all([
+  const todayYmd = toYmd(now);
+  const sessionsToDate = addDaysYmd(todayYmd, 270);
+  const [balancesRaw, positions, accountProfile, tradingStatus, marginReport, currentSession, nextSession, previousSession, equitySessions, equityHolidays] = await Promise.all([
     safeFetch("balances", `/accounts/${resolvedAccount}/balances`, () => client.getBalances(), {}),
     safeFetch("positions", `/accounts/${resolvedAccount}/positions`, () => client.getPositions(), []),
     safeFetch("account_profile", "/customers/me/accounts", () => client.getAccountProfile(), null),
@@ -1869,7 +2429,16 @@ async function computeLiveReport() {
     safeFetch("margin_requirements", `/margin/accounts/${resolvedAccount}/requirements`, () => client.getMarginRequirementsReport(), null),
     safeFetch("market_time_current", "/market-time/equities/sessions/current", () => client.getCurrentEquitySession(), null),
     safeFetch("market_time_next", "/market-time/equities/sessions/next", () => client.getNextEquitySession(), null),
+    safeFetch("market_time_previous", "/market-time/equities/sessions/previous", () => client.getPreviousEquitySession(todayYmd), null),
+    safeFetch(
+      "market_time_sessions",
+      `/market-time/sessions?instrument-collection=Equity&from-date=${todayYmd}&to-date=${sessionsToDate}`,
+      () => client.getEquitySessions({ fromDate: todayYmd, toDate: sessionsToDate }),
+      []
+    ),
+    safeFetch("market_time_holidays", "/market-time/equities/holidays", () => client.getEquityHolidays(), []),
   ]);
+  const sessionCalendar = buildSessionCalendar(equitySessions, equityHolidays, now);
   const balances = normalizeBalances(balancesRaw || {}, resolvedAccount);
   const balancesAccountNumber = extractAccountNumber(balances);
   const accountResolutionWarning = accountResolution?.warning ? String(accountResolution.warning) : "";
@@ -1930,6 +2499,8 @@ async function computeLiveReport() {
       trading_status: tradingStatus,
       margin_requirements_report: marginReport,
       market_session: deriveSessionContext(currentSession, nextSession),
+      market_session_previous: previousSession,
+      market_session_calendar_rows: Array.isArray(equitySessions) ? equitySessions.length : 0,
       stream_connected: liveQuoteStream.connected,
       stream_last_tick_at: streamLastTickAt,
       live_quotes: liveQuoteStream.quoteMap.size,
@@ -1955,7 +2526,15 @@ async function computeLiveReport() {
     ),
   ];
   const marketMetrics = await safeFetch("market_metrics", "/market-metrics", () => client.getMarketMetrics(underlyings), []);
-  const eventsBySymbol = await safeFetch("events", "/market-metrics/historic-corporate-events/*", () => buildEventsBySymbol(client, underlyings), new Map());
+  const marketMetricsBySymbol = new Map(
+    (marketMetrics || []).map((row) => [String(row.symbol || "").toUpperCase(), row]).filter((row) => row[0])
+  );
+  const eventsBySymbol = await safeFetch(
+    "events",
+    "/market-metrics/historic-corporate-events/dividends + market-metrics earnings",
+    () => buildEventsBySymbol(client, underlyings, marketMetricsBySymbol, sessionCalendar),
+    new Map()
+  );
 
   let metricsBySymbol = new Map();
   let quoteSymbols = [];
@@ -1983,10 +2562,16 @@ async function computeLiveReport() {
     };
   }
 
-  const liveEnriched = enrichPositionsWithLiveMoves(positions || [], liveQuoteStream.quoteMap, metricsBySymbol);
+  const liveEnriched = enrichPositionsWithLiveMoves(
+    positions || [],
+    liveQuoteStream.quoteMap,
+    metricsBySymbol,
+    liveQuoteStream
+  );
   const enrichedPositions = enrichPositionsWithEventData(
     liveEnriched,
-    eventsBySymbol instanceof Map ? eventsBySymbol : new Map()
+    eventsBySymbol instanceof Map ? eventsBySymbol : new Map(),
+    sessionCalendar
   );
 
   const quoteAgeSeconds = quoteStalenessSeconds();
@@ -1997,9 +2582,15 @@ async function computeLiveReport() {
       : "OK";
   const dataQualityInput = {
     stale_quotes: Number.isFinite(quoteAgeSeconds) ? quoteAgeSeconds > QUOTE_STALE_SEC : true,
-    missing_greeks: (enrichedPositions || []).length > 0 && (enrichedPositions || []).some(
-      (p) => !Number.isFinite(Number(p.delta)) || !Number.isFinite(Number(p.theta)) || !Number.isFinite(Number(p.gamma))
-    ),
+    missing_greeks: (enrichedPositions || []).length > 0 && (enrichedPositions || []).some((p) => {
+      const instrumentType = String(p["instrument-type"] || p.instrument_type || "").toLowerCase();
+      if (!instrumentType.includes("option")) return false;
+      return (
+        !Number.isFinite(Number(p.delta_ratio)) ||
+        !Number.isFinite(Number(p.theta_ratio)) ||
+        !Number.isFinite(Number(p.gamma_ratio))
+      );
+    }),
     positions_incomplete: (enrichedPositions || []).some((p) => !p.symbol || !(p["expiration-date"] || p["expires-at"])),
     missing_sections: [...new Set(missingSections)],
     quote_age_seconds: Number.isFinite(quoteAgeSeconds) ? Number(quoteAgeSeconds.toFixed(2)) : null,
@@ -2292,13 +2883,16 @@ liveQuoteStream.on("tick", (tick) => {
   const symbol = String(tick.symbol || "").toUpperCase();
   const impacted = lastSnapshot.positions.some((p) => {
     const underlying = String(p["underlying-symbol"] || p.underlying_symbol || p.symbol || "").toUpperCase();
-    return underlying === symbol || String(p.symbol || "").toUpperCase() === symbol;
+    const positionSymbol = String(p.symbol || "").toUpperCase();
+    const streamerSymbol = String(p["streamer-symbol"] || p.streamer_symbol || "").toUpperCase();
+    return underlying === symbol || positionSymbol === symbol || streamerSymbol === symbol;
   });
   if (!impacted) return;
   const enrichedPositions = enrichPositionsWithLiveMoves(
     lastSnapshot.positions,
     liveQuoteStream.quoteMap,
-    lastSnapshot.metricsBySymbol || new Map()
+    lastSnapshot.metricsBySymbol || new Map(),
+    liveQuoteStream
   );
   const streamBundle = {
     ruleset_sha: RULESET_SHA,
@@ -2315,9 +2909,15 @@ liveQuoteStream.on("tick", (tick) => {
       cycle_key: bundleId,
       data_quality: {
         stale_quotes: quoteStalenessSeconds() > QUOTE_STALE_SEC,
-        missing_greeks: enrichedPositions.some(
-          (p) => !Number.isFinite(Number(p.delta)) || !Number.isFinite(Number(p.theta)) || !Number.isFinite(Number(p.gamma))
-        ),
+        missing_greeks: enrichedPositions.some((p) => {
+          const instrumentType = String(p["instrument-type"] || p.instrument_type || "").toLowerCase();
+          if (!instrumentType.includes("option")) return false;
+          return (
+            !Number.isFinite(Number(p.delta_ratio)) ||
+            !Number.isFinite(Number(p.theta_ratio)) ||
+            !Number.isFinite(Number(p.gamma_ratio))
+          );
+        }),
         missing_sections: lastGoodLiveReport?.missing_sections || [],
       },
     }

@@ -479,7 +479,12 @@ function buildCurrentProjection({ report, positions, netLiq }) {
     contractsByTicker.set(symbol, (contractsByTicker.get(symbol) || 0) + qty);
     const dte = firstFinite(pos.dte, toDte(pos["expiration-date"] || pos["expires-at"] || pos.expiration_date));
     if (Number.isFinite(dte)) nearestDte = nearestDte === null ? dte : Math.min(nearestDte, dte);
-    const shortDelta = Math.abs(safeNum(pos.short_strike_abs_delta_max, safeNum(pos.delta, 0)));
+    const shortDelta = Math.abs(
+      safeNum(
+        pos.short_strike_abs_delta_max,
+        safeNum(pos.delta_ratio, safeNum(pos.delta, 0))
+      )
+    );
     maxShortDelta = Math.max(maxShortDelta, shortDelta);
     const gamma = safeNum(pos.gamma, 0);
     const delta = safeNum(pos.delta, 0);

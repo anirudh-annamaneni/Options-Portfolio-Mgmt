@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -7,6 +8,11 @@ import { buildPortfolioReport } from '../src/lib/ruleEngine.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 process.env.OPM_ENGINE_STATE_PATH = path.resolve(__dirname, './tmp_engine_state_rule_tests.json');
+try {
+  fs.unlinkSync(process.env.OPM_ENGINE_STATE_PATH);
+} catch {
+  // ignore missing state file
+}
 
 function mkPos({
   symbol = 'XOM',
@@ -31,6 +37,8 @@ function mkPos({
     symbol,
     'instrument-type': 'Option',
     quantity: qty,
+    'quantity-direction': qty < 0 ? 'Short' : 'Long',
+    multiplier: 100,
     'average-open-price': avg,
     'mark-price': mark,
     'expiration-date': dteDate,
@@ -67,13 +75,13 @@ const baseBalances = { equity: 50000, 'buying-power': 35000 };
   assert.equal(report.portfolio.alerts.length, 0);
 }
 
-// 2) Touch 70% at 45 DTE => MEDIUM only, portfolio stays GREEN
+// 2) Touch 70% at 45 DTE + sizable position delta exposure => ticker ORANGE, portfolio YELLOW
 {
   const report = run({
     balances: baseBalances,
     positions: [mkPos({ delta: 0.35, dteDate: '2026-04-15', mark: 2.2, avg: 2.5 })],
   });
-  assert.equal(report.portfolio.status, 'GREEN');
+  assert.equal(report.portfolio.status, 'YELLOW');
   assert.equal(report.tickers[0].status, 'ORANGE');
   assert.ok(report.portfolio.alerts.some((a) => a.severity_tier === 'MEDIUM'));
 }
@@ -98,11 +106,11 @@ const baseBalances = { equity: 50000, 'buying-power': 35000 };
   assert.ok(report.portfolio.alerts.some((a) => a.rule_id === 'R_BPR_ACT_NOW'));
 }
 
-// 5) Delta 28 on a single option creates critical short-delta risk => RED
+// 5) Short delta above hard threshold creates critical risk => RED
 {
   const report = run({
     balances: baseBalances,
-    positions: [mkPos({ delta: 28, dteDate: '2026-05-01' })],
+    positions: [mkPos({ delta: 0.46, dteDate: '2026-05-01' })],
   });
   assert.equal(report.portfolio.status, 'RED');
 }
@@ -145,7 +153,7 @@ const baseBalances = { equity: 50000, 'buying-power': 35000 };
   assert.ok(report.portfolio.alerts.some((a) => a.rule_id === 'CR_CONTRACT_COUNT_ACT_NOW'));
 }
 
-// 10) Expiration clustering > 75% triggers HIGH
+// 10) Expiration clustering is intentionally ignored
 {
   const report = run({
     balances: baseBalances,
@@ -157,8 +165,8 @@ const baseBalances = { equity: 50000, 'buying-power': 35000 };
       mkPos({ symbol: 'KO', dteDate: '2026-05-20' }),
     ],
   });
-  assert.equal(report.portfolio.status, 'YELLOW');
-  assert.ok(report.portfolio.alerts.some((a) => a.rule_id === 'CR_EXPIRATION_CLUSTER_ACT_NOW'));
+  assert.ok(!report.portfolio.alerts.some((a) => a.rule_id === 'CR_EXPIRATION_CLUSTER_ACT_NOW'));
+  assert.ok(!report.portfolio.alerts.some((a) => a.rule_id === 'CR_EXPIRATION_CLUSTER_PREPARE'));
 }
 
 // 11) 21 DTE violation is CRITICAL => RED

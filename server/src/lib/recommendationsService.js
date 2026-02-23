@@ -238,6 +238,15 @@ function computeVolshock({ ivChg1dPct, ivChg5dPct, ivZ20 }) {
   return (0.45 * c1) + (0.35 * c5) + (0.20 * cz);
 }
 
+// Tastytrade may return some % change fields either as fractional decimals (0.061)
+// or as whole-percent points (6.1). Normalize to percent points.
+function normalizePctPoints(rawValue) {
+  const value = safeNum(rawValue, null);
+  if (!Number.isFinite(value)) return null;
+  if (Math.abs(value) <= 1) return value * 100;
+  return value;
+}
+
 function sortBreadthTiles(tiles = [], mode = "group") {
   const normalized = String(mode || "group").toLowerCase();
   const rank = (tier) => LIQUIDITY_RANK_BY_TIER[String(tier || "").toUpperCase()] ?? 3;
@@ -323,6 +332,33 @@ function percentileRank(value, population = []) {
 
 function nowIso() {
   return new Date().toISOString();
+}
+
+function etNowParts(now = new Date()) {
+  const formatter = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York",
+    weekday: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+  const parts = formatter.formatToParts(now);
+  const byType = parts.reduce((acc, part) => {
+    acc[part.type] = part.value;
+    return acc;
+  }, {});
+  return {
+    weekday: String(byType.weekday || "").toUpperCase(),
+    hour: Number(byType.hour || 0),
+    minute: Number(byType.minute || 0),
+  };
+}
+
+function isUsRegularSessionOpen(now = new Date()) {
+  const { weekday, hour, minute } = etNowParts(now);
+  if (!["MON", "TUE", "WED", "THU", "FRI"].includes(weekday)) return false;
+  const minutes = hour * 60 + minute;
+  return minutes >= 570 && minutes <= 960; // 9:30am - 4:00pm ET
 }
 
 function startOfDayKey(date = new Date()) {
@@ -462,9 +498,13 @@ function buildSignals(metricsRows, universeRows) {
   return universeRows.map((uRow) => {
     const metric = map.get(uRow.symbol) || null;
     const ivNow = safeNum(metric?.["implied-volatility-index"], null);
-    const iv5dChange = safeNum(metric?.["implied-volatility-index-5-day-change"], null);
-    const iv5dAgo = Number.isFinite(ivNow) && Number.isFinite(iv5dChange) ? ivNow - iv5dChange : null;
-    const ivChangePct = Number.isFinite(ivNow) && Number.isFinite(iv5dAgo) && iv5dAgo > 0 ? (ivNow / iv5dAgo) - 1 : null;
+    // Tastytrade authoritative field: "IVx 5dCh" (percent).
+    const ivx5dChPct = normalizePctPoints(metric?.["implied-volatility-index-5-day-change"]);
+    const ivChangePct = Number.isFinite(ivx5dChPct) ? (ivx5dChPct / 100) : null;
+    const iv5dAgo =
+      Number.isFinite(ivNow) && Number.isFinite(ivChangePct) && (1 + ivChangePct) > 0
+        ? (ivNow / (1 + ivChangePct))
+        : null;
     const ivr = ivrValue(metric);
     const ivPercentile = safeNum(metric?.["implied-volatility-percentile"], null);
     const liquidityScore = liquidityScoreFromMetric(metric, uRow.liquidityTier, liquidityRankRows);
@@ -493,8 +533,9 @@ function buildSignals(metricsRows, universeRows) {
       preferredStrategies: uRow.preferredStrategies || [],
       iv_now: ivNow,
       iv_5d_ago: iv5dAgo,
-      implied_volatility_index_5_day_change: iv5dChange,
+      implied_volatility_index_5_day_change: ivx5dChPct,
       iv_change_pct: ivChangePct,
+      iv_change_source: Number.isFinite(ivx5dChPct) ? "tastytrade_direct" : "derived",
       ivr,
       iv_percentile: ivPercentile,
       ivr_method: IVR_METHOD,
@@ -585,9 +626,9 @@ function deterministicReasonOneLiner(candidate, portfolioContext = {}) {
   parts.push(`${candidate.symbol}: Edge ${safeNum(candidate.edgeScore, 0).toFixed(1)}/100`);
 
   if (primary === "iv_dislocation") {
-    const dIvr = safeNum(metrics.deltaIvr5d, null);
+    const ivx5d = safeNum(metrics.ivx5dChPct, null);
     const zIv = safeNum(metrics.zIv, null);
-    if (Number.isFinite(dIvr)) parts.push(`IVR ${dIvr >= 0 ? "+" : ""}${dIvr.toFixed(0)} in 5D`);
+    if (Number.isFinite(ivx5d)) parts.push(`IVx 5dCh ${ivx5d >= 0 ? "+" : ""}${ivx5d.toFixed(1)}%`);
     if (Number.isFinite(zIv)) parts.push(`zIV ${zIv.toFixed(2)}`);
   } else if (primary === "liquidity") {
     parts.push(`ATM spread ${((safeNum(metrics.spreadPctAtm, 0)) * 100).toFixed(2)}%`);
@@ -624,8 +665,8 @@ function buildDriverChips(candidate) {
 
   for (const driver of drivers) {
     if (driver === "iv_dislocation") {
-      const d = safeNum(metrics.deltaIvr5d, null);
-      if (Number.isFinite(d)) pushUnique(`IVR ${d >= 0 ? "+" : ""}${d.toFixed(1)} in 5D`);
+      const d = safeNum(metrics.ivx5dChPct, null);
+      if (Number.isFinite(d)) pushUnique(`IVx 5dCh ${d >= 0 ? "+" : ""}${d.toFixed(1)}%`);
     } else if (driver === "liquidity") {
       const spread = safeNum(metrics.spreadPctAtm, null);
       if (Number.isFinite(spread)) pushUnique(`ATM spread ${(spread * 100).toFixed(2)}%`);
@@ -640,8 +681,8 @@ function buildDriverChips(candidate) {
 
   if (chips.length < 2) {
     const fallbackSpread = safeNum(metrics.spreadPctAtm, null);
-    const fallbackDeltaIvr = safeNum(metrics.deltaIvr5d, null);
-    if (Number.isFinite(fallbackDeltaIvr)) pushUnique(`IVR ${fallbackDeltaIvr >= 0 ? "+" : ""}${fallbackDeltaIvr.toFixed(1)} in 5D`);
+    const fallbackIvx5d = safeNum(metrics.ivx5dChPct, null);
+    if (Number.isFinite(fallbackIvx5d)) pushUnique(`IVx 5dCh ${fallbackIvx5d >= 0 ? "+" : ""}${fallbackIvx5d.toFixed(1)}%`);
     if (Number.isFinite(fallbackSpread)) pushUnique(`ATM spread ${(fallbackSpread * 100).toFixed(2)}%`);
   }
 
@@ -711,10 +752,12 @@ function buildCandidate({
   const ivNow = safeNum(signal.iv_now, null);
   const iv1dAgo = (ivSeries || []).length >= 1 ? safeNum((ivSeries || [])[ivSeries.length - 1], null) : null;
   const ivNow1dPct = Number.isFinite(ivNow) && Number.isFinite(iv1dAgo) && iv1dAgo > 0 ? ((ivNow / iv1dAgo) - 1) : null;
+  const ivx1dChPct = Number.isFinite(ivNow1dPct) ? (ivNow1dPct * 100) : null;
+  const ivx5dChPct = safeNum(signal.implied_volatility_index_5_day_change, null);
   const iv20dAvg = safeNum(mean((ivSeries || []).slice(-20)), null);
   const iv20dPercentile = percentileRank(ivNow, (ivSeries || []).slice(-20));
   const zIv = zScore(ivNow, (ivSeries || []).slice(-252));
-  const ivChg5dPct = safeNum(signal.iv_change_pct, null);
+  const ivChg5dPct = Number.isFinite(ivx5dChPct) ? (ivx5dChPct / 100) : safeNum(signal.iv_change_pct, null);
   const volshock = computeVolshock({
     ivChg1dPct: ivNow1dPct,
     ivChg5dPct,
@@ -730,8 +773,8 @@ function buildCandidate({
   const earningsDays = safeNum(signal.earnings_days, null);
   const ivVolumeSpikeFactor = clamp((safeNum(optVolRank, 0.5) - 0.5) * 20, 0, 10);
   const ivExpansionScore =
-    (0.4 * Math.max(safeNum(deltaIvr1d, 0), 0)) +
-    (0.35 * Math.max(safeNum(deltaIvr5d, 0), 0)) +
+    (0.4 * Math.max(safeNum(ivx1dChPct, 0), 0)) +
+    (0.35 * Math.max(safeNum(ivx5dChPct, 0), 0)) +
     (0.15 * Math.max(safeNum(ivPercentileShift, 0), 0)) +
     (0.10 * ivVolumeSpikeFactor);
   const ivExpansionPass =
@@ -740,7 +783,7 @@ function buildCandidate({
     ivExpansionScore >= IV_EXPANSION_SCORE_MIN;
   const layeredIvTriggerPass = Boolean(
     (Number.isFinite(ivr) && ivr >= LAYERED_IVR_TRIGGER_MIN) ||
-    (Number.isFinite(deltaIvr5d) && deltaIvr5d >= LAYERED_IV_5D_TRIGGER_MIN) ||
+    (Number.isFinite(ivx5dChPct) && ivx5dChPct >= LAYERED_IV_5D_TRIGGER_MIN) ||
     (Number.isFinite(iv20dPercentile) && (iv20dPercentile * 100) >= LAYERED_IV20_PERCENTILE_TRIGGER_MIN) ||
     (
       Number.isFinite(vix5dPct) &&
@@ -752,8 +795,8 @@ function buildCandidate({
 
   const dispersionPass = safeNum(dispersionRatio, 0) >= safeNum(dispersionGateMin, DISPERSION_SOFT_MIN);
 
-  const s1 = lin01(deltaIvr1d, 1, 12);
-  const s5 = lin01(deltaIvr5d, 2, 18);
+  const s1 = lin01(ivx1dChPct, 1, 12);
+  const s5 = lin01(ivx5dChPct, 2, 18);
   const sp = lin01(ivPercentileShift, 2, 25);
   const sv = lin01(Number.isFinite(vix5dPct) ? vix5dPct * 100 : null, 2, 12);
   const sVol = 100 * ((0.30 * s1) + (0.35 * s5) + (0.15 * sp) + (0.20 * sv));
@@ -834,11 +877,11 @@ function buildCandidate({
   const driversTop = driverRankingFromContrib(contributions);
   const warnings = [];
   if (!ivExpansionPass) warnings.push(`IV expansion score ${ivExpansionScore.toFixed(2)} below ${IV_EXPANSION_SCORE_MIN.toFixed(1)} or IVR below ${IVR_MIN_FOR_IDEA}`);
-  if (!layeredIvTriggerPass) warnings.push(`Layered IV trigger not met (IVR ≥ ${LAYERED_IVR_TRIGGER_MIN} or 5D IV ≥ +${LAYERED_IV_5D_TRIGGER_MIN} or IV percentile ≥ ${LAYERED_IV20_PERCENTILE_TRIGGER_MIN} or VIX + stock IV day trigger).`);
+  if (!layeredIvTriggerPass) warnings.push(`Layered IV trigger not met (IVR ≥ ${LAYERED_IVR_TRIGGER_MIN} or IVx 5dCh ≥ +${LAYERED_IV_5D_TRIGGER_MIN}% or IV percentile ≥ ${LAYERED_IV20_PERCENTILE_TRIGGER_MIN} or VIX + stock IV day trigger).`);
   if (!volshockPass) warnings.push(`Volshock ${volshock.toFixed(2)} below dynamic threshold ${safeNum(ideaThreshold, 0.75).toFixed(2)}.`);
   if (!dispersionPass) warnings.push(`Dispersion ratio ${safeNum(dispersionRatio, 0).toFixed(2)} below ${safeNum(dispersionGateMin, DISPERSION_SOFT_MIN).toFixed(2)}`);
   if (!sVolPass) warnings.push(`Vol dislocation score ${sVol.toFixed(1)} below ${sVolMinGate}`);
-  if (!dislocationPass) warnings.push(`Signal quality below dislocation gate (ΔIVR / zIV / dispersion)`);
+  if (!dislocationPass) warnings.push("Signal quality below dislocation gate (IVx 5dCh / zIV / dispersion)");
   if (!liquidityPass) warnings.push(`Liquidity gate failed (score ${safeNum(signal.liquidity_score, 0).toFixed(0)} / ${safeNum(signal.liquidity_gate_min, 0).toFixed(0)}, spread ${Number.isFinite(spreadPctAtm) ? `${(spreadPctAtm * 100).toFixed(2)}%` : "N/A"}, OI rank ${Number.isFinite(oiRankAtm) ? oiRankAtm.toFixed(2) : "N/A"})`);
   if (!portfolioSafetyPass) warnings.push("Portfolio guardrail safety gate failed");
   if (!eventRiskPass) warnings.push(`Earnings event risk (≤ ${EARNINGS_BLOCK_DAYS} days)`);
@@ -862,6 +905,8 @@ function buildCandidate({
     iv20dPercentile: Number.isFinite(iv20dPercentile) ? Number((iv20dPercentile * 100).toFixed(2)) : null,
     ivPercentileShift: Number.isFinite(ivPercentileShift) ? Number(ivPercentileShift.toFixed(2)) : null,
     ivNow1dPct: Number.isFinite(ivNow1dPct) ? Number((ivNow1dPct * 100).toFixed(2)) : null,
+    ivx1dChPct: Number.isFinite(ivx1dChPct) ? Number(ivx1dChPct.toFixed(2)) : null,
+    ivx5dChPct: Number.isFinite(ivx5dChPct) ? Number(ivx5dChPct.toFixed(2)) : null,
     volshock: Number(volshock.toFixed(4)),
     volshockAbs: Number(volshockAbs.toFixed(4)),
     ideaThreshold: Number(safeNum(ideaThreshold, 0.75).toFixed(2)),
@@ -961,8 +1006,8 @@ function buildCandidate({
 function candidateReason(row) {
   const bits = [];
   if (Number.isFinite(row?.metrics?.ivr)) bits.push(`IVR ${row.metrics.ivr.toFixed(1)}`);
-  if (Number.isFinite(row?.metrics?.deltaIvr5d)) {
-    bits.push(`ΔIVR5D ${row.metrics.deltaIvr5d >= 0 ? "+" : ""}${row.metrics.deltaIvr5d.toFixed(1)}`);
+  if (Number.isFinite(row?.metrics?.ivx5dChPct)) {
+    bits.push(`IVx 5dCh ${row.metrics.ivx5dChPct >= 0 ? "+" : ""}${row.metrics.ivx5dChPct.toFixed(1)}%`);
   }
   if (row?.metrics?.volRegime) bits.push(`Regime ${String(row.metrics.volRegime).toUpperCase()}`);
   return bits.join(" • ");
@@ -989,7 +1034,45 @@ export class RecommendationsService {
     this.storePath = storePath || path.resolve(process.cwd(), "server/data/recommendations_store.json");
     this.cache = new Map();
     this.breadthCache = new Map();
+    this.marketMetricsCache = new Map();
     this.universeOrderMap = getUniverseOrderMap();
+  }
+
+  metricsCacheTtlMs(now = new Date()) {
+    return isUsRegularSessionOpen(now) ? 60 * 1000 : 5 * 60 * 1000;
+  }
+
+  async getMarketMetricsCached(client, symbols = []) {
+    const normalized = [...new Set((symbols || []).map((s) => String(s || "").toUpperCase()).filter(Boolean))];
+    if (!normalized.length) return [];
+    const nowTs = Date.now();
+    const ttlMs = this.metricsCacheTtlMs(new Date(nowTs));
+    const freshRows = [];
+    const missing = [];
+
+    for (const symbol of normalized) {
+      const entry = this.marketMetricsCache.get(symbol);
+      if (entry && nowTs - entry.ts <= ttlMs) {
+        if (entry.row) freshRows.push(entry.row);
+      } else {
+        missing.push(symbol);
+      }
+    }
+
+    if (missing.length) {
+      for (let index = 0; index < missing.length; index += 80) {
+        const chunk = missing.slice(index, index + 80);
+        const rows = await client.getMarketMetrics(chunk);
+        const rowMap = new Map((rows || []).map((row) => [String(row?.symbol || "").toUpperCase(), row]));
+        for (const symbol of chunk) {
+          const row = rowMap.get(symbol) || null;
+          this.marketMetricsCache.set(symbol, { ts: nowTs, row });
+          if (row) freshRows.push(row);
+        }
+      }
+    }
+
+    return freshRows;
   }
 
   readStore() {
@@ -1189,7 +1272,7 @@ export class RecommendationsService {
     if (normalizedMode === "live") {
       const liveClient = client || null;
       if (!liveClient) throw new Error("Live volatility breadth requires authenticated client.");
-      const metricsRows = await liveClient.getMarketMetrics([...new Set([...symbols, "VIX", "SPY"])]);
+      const metricsRows = await this.getMarketMetricsCached(liveClient, [...new Set([...symbols, "VIX", "SPY"])]);
       const metricMap = new Map((metricsRows || []).map((row) => [String(row.symbol || "").toUpperCase(), row]));
       const store = this.readStore();
       const snapshotDays = Object.keys(store.snapshots || {}).sort();
@@ -1200,10 +1283,23 @@ export class RecommendationsService {
 
       const vixMetric = metricMap.get("VIX") || null;
       if (vixMetric) {
-        const vixNow = safeNum(vixMetric?.["implied-volatility-index"], null);
-        const vix5dAbs = safeNum(vixMetric?.["implied-volatility-index-5-day-change"], null);
-        const vix5dBase = Number.isFinite(vixNow) && Number.isFinite(vix5dAbs) ? vixNow - vix5dAbs : null;
-        vixChange1dPct = Number.isFinite(vixNow) && Number.isFinite(vix5dBase) && vix5dBase > 0 ? ((vixNow / vix5dBase) - 1) : null;
+        const vixPriceChangeRaw = safeNum(
+          vixMetric?.["price-change-percent"] ??
+          vixMetric?.["price-change-percent-1-day"] ??
+          vixMetric?.["percent-change"] ??
+          vixMetric?.["change-percent"] ??
+          vixMetric?.change_percent,
+          null
+        );
+        const vixPriceChangePct = Number.isFinite(vixPriceChangeRaw)
+          ? (Math.abs(vixPriceChangeRaw) > 2 ? (vixPriceChangeRaw / 100) : vixPriceChangeRaw)
+          : null;
+        if (Number.isFinite(vixPriceChangePct)) {
+          vixChange1dPct = vixPriceChangePct;
+        } else {
+          const vix5dChPct = normalizePctPoints(vixMetric?.["implied-volatility-index-5-day-change"]);
+          vixChange1dPct = Number.isFinite(vix5dChPct) ? (vix5dChPct / 100) : null;
+        }
       }
       const spyMetric = metricMap.get("SPY") || null;
       if (spyMetric) {
@@ -1218,12 +1314,15 @@ export class RecommendationsService {
         const ivCurrent = safeNum(metric?.["implied-volatility-index"], null);
         const ivSeries20 = seriesFor(symbol, "iv_now", 20);
         const iv1dAgo = ivSeries20.length >= 1 ? safeNum(ivSeries20[ivSeries20.length - 1], null) : null;
-        const iv5dMetric = safeNum(metric?.["implied-volatility-index-5-day-change"], null);
-        const iv5dAgo = Number.isFinite(ivCurrent) && Number.isFinite(iv5dMetric)
-          ? ivCurrent - iv5dMetric
+        const ivx5dChPct = normalizePctPoints(metric?.["implied-volatility-index-5-day-change"]);
+        const ivChg5dPctDirect = Number.isFinite(ivx5dChPct) ? (ivx5dChPct / 100) : null;
+        const iv5dAgo = Number.isFinite(ivCurrent) && Number.isFinite(ivChg5dPctDirect) && (1 + ivChg5dPctDirect) > 0
+          ? (ivCurrent / (1 + ivChg5dPctDirect))
           : (ivSeries20.length >= 5 ? safeNum(ivSeries20[ivSeries20.length - 5], null) : null);
         const ivChg1dPct = Number.isFinite(ivCurrent) && Number.isFinite(iv1dAgo) && iv1dAgo > 0 ? ((ivCurrent - iv1dAgo) / iv1dAgo) : null;
-        const ivChg5dPct = Number.isFinite(ivCurrent) && Number.isFinite(iv5dAgo) && iv5dAgo > 0 ? ((ivCurrent - iv5dAgo) / iv5dAgo) : null;
+        const ivChg5dPct = Number.isFinite(ivChg5dPctDirect)
+          ? ivChg5dPctDirect
+          : (Number.isFinite(ivCurrent) && Number.isFinite(iv5dAgo) && iv5dAgo > 0 ? ((ivCurrent - iv5dAgo) / iv5dAgo) : null);
         const ivZ20 = zScore(ivCurrent, ivSeries20);
         const volshock = computeVolshock({ ivChg1dPct, ivChg5dPct, ivZ20 });
         const earningsDays = safeNum(metric?.["days-to-earnings"] ?? metric?.days_to_earnings, null);
@@ -1241,6 +1340,10 @@ export class RecommendationsService {
           iv_20d_series: ivSeries20,
           iv_chg_1d_pct: ivChg1dPct,
           iv_chg_5d_pct: ivChg5dPct,
+          ivx_5d_ch_pct: Number.isFinite(ivx5dChPct)
+            ? ivx5dChPct
+            : (Number.isFinite(ivChg5dPct) ? (ivChg5dPct * 100) : null),
+          ivx_5d_ch_source: Number.isFinite(ivx5dChPct) ? "tastytrade_direct" : "computed_fallback",
           iv_z20: ivZ20,
           ivr,
           earnings_in_days: earningsDays,
@@ -1270,6 +1373,8 @@ export class RecommendationsService {
           iv_20d_series: ivSeries20,
           iv_chg_1d_pct: Number((((ivCurrent - iv1d) / iv1d)).toFixed(4)),
           iv_chg_5d_pct: Number((((ivCurrent - iv5d) / iv5d)).toFixed(4)),
+          ivx_5d_ch_pct: Number(((((ivCurrent - iv5d) / iv5d)) * 100).toFixed(2)),
+          ivx_5d_ch_source: "computed_demo",
           iv_z20: Number(zScore(ivCurrent, ivSeries20).toFixed(4)),
           ivr: Number((30 + (Math.abs(volshock) * 18)).toFixed(2)),
           earnings_in_days: null,
@@ -1326,9 +1431,15 @@ export class RecommendationsService {
     const broadContext = expandingGroupCount >= 2;
     const normalizedTiles = sortBreadthTiles(
       nonEmpty.map((tile) => {
-        const fiveDayTier = iv5dTier(tile.iv_chg_5d_pct);
+        const iv5dTierInput = Number.isFinite(safeNum(tile.ivx_5d_ch_pct, null))
+          ? (safeNum(tile.ivx_5d_ch_pct, 0) / 100)
+          : safeNum(tile.iv_chg_5d_pct, null);
+        const fiveDayTier = iv5dTier(iv5dTierInput);
         const absShock = Math.abs(safeNum(tile.volshock, 0));
         const tilePop = Math.abs(safeNum(fiveDayTier.pct, 0)) >= BREADTH_POP_MIN_5D_PCT && absShock >= BREADTH_POP_MIN_SHOCK;
+        const iv5dDisplay = Number.isFinite(safeNum(tile.ivx_5d_ch_pct, null))
+          ? safeNum(tile.ivx_5d_ch_pct, null)
+          : (Number.isFinite(safeNum(tile.iv_chg_5d_pct, null)) ? (safeNum(tile.iv_chg_5d_pct, 0) * 100) : null);
         return {
           ...tile,
           tag:
@@ -1346,8 +1457,8 @@ export class RecommendationsService {
           iv_5d_tier_key: fiveDayTier.tier_key,
           iv_5d_tier_direction: fiveDayTier.direction,
           tile_pop: tilePop,
-          subtext: Number.isFinite(tile.iv_chg_5d_pct)
-            ? `+5D ${(tile.iv_chg_5d_pct * 100 >= 0 ? "+" : "")}${(tile.iv_chg_5d_pct * 100).toFixed(1)}%`
+          subtext: Number.isFinite(iv5dDisplay)
+            ? `+5D ${iv5dDisplay >= 0 ? "+" : ""}${iv5dDisplay.toFixed(1)}%`
             : (Number.isFinite(tile.ivr) ? `IVR ${tile.ivr.toFixed(0)}` : "IV data"),
         };
       }),
@@ -1428,17 +1539,17 @@ export class RecommendationsService {
         edgeRaw: 0.74,
         edgeScore: 74,
         ivr: 41.2,
-        implied_volatility_index_5_day_change: 2.1,
+        implied_volatility_index_5_day_change: 6.1,
         iv_change_pct: 0.083,
         volatility_regime: "NORMAL",
         risk_mode: "NORMAL",
         warnings: [],
-        reason_signal: "IVR 41.2 • IV 5D +2.10 • Regime NORMAL",
+        reason_signal: "IVR 41.2 • IVx 5dCh +6.1% • Regime NORMAL",
         metrics: {
           price: 510.34,
           ivr: 41.2,
           ivr5dAgo: 34.8,
-          deltaIvr5d: 6.4,
+          ivx5dChPct: 6.1,
           zIv: 1.34,
           iv: 0.196,
           iv20dAvg: 0.181,
@@ -1477,7 +1588,7 @@ export class RecommendationsService {
           contributions: { iv: 0.3024, liquidity: 0.123, regime: 0.1332, portfolioFit: 0.21 },
         },
         driversTop: ["iv_dislocation", "liquidity", "regime_fit"],
-        driver_chips: ["IVR +6.4 in 5D", "ATM spread 0.62%"],
+        driver_chips: ["IVx 5dCh +6.1%", "ATM spread 0.62%"],
         edge_tier: "STRONG",
       },
     ];
@@ -1511,7 +1622,7 @@ export class RecommendationsService {
         vix_1d_pct: 0.04,
         vix_5d_pct: 0.1,
         volatility_regime: "NORMAL",
-        iv_expansion_threshold_ivr_5d: IVR_DISLOCATION_MIN,
+        ivx_5d_change_threshold_pct: LAYERED_IV_5D_TRIGGER_MIN,
         signal_strength: "BUILDING",
         iv_expansion_breadth_pct: 0.18,
         empty_state_tier: "mild_expansion",
@@ -1525,14 +1636,14 @@ export class RecommendationsService {
         },
         layered_thresholds: {
           ivr_min: LAYERED_IVR_TRIGGER_MIN,
-          iv_5d_change_min: LAYERED_IV_5D_TRIGGER_MIN,
+          ivx_5d_change_min: LAYERED_IV_5D_TRIGGER_MIN,
           iv20_percentile_min: LAYERED_IV20_PERCENTILE_TRIGGER_MIN,
           vix_day_trigger_pct: LAYERED_VIX_DAY_TRIGGER_PCT,
           stock_iv_day_trigger_pct: LAYERED_STOCK_IV_DAY_TRIGGER_PCT,
         },
         lines: [
           "Broad IV stable across large caps",
-          `Layered trigger active (IVR ≥ ${LAYERED_IVR_TRIGGER_MIN} or 5D IV ≥ +${LAYERED_IV_5D_TRIGGER_MIN})`,
+          `Layered trigger active (IVR ≥ ${LAYERED_IVR_TRIGGER_MIN} or IVx 5dCh ≥ +${LAYERED_IV_5D_TRIGGER_MIN}%)`,
           "VIX flat",
           "Dispersion ratio 0.64 (soft ≥ 0.50)",
         ],
@@ -1598,15 +1709,14 @@ export class RecommendationsService {
     const universeRows = universeByFilter(filters.universe, filters.custom_symbols || []);
     const universeSymbols = universeRows.map((row) => row.symbol);
     const allMarketSymbols = [...new Set([...universeSymbols, "VIX", "SPY", "QQQ"])];
-    const metricsRows = await client.getMarketMetrics(allMarketSymbols);
+    const metricsRows = await this.getMarketMetricsCached(client, allMarketSymbols);
     const metricsMap = new Map((metricsRows || []).map((row) => [String(row.symbol || "").toUpperCase(), row]));
     const signals = buildSignals(metricsRows, universeRows);
 
     const vixMetric = metricsMap.get("VIX") || null;
     const vixNow = safeNum(vixMetric?.["implied-volatility-index"], null);
-    const vix5dAbs = safeNum(vixMetric?.["implied-volatility-index-5-day-change"], null);
-    const vix5dBase = Number.isFinite(vixNow) && Number.isFinite(vix5dAbs) ? vixNow - vix5dAbs : null;
-    const vix5dPct = Number.isFinite(vixNow) && Number.isFinite(vix5dBase) && vix5dBase > 0 ? (vixNow / vix5dBase) - 1 : null;
+    const vix5dChPctPoints = normalizePctPoints(vixMetric?.["implied-volatility-index-5-day-change"]);
+    const vix5dPct = Number.isFinite(vix5dChPctPoints) ? (vix5dChPctPoints / 100) : null;
     const volRegime = toVolatilityRegime(vixNow, vix5dPct);
 
     const portfolioStatus = String(report?.portfolio?.status || "UNKNOWN").toUpperCase();
@@ -1648,14 +1758,14 @@ export class RecommendationsService {
       vix_5d_pct: Number.isFinite(vix5dPct) ? Number(vix5dPct.toFixed(4)) : null,
       volatility_regime: volRegime,
       ivr_method: IVR_METHOD,
-      iv_expansion_threshold_ivr_5d: IVR_DISLOCATION_MIN,
+      ivx_5d_change_threshold_pct: LAYERED_IV_5D_TRIGGER_MIN,
     };
     const ivAbs5dSeries = signals
       .map((row) => Math.abs(safeNum(row.implied_volatility_index_5_day_change, 0)))
       .filter((v) => Number.isFinite(v));
     const meanIvAbs5d = safeNum(mean(ivAbs5dSeries), 0);
-    const dispersionRatio = Number.isFinite(vix5dAbs) && Math.abs(vix5dAbs) > 0
-      ? meanIvAbs5d / Math.abs(vix5dAbs)
+    const dispersionRatio = Number.isFinite(vix5dChPctPoints) && Math.abs(vix5dChPctPoints) > 0
+      ? meanIvAbs5d / Math.abs(vix5dChPctPoints)
       : 0;
     const dispersionGateMin = sensitivityMode === "active" ? DISPERSION_ACTIVE_MIN : DISPERSION_SOFT_MIN;
     const vixMoveProxyPct = Number.isFinite(vix5dPct) ? (vix5dPct * 100) : null;
@@ -1693,13 +1803,10 @@ export class RecommendationsService {
     const avgLargeCapAbsIvChange = largeCapChanges.length
       ? mean(largeCapChanges.map((v) => Math.abs(v)))
       : null;
-    const maxDeltaIvr = signals.reduce((max, row) => {
-      const ivrSeries = historySeries(row.symbol, "ivr", 30);
-      const ivr5dAgo = ivrSeries.length >= 5 ? ivrSeries[ivrSeries.length - 5] : null;
-      const ivrNow = safeNum(row.ivr, null);
-      const deltaIvr = Number.isFinite(ivrNow) && Number.isFinite(ivr5dAgo) ? ivrNow - ivr5dAgo : null;
-      if (!Number.isFinite(deltaIvr)) return max;
-      return Math.max(max, deltaIvr);
+    const maxAbsIvx5dCh = signals.reduce((max, row) => {
+      const ivx5d = safeNum(row.implied_volatility_index_5_day_change, null);
+      if (!Number.isFinite(ivx5d)) return max;
+      return Math.max(max, Math.abs(ivx5d));
     }, Number.NEGATIVE_INFINITY);
 
     const candidates = [];
@@ -1792,9 +1899,9 @@ export class RecommendationsService {
         });
         row.metrics.vix = Number.isFinite(vixNow) ? Number(vixNow.toFixed(2)) : null;
         if (
-          Number.isFinite(row.metrics.deltaIvr5d) &&
-          row.metrics.deltaIvr5d > 0 &&
-          row.metrics.deltaIvr5d < IVR_DISLOCATION_MIN &&
+          Number.isFinite(row.metrics.ivx5dChPct) &&
+          row.metrics.ivx5dChPct > 0 &&
+          row.metrics.ivx5dChPct < LAYERED_IV_5D_TRIGGER_MIN &&
           !row.gates?.passed
         ) {
           minorSpikesFiltered += 1;
@@ -1879,7 +1986,7 @@ export class RecommendationsService {
           const liquidityTier = String(row.liquidityTier || "").toUpperCase();
           const tierAllowed = liquidityTier === "A" || liquidityTier === "B";
           const liquidityStrong = safeNum(row.liquidity_score, 0) >= CONTRACTION_FALLBACK_MIN_LIQUIDITY_SCORE;
-          const contractingToday = safeNum(row?.metrics?.deltaIvr1d, 0) < 0;
+          const contractingToday = safeNum(row?.metrics?.ivx1dChPct, 0) < 0;
           const edgeModerate = safeNum(row.edgeScore, 0) >= CONTRACTION_FALLBACK_MIN_EDGE_SCORE;
           const strategyType = String(row.strategyType || "").toLowerCase();
           const strategyAllowed = strategyType === "income" || strategyType === "neutral";
@@ -1966,7 +2073,11 @@ export class RecommendationsService {
         })
         .map((row) => {
           const liquidityBoost = row.liquidityTier === "A" ? 1 : row.liquidityTier === "B" ? 0.7 : 0.4;
-          const strategyFitBoost = (normalizedIntent === "all" || normalizedIntent === String(row.strategyType || "").toLowerCase()) ? 1 : 0.6;
+          const requestedIntent = String(intent || "income").toLowerCase();
+          const strategyFitBoost =
+            requestedIntent === "all" || requestedIntent === String(row.strategyType || "").toLowerCase()
+              ? 1
+              : 0.6;
           const candidateScore = (0.55 * Math.abs(safeNum(row?.metrics?.volshock, 0))) + (0.30 * liquidityBoost) + (0.15 * strategyFitBoost);
           return {
             symbol: row.symbol,
@@ -2052,9 +2163,9 @@ export class RecommendationsService {
       Number.isFinite(avgLargeCapAbsIvChange) && avgLargeCapAbsIvChange <= 2.5
         ? "Broad IV stable across large caps"
         : "Broad IV elevated across large caps",
-      Number.isFinite(maxDeltaIvr) && maxDeltaIvr >= LAYERED_IV_5D_TRIGGER_MIN
-        ? `Single-name IVR expansion detected (max +${Math.round(maxDeltaIvr)})`
-        : `No single-name > +${LAYERED_IV_5D_TRIGGER_MIN} IVR expansion`,
+      Number.isFinite(maxAbsIvx5dCh) && maxAbsIvx5dCh >= LAYERED_IV_5D_TRIGGER_MIN
+        ? `Single-name IVx 5dCh expansion detected (max +${Math.round(maxAbsIvx5dCh)}%)`
+        : `No single-name > +${LAYERED_IV_5D_TRIGGER_MIN}% IVx 5dCh expansion`,
       vixContext,
       `Dispersion ratio ${safeNum(dispersionRatio, 0).toFixed(2)} (soft ≥ ${safeNum(dispersionGateMin, DISPERSION_SOFT_MIN).toFixed(2)})`,
     ];
@@ -2179,7 +2290,7 @@ export class RecommendationsService {
         },
         layered_thresholds: {
           ivr_min: LAYERED_IVR_TRIGGER_MIN,
-          iv_5d_change_min: LAYERED_IV_5D_TRIGGER_MIN,
+          ivx_5d_change_min: LAYERED_IV_5D_TRIGGER_MIN,
           iv20_percentile_min: LAYERED_IV20_PERCENTILE_TRIGGER_MIN,
           vix_day_trigger_pct: LAYERED_VIX_DAY_TRIGGER_PCT,
           stock_iv_day_trigger_pct: LAYERED_STOCK_IV_DAY_TRIGGER_PCT,

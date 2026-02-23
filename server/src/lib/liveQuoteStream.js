@@ -21,6 +21,7 @@ const EVENT_FIELDS = {
   Quote: ["eventType", "eventSymbol", "bidPrice", "askPrice"],
   Trade: ["eventType", "eventSymbol", "price"],
   Summary: ["eventType", "eventSymbol", "prevDayClosePrice", "dayClosePrice"],
+  Greeks: ["eventType", "eventSymbol", "volatility", "delta", "gamma", "theta", "rho", "vega"],
 };
 
 function chunkArray(values, size) {
@@ -86,6 +87,23 @@ function extractQuoteUpdatesFromFeedData(payload) {
           priorClose,
           price: null,
         });
+      } else if (eventType === "Greeks") {
+        const volatility = pickPrice(valueByField.volatility);
+        const delta = pickPrice(valueByField.delta);
+        const gamma = pickPrice(valueByField.gamma);
+        const theta = pickPrice(valueByField.theta);
+        const rho = pickPrice(valueByField.rho);
+        const vega = pickPrice(valueByField.vega);
+        updates.push({
+          symbol,
+          volatility,
+          delta,
+          gamma,
+          theta,
+          rho,
+          vega,
+          price: null,
+        });
       }
     }
   }
@@ -126,9 +144,22 @@ function extractQuoteUpdatesFromPayload(payload) {
         node.prior_close ??
         node.close
     );
+    const delta = pickPrice(node.delta);
+    const gamma = pickPrice(node.gamma);
+    const theta = pickPrice(node.theta);
+    const vega = pickPrice(node.vega);
+    const rho = pickPrice(node.rho);
+    const volatility = pickPrice(node.volatility);
     const mid = bid !== null && ask !== null ? (bid + ask) / 2 : null;
     const px = mark ?? last ?? mid ?? bid ?? ask;
-    if (symbol && (px !== null || priorClose !== null)) {
+    const hasGreeks =
+      delta !== null ||
+      gamma !== null ||
+      theta !== null ||
+      vega !== null ||
+      rho !== null ||
+      volatility !== null;
+    if (symbol && (px !== null || priorClose !== null || hasGreeks)) {
       updates.push({
         symbol: normalizeSymbol(symbol),
         bid,
@@ -137,6 +168,12 @@ function extractQuoteUpdatesFromPayload(payload) {
         mark,
         mid,
         priorClose,
+        delta,
+        gamma,
+        theta,
+        vega,
+        rho,
+        volatility,
         price: px !== null ? Number(px) : null,
       });
     }
@@ -342,6 +379,7 @@ export class LiveQuoteStream extends EventEmitter {
         { type: "Quote", symbol: s },
         { type: "Trade", symbol: s },
         { type: "Summary", symbol: s },
+        { type: "Greeks", symbol: s },
       ]),
     });
   }
@@ -357,6 +395,12 @@ export class LiveQuoteStream extends EventEmitter {
     const last = pickPrice(update.last ?? update.price);
     const mark = pickPrice(update.mark);
     const priorClose = pickPrice(update.priorClose);
+    const delta = pickPrice(update.delta);
+    const gamma = pickPrice(update.gamma);
+    const theta = pickPrice(update.theta);
+    const vega = pickPrice(update.vega);
+    const rho = pickPrice(update.rho);
+    const volatility = pickPrice(update.volatility);
     const midFromUpdate = bid !== null && ask !== null ? (bid + ask) / 2 : pickPrice(update.mid);
     const mid =
       midFromUpdate !== null
@@ -373,6 +417,12 @@ export class LiveQuoteStream extends EventEmitter {
       mark: mark ?? pickPrice(existing.mark),
       mid,
       priorClose: priorClose ?? pickPrice(existing.priorClose),
+      delta: delta ?? pickPrice(existing.delta),
+      gamma: gamma ?? pickPrice(existing.gamma),
+      theta: theta ?? pickPrice(existing.theta),
+      vega: vega ?? pickPrice(existing.vega),
+      rho: rho ?? pickPrice(existing.rho),
+      volatility: volatility ?? pickPrice(existing.volatility),
       updatedAtMs: now,
     };
 
@@ -384,6 +434,10 @@ export class LiveQuoteStream extends EventEmitter {
       this.emit("tick", { symbol, price: merged.price });
     } else {
       merged.price = pickPrice(existing.price);
+      if (delta !== null || gamma !== null || theta !== null || vega !== null || rho !== null || volatility !== null) {
+        this.lastTickAtMs = now;
+        this.emit("tick", { symbol, price: merged.price, greeksOnly: true });
+      }
     }
 
     this.quoteDetailMap.set(symbol, merged);
@@ -440,8 +494,7 @@ export class LiveQuoteStream extends EventEmitter {
       if (
         candidateText === target ||
         candidateText.startsWith(`${target}:`) ||
-        candidateKey === targetKey ||
-        candidateKey.startsWith(targetKey)
+        candidateKey === targetKey
       ) {
         return details || null;
       }

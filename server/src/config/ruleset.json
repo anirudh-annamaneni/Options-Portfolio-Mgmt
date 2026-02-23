@@ -461,6 +461,11 @@
         "when": {
           "all": [
             {
+              "metric": "has_earnings_before_expiry",
+              "op": "==",
+              "value": true
+            },
+            {
               "metric": "days_to_earnings",
               "op": "<=",
               "value": 3
@@ -480,6 +485,39 @@
         "default_visibility": "shown",
         "cooldown_minutes": 1440,
         "dedupe_key": "r_earnings_act_now"
+      },
+      {
+        "id": "R_EARNINGS_BEFORE_EXPIRY_PREPARE",
+        "scope": "position",
+        "tier": "PREPARE",
+        "group": "RISK",
+        "when": {
+          "all": [
+            {
+              "metric": "has_earnings_before_expiry",
+              "op": "==",
+              "value": true
+            },
+            {
+              "metric": "days_to_earnings",
+              "op": ">",
+              "value": 3
+            },
+            {
+              "metric": "is_earnings_intentional",
+              "op": "==",
+              "value": false
+            }
+          ]
+        },
+        "message": "Earnings is before option expiry. Prepare earnings risk plan.",
+        "actions": [
+          "prepare_earnings_risk_plan"
+        ],
+        "blocks_portfolio_green": false,
+        "default_visibility": "collapsed",
+        "cooldown_minutes": 1440,
+        "dedupe_key": "r_earnings_before_expiry_prepare"
       },
       {
         "id": "R_TECH_CONCENTRATION_ACT_NOW",

@@ -62,6 +62,12 @@ const TECH_SYMBOLS = new Set([
   "XLK",
 ]);
 
+// User preference: do not treat same-expiration-cycle concentration as a priority issue.
+const DISABLE_EXPIRATION_CYCLE_ALERTS = true;
+const EXPIRATION_CLUSTER_SCOPES = new Set([
+  "expiration_cycle",
+]);
+
 function getEngineStatePath() {
   const custom = process.env.OPM_ENGINE_STATE_PATH;
   if (custom && custom.trim()) return custom.trim();
@@ -129,6 +135,15 @@ function firstFiniteNumber(...values) {
     if (Number.isFinite(n)) return n;
   }
   return null;
+}
+
+function positionGreekScale(raw = {}) {
+  const qtyRaw = firstFiniteNumber(raw.quantity, raw["quantity"], 0) ?? 0;
+  const qtyAbs = Math.abs(qtyRaw);
+  const direction = String(raw["quantity-direction"] || raw.quantity_direction || "").toLowerCase();
+  const sideSign = direction === "short" ? -1 : direction === "long" ? 1 : qtyRaw < 0 ? -1 : 1;
+  const multiplier = firstFiniteNumber(raw.multiplier, raw["multiplier"], 100) ?? 100;
+  return sideSign * qtyAbs * multiplier;
 }
 
 function clamp(value, min = 0, max = 1) {
@@ -209,6 +224,23 @@ function riskEstimateFromMetrics(metrics) {
   if (asNumber(metrics.drawdown_pct_from_peak, 0) >= 0.08) risk += 0.2;
   if (asNumber(metrics.max_bucket_bpr_pct_total_bpr, 0) >= 0.7) risk += 0.1;
   return clamp(risk, 0, 1);
+}
+
+function openPositionsStateFromWarningCount(warningCount) {
+  const count = Math.max(0, Math.floor(asNumber(warningCount, 0)));
+  if (count > 5) return "RED";
+  if (count >= 3) return "YELLOW";
+  return "GREEN";
+}
+
+function healthScoreFromOpenPositionsWarnings(warningCount) {
+  const count = Math.max(0, Math.floor(asNumber(warningCount, 0)));
+  // GREEN band (<=2 warnings): 100, 95, 90
+  if (count <= 2) return 100 - count * 5;
+  // YELLOW band (3-5 warnings): 85, 75, 65
+  if (count <= 5) return 85 - (count - 3) * 10;
+  // RED band (>5 warnings): 55 and decays, floor at 10
+  return Math.max(10, 55 - (count - 6) * 5);
 }
 
 function severityFromContext({ tier, group, ruleId, metrics, proximityRaw, riskEstimate }) {
@@ -354,7 +386,35 @@ function inferStrategy(position) {
   if (text.includes("strangle")) return "short_strangle";
   if (text.includes("iron condor") || text.includes("iron_condor")) return "iron_condor";
   if (text.includes("vertical") || text.includes("spread")) return "spread";
-  return "option";
+
+  const optionMeta = parseOptionContractMeta(position.symbol);
+  const direction = String(position["quantity-direction"] || position.quantity_direction || "").toLowerCase();
+  const qty = asNumber(position.quantity, 0);
+  const normalizedDirection = direction || (qty < 0 ? "short" : qty > 0 ? "long" : "");
+  if (optionMeta?.option_type === "PUT" && normalizedDirection === "short") return "short_put";
+  if (optionMeta?.option_type === "CALL" && normalizedDirection === "short") return "short_call";
+  if (optionMeta?.option_type === "PUT" && normalizedDirection === "long") return "long_put";
+  if (optionMeta?.option_type === "CALL" && normalizedDirection === "long") return "long_call";
+  if (optionMeta) return "option";
+  return positionStructure(position);
+}
+
+function parseOptionContractMeta(symbolText) {
+  const compact = String(symbolText || "").toUpperCase().replace(/\s+/g, "");
+  const match = compact.match(/^([A-Z./]{1,8})(\d{6})([CP])(\d{8})$/);
+  if (!match) return null;
+  const [, root, yymmdd, cp, strikeRaw] = match;
+  const yy = Number(yymmdd.slice(0, 2));
+  const mm = yymmdd.slice(2, 4);
+  const dd = yymmdd.slice(4, 6);
+  const strike = Number(strikeRaw) / 1000;
+  const expirationDate = Number.isFinite(yy) ? `${2000 + yy}-${mm}-${dd}` : null;
+  return {
+    root,
+    option_type: cp === "P" ? "PUT" : "CALL",
+    strike: Number.isFinite(strike) ? strike : null,
+    expiration_date: expirationDate,
+  };
 }
 
 function underlyingSymbol(position) {
@@ -544,6 +604,9 @@ function evaluateRule(rule, metrics, context, runtime) {
 }
 
 function rulesByScope(scope) {
+  if (DISABLE_EXPIRATION_CYCLE_ALERTS && EXPIRATION_CLUSTER_SCOPES.has(scope)) {
+    return [];
+  }
   const out = [];
   for (const rules of Object.values(ruleset.rule_groups || {})) {
     if (!Array.isArray(rules)) continue;
@@ -871,7 +934,7 @@ function computeDynamicLimits({ netLiq, bprUsed, bprUsedPct, netTheta, mapped })
 
   const entryIvrAvg = average(mapped.map((row) => asNumber(row.entry_ivr, NaN)));
   const nearestDte = mapped.length ? Math.min(...mapped.map((row) => asNumber(row.dte, 9999))) : null;
-  const maxShortDelta = mapped.reduce((max, row) => Math.max(max, Math.abs(asNumber(row.delta, 0))), 0);
+  const maxShortDelta = mapped.reduce((max, row) => Math.max(max, Math.abs(asNumber(row.delta_ratio, 0))), 0);
   const regime = volatilityRegimeFromState({ avgEntryIvr: entryIvrAvg, bprUsedPct });
 
   const bprCapByRegime = {
@@ -1102,22 +1165,98 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
     const symbol = underlyingSymbol(raw);
     const dte = toDte(raw["expiration-date"] || raw["expires-at"] || raw.expiration_date);
     const entryDte = asNumber(raw.entry_dte ?? raw["entry-dte"], dte);
-    const deltaRaw = Number(raw.delta ?? raw["delta"]);
-    const thetaRaw = Number(raw.theta ?? raw["theta"]);
-    const gammaRaw = Number(raw.gamma ?? raw["gamma"]);
-    const delta = Number.isFinite(deltaRaw) ? deltaRaw : null;
-    const theta = Number.isFinite(thetaRaw) ? thetaRaw : null;
-    const gamma = Number.isFinite(gammaRaw) ? gammaRaw : null;
-    if (!Number.isFinite(deltaRaw) || !Number.isFinite(thetaRaw) || !Number.isFinite(gammaRaw)) {
+    const greekScale = positionGreekScale(raw);
+    const deltaRaw = firstFiniteNumber(raw.delta, raw["delta"]);
+    const thetaRaw = firstFiniteNumber(raw.theta, raw["theta"]);
+    const gammaRaw = firstFiniteNumber(raw.gamma, raw["gamma"]);
+    const deltaExposureRaw = firstFiniteNumber(raw.delta_exposure, raw["delta-exposure"]);
+    const thetaExposureRaw = firstFiniteNumber(raw.theta_exposure, raw["theta-exposure"]);
+    const gammaExposureRaw = firstFiniteNumber(raw.gamma_exposure, raw["gamma-exposure"]);
+    const deltaRatioRaw = firstFiniteNumber(raw.delta_ratio, raw["delta-ratio"]);
+    const thetaRatioRaw = firstFiniteNumber(raw.theta_ratio, raw["theta-ratio"]);
+    const gammaRatioRaw = firstFiniteNumber(raw.gamma_ratio, raw["gamma-ratio"]);
+    const delta =
+      deltaRatioRaw !== null
+        ? deltaRatioRaw
+        : deltaRaw !== null
+          ? Math.abs(deltaRaw) <= 1.5
+            ? deltaRaw
+            : Number.isFinite(greekScale) && Math.abs(greekScale) > 0
+              ? deltaRaw / greekScale
+              : null
+          : deltaExposureRaw !== null && Number.isFinite(greekScale) && Math.abs(greekScale) > 0
+            ? deltaExposureRaw / greekScale
+            : null;
+    const theta =
+      thetaRatioRaw !== null
+        ? thetaRatioRaw
+        : thetaRaw !== null
+          ? Math.abs(thetaRaw) <= 1.5
+            ? thetaRaw
+            : Number.isFinite(greekScale) && Math.abs(greekScale) > 0
+              ? thetaRaw / greekScale
+              : null
+          : thetaExposureRaw !== null && Number.isFinite(greekScale) && Math.abs(greekScale) > 0
+            ? thetaExposureRaw / greekScale
+            : null;
+    const gamma =
+      gammaRatioRaw !== null
+        ? gammaRatioRaw
+        : gammaRaw !== null
+          ? Math.abs(gammaRaw) <= 1.5
+            ? gammaRaw
+            : Number.isFinite(greekScale) && Math.abs(greekScale) > 0
+              ? gammaRaw / greekScale
+              : null
+          : gammaExposureRaw !== null && Number.isFinite(greekScale) && Math.abs(greekScale) > 0
+            ? gammaExposureRaw / greekScale
+            : null;
+    const deltaExposure =
+      deltaExposureRaw !== null
+        ? deltaExposureRaw
+        : deltaRaw !== null && Math.abs(deltaRaw) > 1.5
+          ? deltaRaw
+        : delta !== null && Number.isFinite(greekScale)
+          ? delta * greekScale
+          : null;
+    const thetaExposure =
+      thetaExposureRaw !== null
+        ? thetaExposureRaw
+        : thetaRaw !== null && Math.abs(thetaRaw) > 1.5
+          ? thetaRaw
+        : theta !== null && Number.isFinite(greekScale)
+          ? theta * greekScale
+          : null;
+    const gammaExposure =
+      gammaExposureRaw !== null
+        ? gammaExposureRaw
+        : gammaRaw !== null && Math.abs(gammaRaw) > 1.5
+          ? gammaRaw
+        : gamma !== null && Number.isFinite(greekScale)
+          ? gamma * greekScale
+          : null;
+    const instrumentType = String(raw["instrument-type"] || raw.instrument_type || "").toLowerCase();
+    const requiresGreeks = instrumentType.includes("option");
+    if (requiresGreeks && (delta === null || theta === null || gamma === null)) {
       missingGreeksCount.value += 1;
     }
     if (!symbol || !Number.isFinite(dte) || dte < 0) {
       incompletePositionsCount.value += 1;
     }
-    const shortDeltaAbs = delta === null ? null : Math.abs(delta);
-    const touchProb = Math.min(1, shortDeltaAbs * 2);
+    const explicitShortDelta = firstFiniteNumber(raw.short_strike_abs_delta_max, raw["short-strike-abs-delta-max"]);
+    const shortDeltaAbs = explicitShortDelta !== null ? Math.abs(explicitShortDelta) : (delta === null ? null : Math.abs(delta));
+    const explicitTouch = firstFiniteNumber(raw.touch_probability, raw["touch-probability"]);
+    const touchProb =
+      explicitTouch !== null
+        ? clamp(explicitTouch, 0, 1)
+        : shortDeltaAbs === null
+          ? null
+          : Math.min(1, shortDeltaAbs * 2);
     const bpr = calcPositionBpr(raw);
     const strategy = inferStrategy(raw);
+    const contractMeta = parseOptionContractMeta(raw.symbol);
+    const quantityDirection = String(raw["quantity-direction"] || raw.quantity_direction || "").toLowerCase() ||
+      (asNumber(raw.quantity, 0) < 0 ? "short" : "long");
     const pid = positionId(raw, dte, symbol);
     const legSignature = String(raw.symbol || raw["position-description"] || "").toUpperCase();
     const hysteresisKey = `${symbol}|${pid}|short_delta`;
@@ -1151,17 +1290,20 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
       touch_probability: touchProb,
       profit_pct_of_max_profit: profitPct,
       days_to_earnings: asNumber(raw.days_to_earnings, null),
+      has_earnings_before_expiry: Boolean(
+        raw.has_earnings_before_expiry ?? raw["has-earnings-before-expiry"] ?? false
+      ),
       is_earnings_intentional: Boolean(raw.is_earnings_intentional ?? raw.earnings_intentional ?? false),
       ticker_bpr_usd: bpr,
       defined_risk_max_loss_hit: Boolean(raw.defined_risk_max_loss_hit ?? false),
       ex_div_assignment_risk: Boolean(raw.ex_div_assignment_risk ?? false),
-      position_gamma: gamma,
-      position_delta: delta,
+      position_gamma: gammaExposure,
+      position_delta: deltaExposure,
       underlying_move_vs_expected: underlyingMoveVsExpected,
       position_not_ITM: !isItm,
       opposite_side_delta_abs: Math.abs(asNumber(raw.opposite_side_delta_abs ?? raw["opposite-side-delta-abs"], 0)),
       is_profitable: profitPct !== null ? profitPct > 0 : false,
-      has_breach: asNumber(shortDeltaAbs, 0) > 0.35 || touchProb >= 0.65 || dte <= 21,
+      has_breach: asNumber(shortDeltaAbs, 0) > 0.35 || asNumber(touchProb, 0) >= 0.65 || dte <= 21,
       entry_ivr: asNumber(raw.entry_ivr ?? raw["entry-ivr"], null),
       iv_reversion_pending: Boolean(raw.iv_reversion_pending ?? raw["iv-reversion-pending"] ?? false),
       profit_at_risk_score: asNumber(raw.profit_at_risk_score ?? raw["profit-at-risk-score"], 0),
@@ -1197,14 +1339,21 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
       symbol,
       strategy,
       bpr,
-      delta: asNumber(delta, 0),
-      theta: asNumber(theta, 0),
-      gamma: asNumber(gamma, 0),
+      delta: asNumber(deltaExposure, 0),
+      theta: asNumber(thetaExposure, 0),
+      gamma: asNumber(gammaExposure, 0),
+      delta_ratio: asNumber(delta, 0),
+      theta_ratio: asNumber(theta, 0),
+      gamma_ratio: asNumber(gamma, 0),
       entry_ivr: asNumber(metrics.entry_ivr, NaN),
       dte,
       expiration_cycle: raw["expiration-date"] || raw["expires-at"] || raw.expiration_date || "UNKNOWN",
       contracts: Math.max(1, Math.abs(asNumber(raw.quantity, 0))),
-      is_undefined_risk: strategy === "short_strangle" || Boolean(raw.is_undefined_risk),
+      is_undefined_risk:
+        strategy === "short_strangle" ||
+        strategy === "short_put" ||
+        strategy === "short_call" ||
+        Boolean(raw.is_undefined_risk),
       is_single_name: !["SPY", "QQQ", "IWM", "DIA", "XSP", "SPX", "NDX", "RUT", "VIX"].includes(symbol),
       tech_bucket: TECH_SYMBOLS.has(symbol),
       items: filteredItems,
@@ -1212,8 +1361,21 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
         position_id: pid,
         structure: strategy,
         dte,
-      short_strike_abs_delta_max: shortDeltaAbs === null ? null : Number(shortDeltaAbs.toFixed(3)),
-      touch_probability: Number(touchProb.toFixed(3)),
+        contract_symbol: String(raw.symbol || ""),
+        option_type: contractMeta?.option_type || null,
+        strike: Number.isFinite(contractMeta?.strike) ? Number(contractMeta.strike.toFixed(3)) : null,
+        expiration_date: contractMeta?.expiration_date || raw["expiration-date"] || raw["expires-at"] || raw.expiration_date || null,
+        quantity: asNumber(raw.quantity, 0),
+        quantity_direction: quantityDirection.toUpperCase(),
+        greeks_source: String(raw.greeks_source || ""),
+        short_strike_abs_delta_max: shortDeltaAbs === null ? null : Number(shortDeltaAbs.toFixed(3)),
+        touch_probability: touchProb === null ? null : Number(touchProb.toFixed(3)),
+        delta_exposure: deltaExposure === null ? null : Number(deltaExposure.toFixed(2)),
+        theta_exposure: thetaExposure === null ? null : Number(thetaExposure.toFixed(2)),
+        gamma_exposure: gammaExposure === null ? null : Number(gammaExposure.toFixed(4)),
+        delta_ratio: delta === null ? null : Number(delta.toFixed(4)),
+        theta_ratio: theta === null ? null : Number(theta.toFixed(4)),
+        gamma_ratio: gamma === null ? null : Number(gamma.toFixed(6)),
         profit_pct_of_max_profit: metrics.profit_pct_of_max_profit === null ? null : Number(metrics.profit_pct_of_max_profit.toFixed(3)),
         items: filteredItems,
       },
@@ -1282,8 +1444,10 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
     expiration_cluster_pct_positions: expirationClusterPct,
     position_count_total: mapped.length,
   };
-  for (const rule of rulesByScope("expiration_cycle")) {
-    portfolioScopeItems.push(...evaluateRule(rule, expirationMetrics, {}, runtime));
+  if (!DISABLE_EXPIRATION_CYCLE_ALERTS) {
+    for (const rule of rulesByScope("expiration_cycle")) {
+      portfolioScopeItems.push(...evaluateRule(rule, expirationMetrics, {}, runtime));
+    }
   }
 
   const tickers = [];
@@ -1318,8 +1482,8 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
       totalBpr,
       0
     ) ?? 0;
-  const netDelta = mapped.reduce((s, r) => s + r.delta, 0);
-  const netTheta = Math.abs(mapped.reduce((s, r) => s + r.theta, 0));
+  const netDelta = mapped.reduce((s, r) => s + asNumber(r.delta, 0), 0);
+  const netTheta = mapped.reduce((s, r) => s + asNumber(r.theta, 0), 0);
   const techBpr = mapped.filter((r) => r.tech_bucket).reduce((s, r) => s + r.bpr, 0);
   const maxBucketBprPct = totalBpr > 0 ? Math.max(techBpr / totalBpr, 0) : 0;
   const techBprPct = totalBpr > 0 ? techBpr / totalBpr : 0;
@@ -1362,15 +1526,24 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
   const countActNowPositions = mapped.filter((row) => row.items.some((i) => i.group === "RISK" && i.tier === "ACT_NOW")).length;
   const countPreparePositions = mapped.filter((row) => row.items.some((i) => i.tier === "PREPARE")).length;
   const countMaintenanceTasks = maintenanceItemsAll.length;
+  const openPositionsWarningCount = mapped.filter((row) =>
+    row.items.some(
+      (i) =>
+        (String(i.tier || "").toUpperCase() === "ACT_NOW" || String(i.tier || "").toUpperCase() === "PREPARE")
+    )
+  ).length;
+  const openPositionsState = openPositionsStateFromWarningCount(openPositionsWarningCount);
 
   const scoringMetrics = {
     ...portfolioMetrics,
     count_act_now_positions: countActNowPositions,
     count_prepare_positions: countPreparePositions,
     count_maintenance_tasks: countMaintenanceTasks,
+    open_positions_warning_count: openPositionsWarningCount,
+    open_positions_state: openPositionsState,
   };
 
-  let healthScore = asNumber(ruleset.severity_scoring.start_score, 100);
+  let healthScore = healthScoreFromOpenPositionsWarnings(openPositionsWarningCount);
   const deductionsApplied = [];
   const categoryBest = new Map();
   for (const deduction of ruleset.severity_scoring.deductions || []) {
@@ -1388,7 +1561,6 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
     }
   }
   for (const row of categoryBest.values()) {
-    healthScore -= row.points;
     deductionsApplied.push(`${row.id}(${row.category}:${row.points})`);
   }
   healthScore = Math.max(0, Math.min(asNumber(ruleset.severity_scoring.max_score, 100), healthScore));
