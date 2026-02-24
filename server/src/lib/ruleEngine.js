@@ -68,6 +68,17 @@ const EXPIRATION_CLUSTER_SCOPES = new Set([
   "expiration_cycle",
 ]);
 
+const OPEN_POSITIONS_RED_DELTA_BUFFER_MULT = asNumber(process.env.OPEN_POSITIONS_RED_DELTA_BUFFER_MULT, 1.25);
+const OPEN_POSITIONS_RED_BPR_BUFFER_MULT = asNumber(process.env.OPEN_POSITIONS_RED_BPR_BUFFER_MULT, 1.1);
+const OPEN_POSITIONS_NEAR_DELTA_BAND = asNumber(process.env.OPEN_POSITIONS_NEAR_DELTA_BAND, 0.85);
+const OPEN_POSITIONS_NEAR_BPR_BAND = asNumber(process.env.OPEN_POSITIONS_NEAR_BPR_BAND, 0.85);
+const OPEN_POSITIONS_SUSTAINED_BREACH_N = Math.max(1, Math.floor(asNumber(process.env.OPEN_POSITIONS_SUSTAINED_BREACH_N, 3)));
+const OPEN_POSITIONS_CRITICAL_TOUCH = clamp(asNumber(process.env.OPEN_POSITIONS_CRITICAL_TOUCH, 0.65), 0, 1);
+const OPEN_POSITIONS_DRIVER_DELTA_MIN = clamp(asNumber(process.env.OPEN_POSITIONS_DRIVER_DELTA_MIN, 0.15), 0, 1);
+const OPEN_POSITIONS_DRIVER_BPR_MIN = clamp(asNumber(process.env.OPEN_POSITIONS_DRIVER_BPR_MIN, 0.1), 0, 1);
+const OPEN_POSITIONS_ACCEL_PROMOTE_YELLOW = asNumber(process.env.OPEN_POSITIONS_ACCEL_PROMOTE_YELLOW, 3);
+const OPEN_POSITIONS_MIN_ACTIONS_FOR_RED = Math.max(1, Math.floor(asNumber(process.env.OPEN_POSITIONS_MIN_ACTIONS_FOR_RED, 1)));
+
 function getEngineStatePath() {
   const custom = process.env.OPM_ENGINE_STATE_PATH;
   if (custom && custom.trim()) return custom.trim();
@@ -226,21 +237,378 @@ function riskEstimateFromMetrics(metrics) {
   return clamp(risk, 0, 1);
 }
 
-function openPositionsStateFromWarningCount(warningCount) {
-  const count = Math.max(0, Math.floor(asNumber(warningCount, 0)));
-  if (count > 5) return "RED";
-  if (count >= 3) return "YELLOW";
+function dteRiskPoints(dte) {
+  const n = asNumber(dte, 9999);
+  if (n <= 2) return 10;
+  if (n <= 5) return 7;
+  if (n <= 10) return 4;
+  if (n <= 20) return 2;
+  if (n <= 30) return 1;
+  return 0;
+}
+
+function touchRiskPoints(touchProbability) {
+  const pct = clamp(asNumber(touchProbability, 0), 0, 1) * 100;
+  if (pct > 65) return 10;
+  if (pct >= 51) return 7;
+  if (pct >= 41) return 5;
+  if (pct >= 31) return 3;
+  if (pct >= 20) return 1;
+  return 0;
+}
+
+function deltaDriftPoints(shortDeltaAbs, shortDeltaWatch = 0.3, shortDeltaActNow = 0.35) {
+  const shortDelta = Math.abs(asNumber(shortDeltaAbs, 0));
+  if (shortDelta >= asNumber(shortDeltaActNow, 0.35)) return 8;
+  if (shortDelta >= asNumber(shortDeltaWatch, 0.3)) return 3;
+  return 0;
+}
+
+function gammaRiskTierFromItems(items = []) {
+  if (!Array.isArray(items) || items.length === 0) return "LOW";
+  let hasMedium = false;
+  for (const item of items) {
+    const ruleId = String(item?.rule_id || "").toUpperCase();
+    if (!ruleId.includes("GAMMA")) continue;
+    const severity = String(item?.severity_tier || item?.severity || "").toUpperCase();
+    if (severity === "CRITICAL" || severity === "HIGH") return "HIGH";
+    if (severity === "MEDIUM") hasMedium = true;
+  }
+  return hasMedium ? "MEDIUM" : "LOW";
+}
+
+function gammaRiskPoints(gammaTier, dte) {
+  const n = asNumber(dte, 9999);
+  if (n > 10) return 0;
+  const tier = String(gammaTier || "LOW").toUpperCase();
+  if (tier === "HIGH") return 4;
+  if (tier === "MEDIUM") return 2;
+  return 0;
+}
+
+function adverseVolShockForPosition(row) {
+  const ivx5d = asNumber(row?.ivx5d_ch_pct, NaN);
+  if (!Number.isFinite(ivx5d)) return false;
+  const strategy = String(row?.strategy || "").toLowerCase();
+  const qtyDir = String(row?.quantity_direction || "").toUpperCase();
+  const isShortPremium =
+    strategy.includes("short") ||
+    strategy === "iron_condor" ||
+    qtyDir === "SHORT";
+  if (isShortPremium) return ivx5d > 0;
+  return ivx5d < 0;
+}
+
+function volShockRiskPoints(ivx5dPct, isAdverse) {
+  if (!isAdverse) return 0;
+  const absPct = Math.abs(asNumber(ivx5dPct, 0));
+  if (absPct > 12) return 6;
+  if (absPct >= 8) return 4;
+  if (absPct >= 5) return 2;
+  return 0;
+}
+
+function isShortStrikeBreached(row) {
+  if (row?.short_strike_breached === true) return true;
+  const underlying = asNumber(row?.live_underlying_price, NaN);
+  const strike = asNumber(row?.strike, NaN);
+  if (!Number.isFinite(underlying) || !Number.isFinite(strike)) return false;
+  const optionType = String(row?.option_type || "").toUpperCase();
+  const qtyDir = String(row?.quantity_direction || "").toUpperCase();
+  if (qtyDir !== "SHORT") return false;
+  if (optionType === "CALL") return underlying >= strike;
+  if (optionType === "PUT") return underlying <= strike;
+  return false;
+}
+
+function previousOpenPositionsRiskScore(state, todayKey) {
+  const entries = Object.entries(state?.daily || {})
+    .filter(([date]) => date !== todayKey)
+    .sort((a, b) => a[0].localeCompare(b[0]));
+  if (!entries.length) return null;
+  const [, latest] = entries[entries.length - 1];
+  return firstFiniteNumber(latest?.open_positions_prs, latest?.open_positions_risk_score, latest?.health_score);
+}
+
+function openPositionsStateFromRisk({
+  hardBreach,
+  sustainedBreach,
+  nearLimit,
+  riskIncreasing,
+  actionableCount,
+}) {
+  if (hardBreach || sustainedBreach) return "RED";
+  if (nearLimit || riskIncreasing || actionableCount > 0) return "YELLOW";
   return "GREEN";
 }
 
-function healthScoreFromOpenPositionsWarnings(warningCount) {
-  const count = Math.max(0, Math.floor(asNumber(warningCount, 0)));
-  // GREEN band (<=2 warnings): 100, 95, 90
-  if (count <= 2) return 100 - count * 5;
-  // YELLOW band (3-5 warnings): 85, 75, 65
-  if (count <= 5) return 85 - (count - 3) * 10;
-  // RED band (>5 warnings): 55 and decays, floor at 10
-  return Math.max(10, 55 - (count - 6) * 5);
+function healthScoreFromOpenPositionsRisk({
+  hasPositions,
+  portfolioRiskScore,
+  openPositionsState,
+  accelerationDelta,
+}) {
+  if (!hasPositions) return 100;
+  const scoreBase = 100 - (asNumber(portfolioRiskScore, 0) * 4.2);
+  const accelerationPenalty = asNumber(accelerationDelta, 0) >= 5 ? 6 : 0;
+  let score = Math.round(clamp(scoreBase - accelerationPenalty, 0, 100));
+  if (openPositionsState === "RED") score = Math.min(score, 55);
+  else if (openPositionsState === "YELLOW") score = Math.min(score, 85);
+  else score = Math.max(score, 88);
+  return Math.round(clamp(score, 0, 100));
+}
+
+function computeOpenPositionsRisk({
+  mapped,
+  totalBpr,
+  dynamicLimits,
+  netDelta,
+  bprUsedPctNetliq,
+  state,
+  today,
+}) {
+  if (!Array.isArray(mapped) || mapped.length === 0) {
+    return {
+      score: 0,
+      state: "GREEN",
+      warning_count: 0,
+      dte_le_5_count: 0,
+      short_strike_breached_count: 0,
+      gamma_high_dte_le_7_count: 0,
+      delta_outside_envelope: false,
+      delta_near_envelope: false,
+      action_queue_count: 0,
+      hard_breach: false,
+      sustained_breach: false,
+      acceleration_delta: 0,
+      acceleration_smoothed: 0,
+      risk_ema: 0,
+      actionable_drivers: [],
+      top_drivers: [],
+      debug: {
+        triggered_rule: "NO_OPEN_POSITIONS",
+        breach_flags: {},
+        excluded_positions: [],
+      },
+      rows: [],
+    };
+  }
+
+  const shortDeltaWatch = asNumber(dynamicLimits?.short_delta_watch, 0.3);
+  const shortDeltaActNow = asNumber(dynamicLimits?.short_delta_act_now, 0.35);
+  const bprCapPct = asNumber(dynamicLimits?.bpr_max_pct, NaN);
+  const deltaLimitAbs = asNumber(dynamicLimits?.delta_abs_limit, NaN);
+  const absNetDelta = Math.abs(asNumber(netDelta, 0));
+  const deltaOutsideEnvelopeHard =
+    Number.isFinite(deltaLimitAbs) && deltaLimitAbs > 0
+      ? absNetDelta >= (deltaLimitAbs * OPEN_POSITIONS_RED_DELTA_BUFFER_MULT)
+      : false;
+  const deltaOutsideEnvelope =
+    Number.isFinite(deltaLimitAbs) && deltaLimitAbs > 0
+      ? absNetDelta >= deltaLimitAbs
+      : false;
+  const deltaNearEnvelope =
+    Number.isFinite(deltaLimitAbs) && deltaLimitAbs > 0
+      ? absNetDelta >= (deltaLimitAbs * OPEN_POSITIONS_NEAR_DELTA_BAND) && absNetDelta < deltaLimitAbs
+      : false;
+  const bprOutsideCapHard =
+    Number.isFinite(bprCapPct) && bprCapPct > 0
+      ? asNumber(bprUsedPctNetliq, 0) >= (bprCapPct * OPEN_POSITIONS_RED_BPR_BUFFER_MULT)
+      : false;
+  const bprOutsideCap =
+    Number.isFinite(bprCapPct) && bprCapPct > 0
+      ? asNumber(bprUsedPctNetliq, 0) >= bprCapPct
+      : false;
+  const bprNearCap =
+    Number.isFinite(bprCapPct) && bprCapPct > 0
+      ? asNumber(bprUsedPctNetliq, 0) >= (bprCapPct * OPEN_POSITIONS_NEAR_BPR_BAND) &&
+        asNumber(bprUsedPctNetliq, 0) < bprCapPct
+      : false;
+
+  const weightFallback = mapped.length > 0 ? 1 / mapped.length : 0;
+  const excludedPositions = [];
+  const scoredRows = mapped.map((row) => {
+    const dte = asNumber(row.dte, 9999);
+    const touch = asNumber(row.touch_probability, 0);
+    const shortDeltaAbs = asNumber(row.short_strike_abs_delta_max, 0);
+    const deltaAbs = Math.abs(asNumber(row.delta, 0));
+    const deltaContributionPct = absNetDelta > 0 ? deltaAbs / absNetDelta : 0;
+    const bprContributionPct = totalBpr > 0 ? asNumber(row.bpr, 0) / totalBpr : 0;
+    const gammaTier = gammaRiskTierFromItems(row.items || []);
+    const gammaHighAndDteLe7 = gammaTier === "HIGH" && dte <= 7;
+    const breached = isShortStrikeBreached(row);
+    const criticalDteTouch = dte <= 2 && touch >= OPEN_POSITIONS_CRITICAL_TOUCH;
+    const hardPositionBreach = breached || criticalDteTouch;
+    const adverseShock = adverseVolShockForPosition(row);
+    const volShockPoints = volShockRiskPoints(row.ivx5d_ch_pct, adverseShock);
+    const dtePoints = dteRiskPoints(dte);
+    const touchPoints = touchRiskPoints(touch);
+    const deltaPoints = deltaDriftPoints(shortDeltaAbs, shortDeltaWatch, shortDeltaActNow);
+    const gammaPoints = gammaRiskPoints(gammaTier, dte);
+    const breachPoints = hardPositionBreach ? 4 : 0;
+    const raw = dtePoints + touchPoints + deltaPoints + gammaPoints + volShockPoints + breachPoints;
+    const weight = totalBpr > 0 ? clamp(asNumber(row.bpr, 0) / totalBpr, 0, 1) : weightFallback;
+    const weighted = raw * weight;
+    const positionState = hardPositionBreach || raw >= 18 ? "RED" : raw >= 8 ? "YELLOW" : "GREEN";
+    const meaningfulDriver =
+      deltaContributionPct >= OPEN_POSITIONS_DRIVER_DELTA_MIN ||
+      bprContributionPct >= OPEN_POSITIONS_DRIVER_BPR_MIN;
+    const actionTier = positionState === "RED" || positionState === "YELLOW";
+    const countsTowardActionability = actionTier && (meaningfulDriver || hardPositionBreach);
+    if (actionTier && !countsTowardActionability) {
+      excludedPositions.push({
+        symbol: row.symbol,
+        reason: "Minor contributor below driver thresholds",
+        delta_contribution_pct: Number(deltaContributionPct.toFixed(4)),
+        bpr_contribution_pct: Number(bprContributionPct.toFixed(4)),
+      });
+    }
+    return {
+      symbol: row.symbol,
+      dte,
+      raw,
+      weighted,
+      weight,
+      position_state: positionState,
+      dte_le_5: dte <= 5,
+      breached,
+      critical_dte_touch: criticalDteTouch,
+      hard_position_breach: hardPositionBreach,
+      gamma_high_dte_le_7: gammaHighAndDteLe7,
+      delta_contribution_pct: Number(deltaContributionPct.toFixed(4)),
+      bpr_contribution_pct: Number(bprContributionPct.toFixed(4)),
+      meaningful_driver: meaningfulDriver,
+      counts_toward_actionability: countsTowardActionability,
+      drivers: {
+        dte: dtePoints,
+        touch: touchPoints,
+        delta: deltaPoints,
+        gamma: gammaPoints,
+        vol_shock: volShockPoints,
+        breach: breachPoints,
+      },
+    };
+  });
+
+  const score = Number(scoredRows.reduce((sum, row) => sum + row.weighted, 0).toFixed(2));
+  const actionableRows = scoredRows.filter((row) => row.counts_toward_actionability);
+  const warningCount = actionableRows.length;
+  const dteLe5Count = scoredRows.filter((row) => row.dte_le_5).length;
+  const shortStrikeBreachedCount = scoredRows.filter((row) => row.breached).length;
+  const criticalDteTouchCount = scoredRows.filter((row) => row.critical_dte_touch).length;
+  const gammaHighAndDteLe7Count = scoredRows.filter((row) => row.gamma_high_dte_le_7).length;
+  const prevScore = previousOpenPositionsRiskScore(state, today);
+  const prevEma = asNumber(state?.open_positions_risk_ema, NaN);
+  const emaAlpha = clamp(asNumber(process.env.OPEN_POSITIONS_ACCEL_EMA_ALPHA, 0.4), 0.05, 0.95);
+  const riskEma = Number.isFinite(prevEma)
+    ? Number(((prevEma * (1 - emaAlpha)) + (score * emaAlpha)).toFixed(4))
+    : score;
+  const accelerationDelta = Number.isFinite(prevScore)
+    ? Number((score - asNumber(prevScore, 0)).toFixed(2))
+    : 0;
+  const accelerationSmoothed = Number.isFinite(prevEma)
+    ? Number((riskEma - prevEma).toFixed(2))
+    : 0;
+
+  state.open_positions_breach_streaks = state.open_positions_breach_streaks || {};
+  const streaks = state.open_positions_breach_streaks;
+  const advanceStreak = (key, breachedFlag) => {
+    const next = breachedFlag ? (asNumber(streaks[key], 0) + 1) : 0;
+    streaks[key] = next;
+    return next;
+  };
+  const deltaBreachStreak = advanceStreak("delta_limit_breach", deltaOutsideEnvelope);
+  const bprBreachStreak = advanceStreak("bpr_limit_breach", bprOutsideCap);
+  const shortStrikeStreak = advanceStreak("short_strike_breach", shortStrikeBreachedCount > 0);
+  const criticalDteTouchStreak = advanceStreak("critical_dte_touch_breach", criticalDteTouchCount > 0);
+  const sustainedBreach =
+    deltaBreachStreak >= OPEN_POSITIONS_SUSTAINED_BREACH_N ||
+    bprBreachStreak >= OPEN_POSITIONS_SUSTAINED_BREACH_N ||
+    shortStrikeStreak >= OPEN_POSITIONS_SUSTAINED_BREACH_N ||
+    criticalDteTouchStreak >= OPEN_POSITIONS_SUSTAINED_BREACH_N;
+
+  const hardBreach =
+    deltaOutsideEnvelopeHard ||
+    bprOutsideCapHard ||
+    shortStrikeBreachedCount > 0 ||
+    criticalDteTouchCount > 0;
+  const nearLimit = deltaNearEnvelope || bprNearCap || deltaOutsideEnvelope || bprOutsideCap;
+  const riskIncreasing = accelerationSmoothed >= OPEN_POSITIONS_ACCEL_PROMOTE_YELLOW;
+  const stateValue = openPositionsStateFromRisk({
+    hardBreach,
+    sustainedBreach,
+    nearLimit,
+    riskIncreasing,
+    actionableCount: warningCount,
+  });
+
+  const topDrivers = actionableRows
+    .map((row) => ({
+      symbol: row.symbol,
+      dte: row.dte,
+      weighted: row.weighted,
+      raw: row.raw,
+      position_state: row.position_state,
+    }))
+    .sort((a, b) => b.weighted - a.weighted)
+    .slice(0, 3)
+    .map((row) => `${row.symbol} DTE ${row.dte} (${row.position_state})`);
+  const actionableDrivers = topDrivers.slice();
+  let triggeredRule = "GREEN_WITHIN_LIMITS";
+  if (hardBreach) triggeredRule = "HARD_BREACH";
+  else if (sustainedBreach) triggeredRule = "SUSTAINED_BREACH";
+  else if (nearLimit) triggeredRule = "NEAR_LIMIT";
+  else if (riskIncreasing) triggeredRule = "ACCELERATION_WATCH";
+
+  return {
+    score,
+    state: stateValue,
+    warning_count: warningCount,
+    dte_le_5_count: dteLe5Count,
+    short_strike_breached_count: shortStrikeBreachedCount,
+    gamma_high_dte_le_7_count: gammaHighAndDteLe7Count,
+    delta_outside_envelope: deltaOutsideEnvelope,
+    delta_near_envelope: deltaNearEnvelope,
+    action_queue_count: warningCount,
+    hard_breach: hardBreach,
+    sustained_breach: sustainedBreach,
+    acceleration_delta: accelerationDelta,
+    acceleration_smoothed: accelerationSmoothed,
+    risk_ema: riskEma,
+    actionable_drivers: actionableDrivers,
+    top_drivers: topDrivers,
+    debug: {
+      triggered_rule: triggeredRule,
+      breach_flags: {
+        hard_delta_breach: deltaOutsideEnvelopeHard,
+        hard_bpr_breach: bprOutsideCapHard,
+        short_strike_breach: shortStrikeBreachedCount > 0,
+        critical_dte_touch_breach: criticalDteTouchCount > 0,
+        sustained_breach: sustainedBreach,
+        near_delta_limit: deltaNearEnvelope || deltaOutsideEnvelope,
+        near_bpr_limit: bprNearCap || bprOutsideCap,
+        risk_increasing: riskIncreasing,
+      },
+      thresholds: {
+        red_delta_buffer_mult: OPEN_POSITIONS_RED_DELTA_BUFFER_MULT,
+        red_bpr_buffer_mult: OPEN_POSITIONS_RED_BPR_BUFFER_MULT,
+        near_delta_band: OPEN_POSITIONS_NEAR_DELTA_BAND,
+        near_bpr_band: OPEN_POSITIONS_NEAR_BPR_BAND,
+        sustained_n: OPEN_POSITIONS_SUSTAINED_BREACH_N,
+        critical_touch: OPEN_POSITIONS_CRITICAL_TOUCH,
+        driver_delta_min: OPEN_POSITIONS_DRIVER_DELTA_MIN,
+        driver_bpr_min: OPEN_POSITIONS_DRIVER_BPR_MIN,
+      },
+      excluded_positions: excludedPositions,
+      streaks: {
+        delta_limit_breach: deltaBreachStreak,
+        bpr_limit_breach: bprBreachStreak,
+        short_strike_breach: shortStrikeStreak,
+        critical_dte_touch_breach: criticalDteTouchStreak,
+      },
+    },
+    rows: scoredRows,
+  };
 }
 
 function severityFromContext({ tier, group, ruleId, metrics, proximityRaw, riskEstimate }) {
@@ -1349,6 +1717,16 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
       dte,
       expiration_cycle: raw["expiration-date"] || raw["expires-at"] || raw.expiration_date || "UNKNOWN",
       contracts: Math.max(1, Math.abs(asNumber(raw.quantity, 0))),
+      quantity_direction: quantityDirection.toUpperCase(),
+      option_type: contractMeta?.option_type || null,
+      strike: Number.isFinite(contractMeta?.strike) ? Number(contractMeta.strike.toFixed(3)) : null,
+      live_underlying_price: firstFiniteNumber(raw.live_underlying_price, raw["live-underlying-price"]),
+      ivx5d_ch_pct: firstFiniteNumber(
+        raw.ivx_5d_change_pct,
+        raw["ivx-5d-change-pct"],
+        raw["implied-volatility-index-5-day-change"]
+      ),
+      short_strike_breached: Boolean(raw.short_strike_breached ?? raw["short-strike-breached"] ?? false),
       is_undefined_risk:
         strategy === "short_strangle" ||
         strategy === "short_put" ||
@@ -1376,6 +1754,12 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
         delta_ratio: delta === null ? null : Number(delta.toFixed(4)),
         theta_ratio: theta === null ? null : Number(theta.toFixed(4)),
         gamma_ratio: gamma === null ? null : Number(gamma.toFixed(6)),
+        bpr_usd: Number(bpr.toFixed(2)),
+        ivx_5d_change_pct: firstFiniteNumber(
+          raw.ivx_5d_change_pct,
+          raw["ivx-5d-change-pct"],
+          raw["implied-volatility-index-5-day-change"]
+        ),
         profit_pct_of_max_profit: metrics.profit_pct_of_max_profit === null ? null : Number(metrics.profit_pct_of_max_profit.toFixed(3)),
         items: filteredItems,
       },
@@ -1526,13 +1910,17 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
   const countActNowPositions = mapped.filter((row) => row.items.some((i) => i.group === "RISK" && i.tier === "ACT_NOW")).length;
   const countPreparePositions = mapped.filter((row) => row.items.some((i) => i.tier === "PREPARE")).length;
   const countMaintenanceTasks = maintenanceItemsAll.length;
-  const openPositionsWarningCount = mapped.filter((row) =>
-    row.items.some(
-      (i) =>
-        (String(i.tier || "").toUpperCase() === "ACT_NOW" || String(i.tier || "").toUpperCase() === "PREPARE")
-    )
-  ).length;
-  const openPositionsState = openPositionsStateFromWarningCount(openPositionsWarningCount);
+  const openPositionsRisk = computeOpenPositionsRisk({
+    mapped,
+    totalBpr,
+    dynamicLimits,
+    netDelta,
+    bprUsedPctNetliq: portfolioMetrics.bpr_used_pct_netliq,
+    state,
+    today,
+  });
+  const openPositionsWarningCount = openPositionsRisk.warning_count;
+  const openPositionsState = openPositionsRisk.state;
 
   const scoringMetrics = {
     ...portfolioMetrics,
@@ -1541,9 +1929,27 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
     count_maintenance_tasks: countMaintenanceTasks,
     open_positions_warning_count: openPositionsWarningCount,
     open_positions_state: openPositionsState,
+    open_positions_prs: openPositionsRisk.score,
+    open_positions_risk_score: openPositionsRisk.score,
+    open_positions_prs_delta: openPositionsRisk.acceleration_delta,
+    open_positions_prs_accel_ema_delta: openPositionsRisk.acceleration_smoothed,
+    open_positions_action_queue_count: openPositionsRisk.action_queue_count,
+    open_positions_short_strike_breached_count: openPositionsRisk.short_strike_breached_count,
+    open_positions_dte_le_5_count: openPositionsRisk.dte_le_5_count,
+    open_positions_gamma_high_dte_le_7_count: openPositionsRisk.gamma_high_dte_le_7_count,
+    open_positions_delta_outside_envelope: openPositionsRisk.delta_outside_envelope,
+    open_positions_hard_breach: openPositionsRisk.hard_breach,
+    open_positions_sustained_breach: openPositionsRisk.sustained_breach,
+    open_positions_top_drivers: openPositionsRisk.actionable_drivers,
+    open_positions_debug: openPositionsRisk.debug,
   };
 
-  let healthScore = healthScoreFromOpenPositionsWarnings(openPositionsWarningCount);
+  let healthScore = healthScoreFromOpenPositionsRisk({
+    hasPositions: mapped.length > 0,
+    portfolioRiskScore: openPositionsRisk.score,
+    openPositionsState,
+    accelerationDelta: openPositionsRisk.acceleration_smoothed,
+  });
   const deductionsApplied = [];
   const categoryBest = new Map();
   for (const deduction of ruleset.severity_scoring.deductions || []) {
@@ -1595,12 +2001,56 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
     { disableCooldown: Boolean(options.disableCooldown) }
   );
 
+  let syntheticPortfolioActionItem = null;
+  const actionTierSource = dedupeByKey([...dedupedRiskForStatus, ...maintenanceItemsAll]).sort(compareRuleItems);
+  let actionQueueCount = actionTierSource.filter((item) => {
+    const lane = laneFromSeverity(item.severity_tier);
+    return lane === "ACT_NOW" || lane === "PREPARE";
+  }).length;
+
+  if (openPositionsState === "RED" && actionQueueCount < OPEN_POSITIONS_MIN_ACTIONS_FOR_RED) {
+    const contributingText = openPositionsRisk.actionable_drivers.length
+      ? ` Top contributors: ${openPositionsRisk.actionable_drivers.slice(0, 3).join("; ")}.`
+      : "";
+    syntheticPortfolioActionItem = {
+      group: "RISK",
+      tier: "ACT_NOW",
+      severity_tier: "HIGH",
+      category: "Direction",
+      time_sensitivity: "TODAY",
+      ui_lane: "ACT_NOW",
+      proximity_score: 1,
+      risk_estimate: 0.9,
+      impact_score: 0.6,
+      rule_id: "R_OPEN_POSITIONS_PORTFOLIO_ACTION",
+      message: `Portfolio breach detected. Reduce directional or BP risk to return within limits.${contributingText}`,
+      actions: ["rebalance_delta"],
+      symbol: null,
+      position_id: null,
+      expiry: null,
+      strategy: null,
+      leg_signature: null,
+      blocks_portfolio_green: true,
+      default_visibility: "shown",
+      cooldown_minutes: 0,
+      dedupe_key: "r_open_positions_portfolio_action",
+    };
+    defaultAlertsRaw.push(syntheticPortfolioActionItem);
+    defaultAlerts.push(syntheticPortfolioActionItem);
+  }
+
   const topDriversOut = topDrivers(
     [...defaultAlerts, ...maintenanceItemsAll].sort(compareRuleItems),
     ruleset.outputs?.explanations?.include_top_drivers || 3
   );
   const actionQueue = computeActionQueue([...defaultAlertsRaw, ...maintenanceItemsAll].sort(compareRuleItems));
-  const prioritySource = dedupeByKey([...dedupedRiskForStatus, ...maintenanceItemsAll, ...infoItemsAll]).sort(compareRuleItems);
+  actionQueueCount = actionQueue.filter((row) => String(row.ui_lane || "").toUpperCase() !== "MAINTAIN").length;
+  const prioritySource = dedupeByKey([
+    ...dedupedRiskForStatus,
+    ...maintenanceItemsAll,
+    ...infoItemsAll,
+    ...(syntheticPortfolioActionItem ? [syntheticPortfolioActionItem] : []),
+  ]).sort(compareRuleItems);
   const priorityQueue = {
     act_now: [],
     prepare: [],
@@ -1635,6 +2085,20 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
       })
       .slice(0, 8);
   }
+
+  const priorityActionDrivers = [
+    ...priorityQueue.act_now,
+    ...priorityQueue.prepare,
+  ]
+    .filter((row) => row.symbol || row.rule_id === "R_OPEN_POSITIONS_PORTFOLIO_ACTION")
+    .slice(0, 3)
+    .map((row) => {
+      if (row.rule_id === "R_OPEN_POSITIONS_PORTFOLIO_ACTION") return "Portfolio action: reduce directional/BP risk";
+      const symbol = String(row.symbol || "Portfolio");
+      return `${symbol} • ${row.rule_trigger}`;
+    });
+  scoringMetrics.open_positions_action_queue_count = actionQueueCount;
+  scoringMetrics.open_positions_top_drivers = priorityActionDrivers;
 
   const dataQuality = {
     stale_quotes: Boolean(inputDataQuality.stale_quotes),
@@ -1683,8 +2147,13 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
     net_delta: netDelta,
     net_theta: netTheta,
     health_score: healthScore,
+    open_positions_prs: openPositionsRisk.score,
+    open_positions_risk_ema: openPositionsRisk.risk_ema,
+    open_positions_state: openPositionsState,
+    open_positions_action_queue_count: actionQueueCount,
     portfolio_confidence: portfolioConfidence,
   };
+  state.open_positions_risk_ema = openPositionsRisk.risk_ema;
   writeEngineState(state);
 
   const decisionPayload = {
@@ -1704,6 +2173,16 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
     data_quality: dataQuality,
   };
   const decisionHash = `sha256:${crypto.createHash("sha256").update(JSON.stringify(decisionPayload)).digest("hex")}`;
+
+  console.info("[open-positions]", JSON.stringify({
+    state: openPositionsState,
+    prs: openPositionsRisk.score,
+    triggered_rule: openPositionsRisk.debug?.triggered_rule || "UNKNOWN",
+    breach_flags: openPositionsRisk.debug?.breach_flags || {},
+    top_drivers: scoringMetrics.open_positions_top_drivers || [],
+    action_queue_count: actionQueueCount,
+    excluded_positions: openPositionsRisk.debug?.excluded_positions || [],
+  }));
 
   return {
     timestamp: now.toISOString(),

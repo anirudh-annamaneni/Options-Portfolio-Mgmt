@@ -203,6 +203,14 @@ body {
   align-items: center;
 }
 
+.hero-action-count {
+  font-size: 12px;
+  color: rgba(207, 219, 234, 0.8);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 999px;
+  padding: 6px 10px;
+}
+
 .mode-pill {
   font-size: 12px;
   font-weight: 600;
@@ -998,6 +1006,35 @@ body {
   gap: 24px;
 }
 
+.open-position-risk-banner {
+  display: grid;
+  gap: 6px;
+  padding: 14px 16px;
+}
+
+.open-position-risk-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.open-position-risk-top h2 {
+  margin: 0;
+}
+
+.open-position-risk-banner.tone-green {
+  border-color: rgba(39, 217, 128, 0.35);
+}
+
+.open-position-risk-banner.tone-yellow {
+  border-color: rgba(240, 180, 41, 0.4);
+}
+
+.open-position-risk-banner.tone-red {
+  border-color: rgba(214, 69, 69, 0.5);
+}
+
 .empty-positions-card {
   grid-column: 1 / -1;
   min-height: 220px;
@@ -1050,22 +1087,81 @@ body {
 .snapshot-head {
   display: flex;
   justify-content: space-between;
-  align-items: center;
+  align-items: flex-start;
   gap: 10px;
 }
 
+.snapshot-head.compact {
+  align-items: flex-start;
+}
+
+.snapshot-title-stack {
+  display: grid;
+  gap: 3px;
+}
+
+.snapshot-top-right {
+  display: grid;
+  justify-items: end;
+  gap: 6px;
+}
+
+.snapshot-dte-badge {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: #a5bdd3;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  padding: 2px 8px;
+}
+
+.snapshot-status-chip {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  border-radius: 999px;
+  padding: 4px 9px;
+  border: 1px solid transparent;
+}
+
+.snapshot-status-chip.green {
+  color: #bcecd4;
+  border-color: rgba(39, 217, 128, 0.35);
+  background: rgba(39, 217, 128, 0.12);
+}
+
+.snapshot-status-chip.yellow {
+  color: #ffe2aa;
+  border-color: rgba(240, 180, 41, 0.45);
+  background: rgba(240, 180, 41, 0.14);
+}
+
+.snapshot-status-chip.red {
+  color: #ffd1d1;
+  border-color: rgba(214, 69, 69, 0.5);
+  background: rgba(214, 69, 69, 0.16);
+}
+
+.snapshot-card {
+  padding: 14px 16px;
+}
+
 .snapshot-tier-green {
-  border-color: rgba(31, 122, 76, 0.4);
+  border-color: rgba(31, 122, 76, 0.35);
+  box-shadow: inset 2px 0 0 rgba(39, 217, 128, 0.32);
 }
 
 .snapshot-tier-yellow {
-  border-color: rgba(240, 180, 41, 0.72);
-  background: linear-gradient(160deg, rgba(240, 180, 41, 0.06), rgba(255, 255, 255, 0.015));
+  border-color: rgba(240, 180, 41, 0.45);
+  background: linear-gradient(160deg, rgba(240, 180, 41, 0.04), rgba(255, 255, 255, 0.015));
+  box-shadow: inset 2px 0 0 rgba(240, 180, 41, 0.42);
 }
 
 .snapshot-tier-red {
-  border-color: rgba(214, 69, 69, 0.75);
-  background: linear-gradient(160deg, rgba(214, 69, 69, 0.08), rgba(255, 255, 255, 0.015));
+  border-color: rgba(214, 69, 69, 0.48);
+  background: linear-gradient(160deg, rgba(214, 69, 69, 0.05), rgba(255, 255, 255, 0.015));
+  box-shadow: inset 2px 0 0 rgba(214, 69, 69, 0.52);
 }
 
 .tier-action-button {
@@ -1158,6 +1254,10 @@ body {
   padding-top: 0;
 }
 
+.risk-snapshot-details.compact {
+  margin-top: 6px;
+}
+
 .risk-snapshot-details summary {
   cursor: pointer;
   font-size: 13px;
@@ -1175,6 +1275,20 @@ body {
   gap: 6px 12px;
   font-size: 13px;
   color: #cfdbea;
+}
+
+.snapshot-kpi-row {
+  margin-top: 8px;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  font-size: 13px;
+  color: #d4e1ee;
+}
+
+.subtle.compact {
+  font-size: 13px;
+  margin: 0;
 }
 
 .risk-snapshot-expanded {
@@ -2615,6 +2729,10 @@ body {
     justify-content: flex-start;
   }
 
+  .snapshot-kpi-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .breadth-head {
     grid-template-columns: 1fr;
     display: grid;
@@ -2682,5 +2800,9 @@ body {
 
   .breadth-control-group.view {
     margin-left: 0;
+  }
+
+  .snapshot-kpi-row {
+    grid-template-columns: 1fr;
   }
 }

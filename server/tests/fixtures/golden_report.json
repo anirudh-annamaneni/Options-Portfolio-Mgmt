@@ -98,7 +98,7 @@
     "missing_sections": []
   },
   "portfolio": {
-    "health_score": 89,
+    "health_score": 55,
     "status": "YELLOW",
     "portfolio_confidence": "HIGH",
     "net_beta_weighted_delta": -50,
@@ -483,8 +483,52 @@
       "count_act_now_positions": 0,
       "count_prepare_positions": 1,
       "count_maintenance_tasks": 2,
-      "open_positions_warning_count": 1,
-      "open_positions_state": "GREEN",
+      "open_positions_warning_count": 0,
+      "open_positions_state": "RED",
+      "open_positions_prs": 0.69,
+      "open_positions_risk_score": 0.69,
+      "open_positions_prs_delta": 0,
+      "open_positions_prs_accel_ema_delta": 0,
+      "open_positions_action_queue_count": 4,
+      "open_positions_short_strike_breached_count": 0,
+      "open_positions_dte_le_5_count": 0,
+      "open_positions_gamma_high_dte_le_7_count": 0,
+      "open_positions_delta_outside_envelope": true,
+      "open_positions_hard_breach": true,
+      "open_positions_sustained_breach": false,
+      "open_positions_top_drivers": [
+        "TSLA • Position nearing 21 DTE. Prepare close/roll decision."
+      ],
+      "open_positions_debug": {
+        "triggered_rule": "HARD_BREACH",
+        "breach_flags": {
+          "hard_delta_breach": true,
+          "hard_bpr_breach": false,
+          "short_strike_breach": false,
+          "critical_dte_touch_breach": false,
+          "sustained_breach": false,
+          "near_delta_limit": true,
+          "near_bpr_limit": false,
+          "risk_increasing": false
+        },
+        "thresholds": {
+          "red_delta_buffer_mult": 1.25,
+          "red_bpr_buffer_mult": 1.1,
+          "near_delta_band": 0.85,
+          "near_bpr_band": 0.85,
+          "sustained_n": 3,
+          "critical_touch": 0.65,
+          "driver_delta_min": 0.15,
+          "driver_bpr_min": 0.1
+        },
+        "excluded_positions": [],
+        "streaks": {
+          "delta_limit_breach": 1,
+          "bpr_limit_breach": 0,
+          "short_strike_breach": 0,
+          "critical_dte_touch_breach": 0
+        }
+      },
       "dynamic_limits": {
         "risk_mode": "DEFENSIVE",
         "volatility_regime": "NORMAL",
@@ -542,6 +586,8 @@
           "delta_ratio": 0.32,
           "theta_ratio": -0.12,
           "gamma_ratio": 0.03,
+          "bpr_usd": 220,
+          "ivx_5d_change_pct": null,
           "profit_pct_of_max_profit": 0.12,
           "items": [
             {
@@ -656,6 +702,8 @@
           "delta_ratio": 0.18,
           "theta_ratio": -0.1,
           "gamma_ratio": 0.02,
+          "bpr_usd": 100,
+          "ivx_5d_change_pct": null,
           "profit_pct_of_max_profit": 0.5,
           "items": [
             {

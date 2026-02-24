@@ -2230,6 +2230,10 @@ function enrichPositionsWithLiveMoves(positions, quotesMap, metricsBySymbol, quo
       Number(position["days-to-expiration"] || position.days_to_expiration || 45);
     const metrics = metricsBySymbol.get(underlying) || null;
     const ivFraction = ivToFraction(metrics?.["implied-volatility-index"]);
+    const ivx5dChangePct = firstFinite(
+      metrics?.["implied-volatility-index-5-day-change"],
+      metrics?.implied_volatility_index_5_day_change
+    );
     const expectedMove = ivFraction ? underlyingPx * ivFraction * Math.sqrt(Math.max(1, dte) / 365) : null;
     const referencePxRaw =
       Number(position["average-daily-market-close-price"]) ||
@@ -2301,6 +2305,7 @@ function enrichPositionsWithLiveMoves(positions, quotesMap, metricsBySymbol, quo
       live_underlying_price: Number(underlyingPx.toFixed(4)),
       expected_move: expectedMove ? Number(expectedMove.toFixed(4)) : null,
       underlying_move_vs_expected: ratio !== null ? Number(ratio.toFixed(4)) : null,
+      ivx_5d_change_pct: ivx5dChangePct !== null ? Number(ivx5dChangePct.toFixed(2)) : null,
       delta: deltaExposure !== null ? Number(deltaExposure.toFixed(4)) : null,
       theta: thetaExposure !== null ? Number(thetaExposure.toFixed(4)) : null,
       gamma: gammaExposure !== null ? Number(gammaExposure.toFixed(6)) : null,

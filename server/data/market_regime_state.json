@@ -5,21 +5,21 @@
     "SPY_NEUTRAL_0": {
       "consecutive": 0,
       "first_seen_at": null,
-      "last_seen_at": "2026-02-23T18:03:19.523Z",
+      "last_seen_at": "2026-02-23T19:33:29.065Z",
       "last_alert_day": null,
       "last_alert_severity": null
     },
     "SPY_NEUTRAL_-1": {
       "consecutive": 0,
       "first_seen_at": null,
-      "last_seen_at": "2026-02-23T18:17:30.472Z",
+      "last_seen_at": "2026-02-24T21:38:54.869Z",
       "last_alert_day": null,
       "last_alert_severity": null
     },
     "SPY_NEUTRAL_1": {
       "consecutive": 0,
       "first_seen_at": null,
-      "last_seen_at": "2026-02-23T17:18:06.009Z",
+      "last_seen_at": "2026-02-24T21:51:52.562Z",
       "last_alert_day": null,
       "last_alert_severity": null
     }
