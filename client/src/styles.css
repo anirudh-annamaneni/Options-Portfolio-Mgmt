@@ -203,14 +203,6 @@ body {
   align-items: center;
 }
 
-.hero-action-count {
-  font-size: 12px;
-  color: rgba(207, 219, 234, 0.8);
-  border: 1px solid rgba(255, 255, 255, 0.15);
-  border-radius: 999px;
-  padding: 6px 10px;
-}
-
 .mode-pill {
   font-size: 12px;
   font-weight: 600;
@@ -268,20 +260,6 @@ body {
   gap: 6px;
   text-align: right;
   max-width: 280px;
-}
-
-.system-status-line {
-  margin: 6px 0 0;
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.system-status-line.ok {
-  color: #9df5d2;
-}
-
-.system-status-line.warn {
-  color: #ffd88c;
 }
 
 .market-context-inline {
@@ -1033,6 +1011,89 @@ body {
 
 .open-position-risk-banner.tone-red {
   border-color: rgba(214, 69, 69, 0.5);
+}
+
+.risk-checklist-panel {
+  display: grid;
+  gap: 10px;
+}
+
+.risk-checklist-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.risk-checklist-head h3 {
+  margin: 0;
+}
+
+.risk-checklist-list {
+  margin: 0;
+  padding-left: 0;
+  list-style: none;
+  display: grid;
+  gap: 8px;
+}
+
+.risk-checklist-item {
+  display: grid;
+  grid-template-columns: 26px 1fr;
+  gap: 10px;
+  align-items: flex-start;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 8px 10px;
+}
+
+.risk-checklist-index {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  font-weight: 700;
+  color: #cfe0ef;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.risk-checklist-content {
+  display: grid;
+  gap: 3px;
+}
+
+.risk-checklist-title {
+  margin: 0;
+  font-size: 14px;
+  color: #d9e6f3;
+}
+
+.risk-checklist-bullets {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 2px;
+}
+
+.risk-checklist-bullets li {
+  color: var(--muted);
+  line-height: 1.35;
+}
+
+.risk-checklist-item.severity-critical,
+.risk-checklist-item.severity-high {
+  border-left: 2px solid rgba(214, 69, 69, 0.65);
+}
+
+.risk-checklist-item.severity-medium {
+  border-left: 2px solid rgba(240, 180, 41, 0.65);
+}
+
+.risk-checklist-item.severity-low,
+.risk-checklist-item.severity-info {
+  border-left: 2px solid rgba(39, 217, 128, 0.55);
 }
 
 .empty-positions-card {

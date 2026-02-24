@@ -547,6 +547,7 @@ export default function App() {
   const [showRiskContextDetails, setShowRiskContextDetails] = useState(false);
   const [openGuardrailId, setOpenGuardrailId] = useState("");
   const [showGuardrailBreakdown, setShowGuardrailBreakdown] = useState(false);
+  const [showGuardrailsSection, setShowGuardrailsSection] = useState(false);
   const [showMaintenanceLane, setShowMaintenanceLane] = useState(false);
   const [showWatchPositions, setShowWatchPositions] = useState(false);
   const latestReportVersionRef = useRef(0);
@@ -990,15 +991,12 @@ export default function App() {
     .sort((a, b) => b.meter - a.meter)[0];
   const priorityQueue = portfolio.priority_queue || { act_now: [], prepare: [], maintain: [] };
   const isGreenPortfolio = portfolioStatus === "GREEN" && fetchState === "OK";
-  const systemBreakdown = riskPills.map((pill) => `${pill.label}: ${pill.value}`).join(" • ");
-  const systemsWithinPlan = riskPills.every((pill) => pill.tone === "good") && !isPartialFetch && !isFailedFetch;
   const noPositionsCleanState =
     !demoMode &&
     fetchState === "OK" &&
     !hasOpenPositions &&
     !hasTradingRestriction &&
     pendingCount === 0;
-  const systemOperational = noPositionsCleanState || systemsWithinPlan;
   const actNowCount = priorityQueue.act_now?.length || 0;
   const prepareCount = priorityQueue.prepare?.length || 0;
   const maintainCount = priorityQueue.maintain?.length || 0;
@@ -1126,6 +1124,52 @@ export default function App() {
     () => (showWatchPositions ? positionCards : positionCards.filter((row) => row.tier !== "GREEN")),
     [positionCards, showWatchPositions]
   );
+  const openPositionChecklistItems = useMemo(() => {
+    const severityRank = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3, INFO: 4 };
+    const rows = [
+      ...(priorityQueue?.act_now || []),
+      ...(priorityQueue?.prepare || []),
+    ];
+    const grouped = new Map();
+    rows.forEach((item, order) => {
+      const symbol = String(item?.symbol || "Portfolio").trim();
+      const issue = String(item?.rule_trigger || "").trim();
+      const next = String(item?.recommended_next_step || "Review").trim();
+      const severity = String(item?.severity_tier || "MEDIUM").toUpperCase();
+      if (!issue) return;
+      if (!grouped.has(symbol)) {
+        grouped.set(symbol, {
+          key: symbol,
+          symbol,
+          issues: [],
+          nextSteps: [],
+          severity,
+          order,
+        });
+      }
+      const bucket = grouped.get(symbol);
+      if (!bucket.issues.includes(issue)) bucket.issues.push(issue);
+      if (next && !bucket.nextSteps.includes(next)) bucket.nextSteps.push(next);
+      if ((severityRank[severity] ?? 99) < (severityRank[bucket.severity] ?? 99)) {
+        bucket.severity = severity;
+      }
+      if (order < bucket.order) bucket.order = order;
+    });
+    return [...grouped.values()]
+      .map((item) => ({
+        ...item,
+        issueSummary: item.issues.join(" • "),
+        nextSummary: item.nextSteps.join(" • "),
+      }))
+      .sort((a, b) => {
+        const severityDiff = (severityRank[a.severity] ?? 99) - (severityRank[b.severity] ?? 99);
+        if (severityDiff !== 0) return severityDiff;
+        const symbolDiff = a.symbol.localeCompare(b.symbol);
+        if (symbolDiff !== 0) return symbolDiff;
+        return a.order - b.order;
+      })
+      .slice(0, 12);
+  }, [priorityQueue?.act_now, priorityQueue?.prepare]);
   const breadthSummary = breadthData?.summary || {};
   const breadthTiles = Array.isArray(breadthData?.tiles) ? breadthData.tiles : [];
   const breadthGroups = useMemo(() => {
@@ -1315,6 +1359,17 @@ export default function App() {
             <span className="knob" />
           </button>
         </label>
+        <label className="demo-toggle" title="Show or hide Daily Guardrails panel">
+          <span>Daily Guardrails</span>
+          <button
+            type="button"
+            className={`demo-switch ${showGuardrailsSection ? "on" : "off"}`}
+            aria-pressed={showGuardrailsSection}
+            onClick={() => setShowGuardrailsSection((prev) => !prev)}
+          >
+            <span className="knob" />
+          </button>
+        </label>
         <label className="demo-toggle" title="Switch between deterministic demo payload and live broker data">
           <span>Demo Data</span>
           <button
@@ -1365,15 +1420,8 @@ export default function App() {
           <div className="hero-status-row">
             <StatusBadge status={portfolioStatus} label="Portfolio rules" />
             <StatusBadge status={openPositionsStatus} label="Open positions" />
-            <span className="hero-action-count">Action items: {openPositionsActionQueueCount}</span>
             {demoMode ? <span className="demo-badge">DEMO MODE</span> : null}
           </div>
-          <p
-            className={`system-status-line ${systemOperational ? "ok" : "warn"}`}
-            title={systemBreakdown}
-          >
-            {systemOperational ? "System Status: Operational" : "System Status: Review required"}
-          </p>
           {!isGreenPortfolio ? (
             <>
               <div className="micro-grid">
@@ -2019,9 +2067,7 @@ export default function App() {
             <section className={`panel open-position-risk-banner tone-${openPositionsStatus.toLowerCase()}`}>
               <div className="open-position-risk-top">
                 <h2>Open Position Risk: {openPositionsStatus}</h2>
-                <span className="metric-helper">
-                  Action items: {openPositionsActionQueueCount}
-                </span>
+                <span className="metric-helper">Action items: {openPositionsActionQueueCount}</span>
               </div>
               <p className="metric-helper">
                 {openPositionsStatus === "RED" && openPositionsActionQueueCount <= 2
@@ -2040,6 +2086,44 @@ export default function App() {
               >
                 {showWatchPositions ? "Hide watch items" : "Show watch items"}
               </button>
+            </section>
+          ) : null}
+
+          {hasOpenPositions ? (
+            <section className="panel risk-checklist-panel">
+              <div className="risk-checklist-head">
+                <h3>Risk Action Checklist</h3>
+                <span className="metric-helper">
+                  {openPositionChecklistItems.length} item{openPositionChecklistItems.length === 1 ? "" : "s"}
+                </span>
+              </div>
+              {openPositionChecklistItems.length ? (
+                <ol className="risk-checklist-list">
+                  {openPositionChecklistItems.map((item, index) => (
+                    <li key={item.key} className={`risk-checklist-item severity-${item.severity.toLowerCase()}`}>
+                      <span className="risk-checklist-index">{index + 1}</span>
+                      <div className="risk-checklist-content">
+                        <p className="risk-checklist-title">
+                          <strong>{item.symbol}</strong> - {item.issues.length} issue{item.issues.length === 1 ? "" : "s"}
+                        </p>
+                        <ul className="risk-checklist-bullets">
+                          {item.issues.map((issue) => (
+                            <li key={`${item.key}-issue-${issue}`}>{issue}</li>
+                          ))}
+                        </ul>
+                        <p className="metric-helper">Next steps</p>
+                        <ul className="risk-checklist-bullets">
+                          {(item.nextSteps.length ? item.nextSteps : ["Review"]).map((step) => (
+                            <li key={`${item.key}-next-${step}`}>{step}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+              ) : (
+                <p className="metric-helper">No actionable issues detected for open positions.</p>
+              )}
             </section>
           ) : null}
 
@@ -2186,6 +2270,7 @@ export default function App() {
             ) : null}
           </section>
 
+          {showGuardrailsSection ? (
           <section className="panel guardrails-panel">
             <div className="guardrails-head">
               <div>
@@ -2292,6 +2377,7 @@ export default function App() {
             </p>
             {data?.guardrails_note ? <p className="guardrail-calm">{data.guardrails_note}</p> : null}
           </section>
+          ) : null}
 
           {showFullRiskContextLayer ? (
             <section className="panel risk-context-panel">
