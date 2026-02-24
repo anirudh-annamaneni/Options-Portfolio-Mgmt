@@ -180,6 +180,15 @@ function summarizeError(errorText, max = 180) {
   return `${text.slice(0, max - 1)}…`;
 }
 
+function splitChecklistText(value) {
+  const text = String(value || "").replace(/\s+/g, " ").trim();
+  if (!text) return [];
+  return text
+    .split(/\s*[•]\s*|\s*;\s*/g)
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
 function barPct(value, cap) {
   if (!Number.isFinite(value) || !Number.isFinite(cap) || cap <= 0) return 0;
   return Math.max(0, Math.min(100, (value / cap) * 100));
@@ -1024,20 +1033,6 @@ export default function App() {
       }, 0),
     [tickers]
   );
-  const openPositionsRiskScore = toFinite(
-    portfolio.metrics?.open_positions_prs ??
-    portfolio.metrics?.open_positions_risk_score
-  );
-  const openPositionsRiskDelta = toFinite(portfolio.metrics?.open_positions_prs_delta);
-  const openPositionsRiskDrivers = Array.isArray(portfolio.metrics?.open_positions_top_drivers)
-    ? portfolio.metrics.open_positions_top_drivers.slice(0, 3)
-    : [];
-  const openPositionsActionQueueCount = Math.max(
-    0,
-    Number.isFinite(Number(portfolio.metrics?.open_positions_action_queue_count))
-      ? Number(portfolio.metrics.open_positions_action_queue_count)
-      : 0
-  );
   const openPositionsStatusFromReport = String(
     portfolio.metrics?.open_positions_state || portfolio.metrics?.open_positions_risk_state || ""
   ).toUpperCase();
@@ -1124,7 +1119,7 @@ export default function App() {
     () => (showWatchPositions ? positionCards : positionCards.filter((row) => row.tier !== "GREEN")),
     [positionCards, showWatchPositions]
   );
-  const openPositionChecklistItems = useMemo(() => {
+  const checklistBuckets = useMemo(() => {
     const severityRank = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3, INFO: 4 };
     const rows = [
       ...(priorityQueue?.act_now || []),
@@ -1148,14 +1143,18 @@ export default function App() {
         });
       }
       const bucket = grouped.get(symbol);
-      if (!bucket.issues.includes(issue)) bucket.issues.push(issue);
-      if (next && !bucket.nextSteps.includes(next)) bucket.nextSteps.push(next);
+      splitChecklistText(issue).forEach((issuePart) => {
+        if (!bucket.issues.includes(issuePart)) bucket.issues.push(issuePart);
+      });
+      splitChecklistText(next).forEach((nextPart) => {
+        if (!bucket.nextSteps.includes(nextPart)) bucket.nextSteps.push(nextPart);
+      });
       if ((severityRank[severity] ?? 99) < (severityRank[bucket.severity] ?? 99)) {
         bucket.severity = severity;
       }
       if (order < bucket.order) bucket.order = order;
     });
-    return [...grouped.values()]
+    const allItems = [...grouped.values()]
       .map((item) => ({
         ...item,
         issueSummary: item.issues.join(" • "),
@@ -1169,7 +1168,20 @@ export default function App() {
         return a.order - b.order;
       })
       .slice(0, 12);
+    const portfolioItems = allItems.filter((item) => item.symbol.toUpperCase() === "PORTFOLIO");
+    const positionItems = allItems.filter((item) => item.symbol.toUpperCase() !== "PORTFOLIO");
+    return { positionItems, portfolioItems };
   }, [priorityQueue?.act_now, priorityQueue?.prepare]);
+  const positionChecklistBySymbol = useMemo(() => {
+    const map = new Map();
+    (checklistBuckets.positionItems || []).forEach((item) => {
+      const key = String(item.symbol || "").toUpperCase();
+      if (!key) return;
+      map.set(key, item);
+    });
+    return map;
+  }, [checklistBuckets.positionItems]);
+  const portfolioChecklistItems = checklistBuckets.portfolioItems;
   const breadthSummary = breadthData?.summary || {};
   const breadthTiles = Array.isArray(breadthData?.tiles) ? breadthData.tiles : [];
   const breadthGroups = useMemo(() => {
@@ -2064,21 +2076,7 @@ export default function App() {
           ) : null}
 
           {hasOpenPositions ? (
-            <section className={`panel open-position-risk-banner tone-${openPositionsStatus.toLowerCase()}`}>
-              <div className="open-position-risk-top">
-                <h2>Open Position Risk: {openPositionsStatus}</h2>
-                <span className="metric-helper">Action items: {openPositionsActionQueueCount}</span>
-              </div>
-              <p className="metric-helper">
-                {openPositionsStatus === "RED" && openPositionsActionQueueCount <= 2
-                  ? `Portfolio breach detected. ${openPositionsActionQueueCount} action${openPositionsActionQueueCount === 1 ? "" : "s"} recommended.`
-                  : `Score ${openPositionsRiskScore === null ? "N/A" : openPositionsRiskScore.toFixed(1)}${openPositionsRiskDelta === null ? "" : ` (${openPositionsRiskDelta >= 0 ? "+" : ""}${openPositionsRiskDelta.toFixed(1)} vs prev day)`}`}
-              </p>
-              {openPositionsRiskDrivers.length ? (
-                <p className="metric-helper">
-                  Drivers: {openPositionsRiskDrivers.join(" • ")}
-                </p>
-              ) : null}
+            <div className="watch-items-row">
               <button
                 type="button"
                 className="link-button watch-toggle"
@@ -2086,45 +2084,7 @@ export default function App() {
               >
                 {showWatchPositions ? "Hide watch items" : "Show watch items"}
               </button>
-            </section>
-          ) : null}
-
-          {hasOpenPositions ? (
-            <section className="panel risk-checklist-panel">
-              <div className="risk-checklist-head">
-                <h3>Risk Action Checklist</h3>
-                <span className="metric-helper">
-                  {openPositionChecklistItems.length} item{openPositionChecklistItems.length === 1 ? "" : "s"}
-                </span>
-              </div>
-              {openPositionChecklistItems.length ? (
-                <ol className="risk-checklist-list">
-                  {openPositionChecklistItems.map((item, index) => (
-                    <li key={item.key} className={`risk-checklist-item severity-${item.severity.toLowerCase()}`}>
-                      <span className="risk-checklist-index">{index + 1}</span>
-                      <div className="risk-checklist-content">
-                        <p className="risk-checklist-title">
-                          <strong>{item.symbol}</strong> - {item.issues.length} issue{item.issues.length === 1 ? "" : "s"}
-                        </p>
-                        <ul className="risk-checklist-bullets">
-                          {item.issues.map((issue) => (
-                            <li key={`${item.key}-issue-${issue}`}>{issue}</li>
-                          ))}
-                        </ul>
-                        <p className="metric-helper">Next steps</p>
-                        <ul className="risk-checklist-bullets">
-                          {(item.nextSteps.length ? item.nextSteps : ["Review"]).map((step) => (
-                            <li key={`${item.key}-next-${step}`}>{step}</li>
-                          ))}
-                        </ul>
-                      </div>
-                    </li>
-                  ))}
-                </ol>
-              ) : (
-                <p className="metric-helper">No actionable issues detected for open positions.</p>
-              )}
-            </section>
+            </div>
           ) : null}
 
           <section className="snapshot-grid">
@@ -2145,6 +2105,9 @@ export default function App() {
                 const positionBpr = toFinite(p.bpr_usd) ?? toFinite(ticker.ticker_bpr_usd);
                 const contractSymbol = String(p.contract_symbol || "").trim();
                 const dteBadge = Number.isFinite(dte) ? `${dte} DTE` : "DTE N/A";
+                const actionBundle = positionChecklistBySymbol.get(String(ticker.symbol || "").toUpperCase()) || null;
+                const issueBullets = actionBundle?.issues || [];
+                const nextBullets = actionBundle?.nextSteps?.length ? actionBundle.nextSteps : [];
 
                 return (
                   <article key={ticker.symbol} className={`panel snapshot-card snapshot-tier-${tier.toLowerCase()}`}>
@@ -2166,7 +2129,7 @@ export default function App() {
                       <span>Shock {ivx5d === null ? "N/A" : `${ivx5d >= 0 ? "+" : ""}${ivx5d.toFixed(1)}%`}</span>
                     </div>
 
-                    <details className="risk-snapshot-details compact">
+                    <details className="risk-snapshot-details compact" open={tier === "RED" ? true : undefined}>
                       <summary>Details</summary>
                       <div className="risk-snapshot-grid">
                         <span>Position Δ: {deltaExposure === null ? "N/A" : fmtSigned(deltaExposure, 1)}</span>
@@ -2176,6 +2139,26 @@ export default function App() {
                         <span>DTE: {Number.isFinite(dte) ? dte : "N/A"}</span>
                         {contractSymbol ? <span>Contract: {contractSymbol.replace(/\s+/g, "")}</span> : null}
                       </div>
+                      {issueBullets.length ? (
+                        <div className="position-actions-block">
+                          <p className="metric-helper"><strong>Actions</strong></p>
+                          <ul className="risk-checklist-bullets">
+                            {issueBullets.map((issue) => (
+                              <li key={`${ticker.symbol}-issue-${issue}`}>{issue}</li>
+                            ))}
+                          </ul>
+                          {nextBullets.length ? (
+                            <>
+                              <p className="metric-helper">Next steps</p>
+                              <ul className="risk-checklist-bullets">
+                                {nextBullets.map((step) => (
+                                  <li key={`${ticker.symbol}-next-${step}`}>{step}</li>
+                                ))}
+                              </ul>
+                            </>
+                          ) : null}
+                        </div>
+                      ) : null}
                     </details>
                   </article>
                 );
@@ -2316,6 +2299,26 @@ export default function App() {
                 <span><strong>Volatility Regime:</strong> {volatilityRegimeDisplay}</span>
               </div>
             )}
+
+            {!flatGuardrailsMode && portfolioChecklistItems.length ? (
+              <div className="guardrail-portfolio-actions">
+                <p className="metric-helper"><strong>Portfolio Actions</strong></p>
+                <ul className="risk-checklist-bullets">
+                  {portfolioChecklistItems.flatMap((item) => item.issues).map((issue) => (
+                    <li key={`portfolio-issue-${issue}`}>{issue}</li>
+                  ))}
+                </ul>
+                <p className="metric-helper">Next steps</p>
+                <ul className="risk-checklist-bullets">
+                  {portfolioChecklistItems
+                    .flatMap((item) => item.nextSteps)
+                    .filter((value, index, arr) => arr.indexOf(value) === index)
+                    .map((step) => (
+                      <li key={`portfolio-next-${step}`}>{step}</li>
+                    ))}
+                </ul>
+              </div>
+            ) : null}
 
             {guardrails.length && !flatGuardrailsMode && (showGuardrailBreakdown || !guardrailsClean) ? (
               <div className="guardrails-list">
