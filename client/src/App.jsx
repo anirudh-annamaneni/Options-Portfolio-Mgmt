@@ -1119,6 +1119,10 @@ export default function App() {
     () => (showWatchPositions ? positionCards : positionCards.filter((row) => row.tier !== "GREEN")),
     [positionCards, showWatchPositions]
   );
+  const allOpenPositionsGreen = useMemo(
+    () => hasOpenPositions && positionCards.length > 0 && positionCards.every((row) => row.tier === "GREEN"),
+    [hasOpenPositions, positionCards]
+  );
   const checklistBuckets = useMemo(() => {
     const severityRank = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3, INFO: 4 };
     const rows = [
@@ -2082,14 +2086,30 @@ export default function App() {
                 className="link-button watch-toggle"
                 onClick={() => setShowWatchPositions((v) => !v)}
               >
-                {showWatchPositions ? "Hide watch items" : "Show watch items"}
+                {showWatchPositions ? "Hide all open positions" : "Show all open positions"}
               </button>
             </div>
           ) : null}
 
           <section className="snapshot-grid">
             {hasOpenPositions ? (
-              displayedPositionCards.length ? (
+              allOpenPositionsGreen ? (
+                <article className="panel positions-all-green-card">
+                  <h3>All open positions within plan</h3>
+                  <p className="metric-helper">All criteria are currently met.</p>
+                  <ul className="positions-all-green-list">
+                    {positionCards.map(({ ticker, position: p }) => (
+                      <li key={`all-green-${ticker.symbol}`}>
+                        <span className="ok-mark">✔</span>
+                        <span className="symbol">{ticker.symbol}</span>
+                        <span className="metric-helper">
+                          {optionPositionLabel(p)} • {Number.isFinite(Number(p?.dte)) ? `${Number(p.dte)} DTE` : "DTE N/A"}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </article>
+              ) : displayedPositionCards.length ? (
                 displayedPositionCards.map(({ ticker, position: p, tier }) => {
                 const shortDelta = Number(p.short_strike_abs_delta_max || 0);
                 const touch = Number(p.touch_probability || 0);
@@ -2097,13 +2117,21 @@ export default function App() {
                 const deltaExposure = toFinite(p.delta_exposure ?? p.delta);
                 const thetaExposure = toFinite(p.theta_exposure ?? p.theta);
                 const gammaExposure = toFinite(p.gamma_exposure ?? p.gamma);
-                const ivx5d = toFinite(p.ivx_5d_change_pct);
                 const strategyLabel = optionPositionLabel(p);
                 const strikeLabel = String(p.strategy_strike_label || "").trim()
                   || (toFinite(p.strike) === null ? "" : `$${toFinite(p.strike).toFixed(toFinite(p.strike) >= 100 ? 0 : 2)}`);
                 const statusText = tier === "RED" ? "ADJUST NOW" : tier === "YELLOW" ? "PREPARE" : "ON PLAN";
-                const positionBpr = toFinite(p.bpr_usd) ?? toFinite(ticker.ticker_bpr_usd);
+                const positionBprRaw = toFinite(p.bpr_usd);
+                const tickerBprRaw = toFinite(ticker.ticker_bpr_usd);
+                const positionBpr =
+                  positionBprRaw !== null && positionBprRaw > 0
+                    ? positionBprRaw
+                    : tickerBprRaw;
+                const positionBprPct = toFinite(p.bpr_pct_of_option_bp_used ?? ticker.ticker_bpr_pct_of_option_bp_used);
                 const contractSymbol = String(p.contract_symbol || "").trim();
+                const contractLabel = contractSymbol
+                  ? contractSymbol.replace(/\s+/g, " ").replace(/(\d+)legs\b/gi, "$1 legs").trim()
+                  : "";
                 const dteBadge = Number.isFinite(dte) ? `${dte} DTE` : "DTE N/A";
                 const actionBundle = positionChecklistBySymbol.get(String(ticker.symbol || "").toUpperCase()) || null;
                 const issueBullets = actionBundle?.issues || [];
@@ -2125,8 +2153,11 @@ export default function App() {
                     <div className="snapshot-kpi-row">
                       <span>Δ {shortDelta.toFixed(2)}</span>
                       <span>Touch {fmtPct(touch)}</span>
-                      <span>BPR {positionBpr === null ? "N/A" : fmtUsd(positionBpr)}</span>
-                      <span>Shock {ivx5d === null ? "N/A" : `${ivx5d >= 0 ? "+" : ""}${ivx5d.toFixed(1)}%`}</span>
+                      <span>
+                        BPR {positionBpr === null
+                          ? "N/A"
+                          : `${fmtUsd(positionBpr)}${positionBprPct === null ? "" : ` (${fmtPct(positionBprPct)})`}`}
+                      </span>
                     </div>
 
                     <details className="risk-snapshot-details compact" open={tier === "RED" ? true : undefined}>
@@ -2137,7 +2168,7 @@ export default function App() {
                         <span>Gamma: {gammaExposure === null ? "N/A" : fmtSigned(gammaExposure, 3)}</span>
                         <span>Gamma Risk: {gammaLevel(p)}</span>
                         <span>DTE: {Number.isFinite(dte) ? dte : "N/A"}</span>
-                        {contractSymbol ? <span>Contract: {contractSymbol.replace(/\s+/g, "")}</span> : null}
+                        {contractLabel ? <span>Contract: {contractLabel}</span> : null}
                       </div>
                       {issueBullets.length ? (
                         <div className="position-actions-block">
@@ -2166,7 +2197,7 @@ export default function App() {
               ) : (
                 <article className="panel empty-positions-card">
                   <h3>No action-tier position alerts</h3>
-                  <p>Open positions are currently watch-only. Toggle “Show watch items” to view minor signals.</p>
+                  <p>Open positions are currently watch-only. Toggle “Show all open positions” to view minor signals.</p>
                 </article>
               )
             ) : (

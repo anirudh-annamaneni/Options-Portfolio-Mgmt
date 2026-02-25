@@ -1118,6 +1118,46 @@ body {
   gap: 4px;
 }
 
+.positions-all-green-card {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 8px;
+  border-color: rgba(39, 217, 128, 0.45);
+  background: linear-gradient(155deg, rgba(39, 217, 128, 0.06), rgba(255, 255, 255, 0)), var(--card);
+}
+
+.positions-all-green-card h3 {
+  margin: 0;
+}
+
+.positions-all-green-list {
+  margin: 0;
+  padding-left: 0;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+}
+
+.positions-all-green-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid rgba(39, 217, 128, 0.25);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+
+.positions-all-green-list .ok-mark {
+  color: #8cf0c2;
+  font-weight: 700;
+}
+
+.positions-all-green-list .symbol {
+  min-width: 64px;
+  font-weight: 700;
+  color: #d7f1e2;
+}
+
 .empty-positions-card {
   grid-column: 1 / -1;
   min-height: 220px;
@@ -1363,7 +1403,7 @@ body {
 .snapshot-kpi-row {
   margin-top: 8px;
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
   font-size: 13px;
   color: #d4e1ee;

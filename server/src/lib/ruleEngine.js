@@ -796,13 +796,19 @@ function underlyingSymbol(position) {
 }
 
 function calcPositionBpr(position) {
-  const direct =
-    position["maintenance-requirement"] ||
-    position["initial-requirement"] ||
-    position["buying-power-effect"] ||
-    position.buying_power_effect ||
-    position.maintenance_requirement;
-  if (direct !== undefined && direct !== null && direct !== "") return Math.abs(asNumber(direct));
+  const direct = firstFiniteNumber(
+    position.bpr_usd,
+    position["bpr-usd"],
+    position["maintenance-requirement"],
+    position.maintenance_requirement,
+    position["initial-requirement"],
+    position.initial_requirement,
+    position["margin-requirement"],
+    position.margin_requirement,
+    position["buying-power"],
+    position.buying_power
+  );
+  if (direct !== null) return Math.abs(asNumber(direct));
 
   const qty = Math.abs(asNumber(position.quantity, 0));
   const mark = Math.abs(asNumber(position["mark-price"] ?? position.mark_price ?? position["last-price"], 0));

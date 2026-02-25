@@ -1893,6 +1893,112 @@ function buildPositionIndex(positions) {
   return map;
 }
 
+function buildMarginUsageBySymbol(marginReport) {
+  const groups = Array.isArray(marginReport?.groups) ? marginReport.groups : [];
+  const bySymbol = new Map();
+  for (const group of groups) {
+    const symbol = String(
+      group?.["underlying-symbol"] ||
+      group?.underlying_symbol ||
+      group?.code ||
+      group?.description ||
+      ""
+    ).toUpperCase().trim();
+    if (!symbol) continue;
+    const marginRequirement = firstFinite(group?.["margin-requirement"], group?.margin_requirement);
+    const buyingPower = firstFinite(group?.["buying-power"], group?.buying_power);
+    const existing = bySymbol.get(symbol) || {
+      symbol,
+      margin_requirement_usd: 0,
+      buying_power_usd: 0,
+    };
+    if (Number.isFinite(marginRequirement)) {
+      existing.margin_requirement_usd += Math.abs(marginRequirement);
+    }
+    if (Number.isFinite(buyingPower)) {
+      existing.buying_power_usd += Math.abs(buyingPower);
+    }
+    bySymbol.set(symbol, existing);
+  }
+  const summedMarginRequirement = [...bySymbol.values()].reduce(
+    (sum, row) => sum + (Number.isFinite(row.margin_requirement_usd) ? row.margin_requirement_usd : 0),
+    0
+  );
+  const summedBuyingPower = [...bySymbol.values()].reduce(
+    (sum, row) => sum + (Number.isFinite(row.buying_power_usd) ? row.buying_power_usd : 0),
+    0
+  );
+  return {
+    bySymbol,
+    total_margin_requirement_usd: firstFinite(
+      marginReport?.["margin-requirement"],
+      marginReport?.margin_requirement,
+      summedMarginRequirement
+    ),
+    total_buying_power_usd: firstFinite(summedBuyingPower),
+  };
+}
+
+function applyMarginUsageToReport(report, marginReport) {
+  if (!report || !marginReport) return;
+  const usage = buildMarginUsageBySymbol(marginReport);
+  if (!usage.bySymbol.size) return;
+
+  const optionBpUsed = firstFinite(
+    report?.account?.option_bp_used_usd,
+    report?.account?.bpr_used_usd,
+    usage.total_margin_requirement_usd,
+    usage.total_buying_power_usd
+  );
+  if (Number.isFinite(optionBpUsed)) {
+    report.account.option_bp_used_usd = Number(optionBpUsed.toFixed(2));
+  }
+  const denominator =
+    Number.isFinite(optionBpUsed) && optionBpUsed > 0
+      ? optionBpUsed
+      : Number.isFinite(usage.total_margin_requirement_usd) && usage.total_margin_requirement_usd > 0
+        ? usage.total_margin_requirement_usd
+        : Number.isFinite(usage.total_buying_power_usd) && usage.total_buying_power_usd > 0
+          ? usage.total_buying_power_usd
+          : null;
+
+  for (const ticker of report?.tickers || []) {
+    const symbol = String(ticker?.symbol || "").toUpperCase().trim();
+    if (!symbol) continue;
+    const symbolUsage = usage.bySymbol.get(symbol);
+    if (!symbolUsage) continue;
+
+    const tickerBprUsd = firstFinite(
+      symbolUsage.buying_power_usd,
+      symbolUsage.margin_requirement_usd,
+      ticker?.ticker_bpr_usd
+    );
+    const tickerBprPct =
+      Number.isFinite(denominator) && denominator > 0 && Number.isFinite(tickerBprUsd)
+        ? tickerBprUsd / denominator
+        : null;
+
+    if (Number.isFinite(tickerBprUsd)) {
+      ticker.ticker_bpr_usd = Number(tickerBprUsd.toFixed(2));
+      ticker.ticker_buying_power_usd = Number(symbolUsage.buying_power_usd.toFixed(2));
+      ticker.ticker_margin_requirement_usd = Number(symbolUsage.margin_requirement_usd.toFixed(2));
+    }
+    if (Number.isFinite(tickerBprPct)) {
+      ticker.ticker_bpr_pct_of_option_bp_used = Number(tickerBprPct.toFixed(4));
+    }
+    for (const position of ticker?.positions || []) {
+      if (Number.isFinite(tickerBprUsd)) {
+        position.bpr_usd = Number(tickerBprUsd.toFixed(2));
+        position.buying_power_usd = Number(symbolUsage.buying_power_usd.toFixed(2));
+        position.margin_requirement_usd = Number(symbolUsage.margin_requirement_usd.toFixed(2));
+      }
+      if (Number.isFinite(tickerBprPct)) {
+        position.bpr_pct_of_option_bp_used = Number(tickerBprPct.toFixed(4));
+      }
+    }
+  }
+}
+
 async function buildEventsBySymbol(client, symbols, metricsBySymbol = new Map(), sessionCalendar = null) {
   const out = new Map();
   await Promise.all(
@@ -2754,6 +2860,7 @@ async function computeLiveReport() {
     balances["used-derivative-buying-power"],
     balances.used_derivative_buying_power
   );
+  applyMarginUsageToReport(report, marginReport);
   report.account_resolution = accountResolution;
   report.errors = [
     ...(Array.isArray(report.errors) ? report.errors : []),
