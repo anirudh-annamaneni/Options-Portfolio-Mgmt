@@ -410,7 +410,10 @@ function combineTickerPositionsByExpiry(positions = []) {
       .filter((v) => v !== null)
       .sort((a, b) => a - b);
     const strikeParts = [];
-    if (shortPutStrikes.length) strikeParts.push(`$${shortPutStrikes[0].toFixed(shortPutStrikes[0] >= 100 ? 0 : 2)}P`);
+    if (shortPutStrikes.length) {
+      const putStrike = shortPutStrikes[shortPutStrikes.length - 1];
+      strikeParts.push(`$${putStrike.toFixed(putStrike >= 100 ? 0 : 2)}P`);
+    }
     if (shortCallStrikes.length) strikeParts.push(`$${shortCallStrikes[0].toFixed(shortCallStrikes[0] >= 100 ? 0 : 2)}C`);
     const strategyStrikeLabel = strikeParts.join(" / ");
 
@@ -1510,7 +1513,7 @@ export default function App() {
             Last updated: {fmtClock(lastUpdatedAt)}
           </p>
           <div className="hero-status-row">
-            <StatusBadge status={portfolioStatus} label="Portfolio rules" />
+            {showGuardrailsSection ? <StatusBadge status={portfolioStatus} label="Portfolio rules" /> : null}
             <StatusBadge status={openPositionsStatus} label="Open positions" />
             {demoMode ? <span className="demo-badge">DEMO MODE</span> : null}
           </div>
@@ -2196,7 +2199,7 @@ export default function App() {
                 const strategyLabel = optionPositionLabel(p);
                 const strikeLabel = String(p.strategy_strike_label || "").trim()
                   || (toFinite(p.strike) === null ? "" : `$${toFinite(p.strike).toFixed(toFinite(p.strike) >= 100 ? 0 : 2)}`);
-                const statusText = tier === "RED" ? "ADJUST NOW" : tier === "YELLOW" ? "PREPARE" : "ON PLAN";
+                const statusText = tier === "RED" ? "ADJUST NOW" : tier === "YELLOW" ? "MONITOR" : "ON PLAN";
                 const positionBprRaw = toFinite(p.bpr_usd);
                 const tickerBprRaw = toFinite(ticker.ticker_bpr_usd);
                 const positionBpr =

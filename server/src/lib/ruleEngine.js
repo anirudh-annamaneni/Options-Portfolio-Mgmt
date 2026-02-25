@@ -78,6 +78,17 @@ const OPEN_POSITIONS_DRIVER_DELTA_MIN = clamp(asNumber(process.env.OPEN_POSITION
 const OPEN_POSITIONS_DRIVER_BPR_MIN = clamp(asNumber(process.env.OPEN_POSITIONS_DRIVER_BPR_MIN, 0.1), 0, 1);
 const OPEN_POSITIONS_ACCEL_PROMOTE_YELLOW = asNumber(process.env.OPEN_POSITIONS_ACCEL_PROMOTE_YELLOW, 3);
 const OPEN_POSITIONS_MIN_ACTIONS_FOR_RED = Math.max(1, Math.floor(asNumber(process.env.OPEN_POSITIONS_MIN_ACTIONS_FOR_RED, 1)));
+const EARNINGS_PREPARE_MAX_DAYS = Math.max(0, Math.floor(asNumber(process.env.EARNINGS_PREPARE_MAX_DAYS, 10)));
+const EARNINGS_ACT_NOW_MAX_DAYS = Math.max(0, Math.floor(asNumber(process.env.EARNINGS_ACT_NOW_MAX_DAYS, 3)));
+const EARNINGS_MIN_IMPACT_BPR_PCT = clamp(asNumber(process.env.EARNINGS_MIN_IMPACT_BPR_PCT, 0.01), 0, 1);
+const EARNINGS_MIN_IMPACT_TOUCH_PCT = clamp(asNumber(process.env.EARNINGS_MIN_IMPACT_TOUCH_PCT, 0.35), 0, 1);
+const EARNINGS_MIN_IMPACT_DELTA_ABS = Math.max(0, asNumber(process.env.EARNINGS_MIN_IMPACT_DELTA_ABS, 10));
+const EARNINGS_PREPARE_BPR_PCT = clamp(asNumber(process.env.EARNINGS_PREPARE_BPR_PCT, 0.02), 0, 1);
+const EARNINGS_PREPARE_TOUCH_PCT = clamp(asNumber(process.env.EARNINGS_PREPARE_TOUCH_PCT, 0.35), 0, 1);
+const EARNINGS_PREPARE_DELTA_ABS = Math.max(0, asNumber(process.env.EARNINGS_PREPARE_DELTA_ABS, 10));
+const EARNINGS_ACT_NOW_BPR_PCT = clamp(asNumber(process.env.EARNINGS_ACT_NOW_BPR_PCT, 0.04), 0, 1);
+const EARNINGS_ACT_NOW_TOUCH_PCT = clamp(asNumber(process.env.EARNINGS_ACT_NOW_TOUCH_PCT, 0.45), 0, 1);
+const EARNINGS_ACT_NOW_DELTA_ABS = Math.max(0, asNumber(process.env.EARNINGS_ACT_NOW_DELTA_ABS, 20));
 
 function getEngineStatePath() {
   const custom = process.env.OPM_ENGINE_STATE_PATH;
@@ -995,6 +1006,40 @@ function containsAnyRollAction(actions = []) {
   return actions.some((a) => String(a || "").toLowerCase().includes("roll"));
 }
 
+function earningsGammaTier(metrics) {
+  const dte = asNumber(metrics?.dte, 999);
+  const touch = asNumber(metrics?.touch_probability, 0);
+  if (dte <= 21 || touch >= 0.65) return "HIGH";
+  if (dte <= 30 || touch >= 0.55) return "MODERATE";
+  return "LOW";
+}
+
+function toEarningsFyiItem(item) {
+  return {
+    ...item,
+    group: "INFO",
+    tier: "WATCH",
+    severity_tier: "LOW",
+    time_sensitivity: "THIS_WEEK",
+    ui_lane: "MAINTAIN",
+    blocks_portfolio_green: false,
+    default_visibility: "hidden",
+    message: `${item.message} FYI only: exposure is below earnings action threshold.`,
+  };
+}
+
+function toEarningsPrepareItem(item) {
+  return {
+    ...item,
+    tier: "PREPARE",
+    severity_tier: "MEDIUM",
+    time_sensitivity: "TODAY",
+    ui_lane: "PREPARE",
+    blocks_portfolio_green: false,
+    message: `${item.message} Intentional earnings hold: downgraded to monitor/plan.`,
+  };
+}
+
 function applyPanicSuppression(items, metrics) {
   const gammaRuleIds = new Set(["R_POSITION_TOUCH_CONTEXTUAL", "R_SHORT_DELTA_ACT_NOW"]);
   let out = [...items];
@@ -1038,6 +1083,82 @@ function applyPanicSuppression(items, metrics) {
         blocks_portfolio_green: false,
         message: `${item.message} Loss-panic filter: monitor only.`,
       };
+    });
+  }
+
+  const earningsRules = new Set(["R_EARNINGS_ACT_NOW", "R_EARNINGS_BEFORE_EXPIRY_PREPARE"]);
+  const hasEarningsBeforeExpiry = Boolean(metrics?.has_earnings_before_expiry);
+  const daysToEarnings = asNumber(metrics?.days_to_earnings, Number.POSITIVE_INFINITY);
+  if (hasEarningsBeforeExpiry && Number.isFinite(daysToEarnings)) {
+    const dte = asNumber(metrics?.dte, 999);
+    const touch = asNumber(metrics?.touch_probability, 0);
+    const absPositionDelta = Math.abs(asNumber(metrics?.position_delta, 0));
+    const bprPctNetLiq = asNumber(metrics?.position_bpr_pct_netliq, 0);
+    const gammaTier = earningsGammaTier(metrics);
+    const intentionalEarnings = Boolean(metrics?.is_earnings_intentional);
+
+    const minImpact =
+      bprPctNetLiq >= EARNINGS_MIN_IMPACT_BPR_PCT ||
+      absPositionDelta >= EARNINGS_MIN_IMPACT_DELTA_ABS ||
+      touch >= EARNINGS_MIN_IMPACT_TOUCH_PCT;
+
+    const prepareRiskContext =
+      bprPctNetLiq >= EARNINGS_PREPARE_BPR_PCT ||
+      touch >= EARNINGS_PREPARE_TOUCH_PCT ||
+      absPositionDelta >= EARNINGS_PREPARE_DELTA_ABS ||
+      gammaTier === "HIGH" ||
+      gammaTier === "MODERATE" ||
+      dte <= 21;
+
+    const actNowRiskContext =
+      touch >= EARNINGS_ACT_NOW_TOUCH_PCT ||
+      gammaTier === "HIGH" ||
+      bprPctNetLiq >= EARNINGS_ACT_NOW_BPR_PCT ||
+      dte <= 7 ||
+      absPositionDelta >= EARNINGS_ACT_NOW_DELTA_ABS;
+
+    const hardConstraint = (dte <= 3 && gammaTier === "HIGH") || touch >= 0.65;
+
+    out = out.map((item) => {
+      const ruleId = String(item?.rule_id || "").toUpperCase();
+      if (!earningsRules.has(ruleId)) return item;
+
+      if (ruleId === "R_EARNINGS_BEFORE_EXPIRY_PREPARE") {
+        const actionablePrepare =
+          daysToEarnings <= EARNINGS_PREPARE_MAX_DAYS &&
+          prepareRiskContext &&
+          minImpact;
+
+        if (!actionablePrepare || (intentionalEarnings && !hardConstraint)) {
+          return toEarningsFyiItem(item);
+        }
+        return item;
+      }
+
+      const actionableActNow =
+        daysToEarnings <= EARNINGS_ACT_NOW_MAX_DAYS &&
+        actNowRiskContext &&
+        minImpact;
+
+      if (!actionableActNow) {
+        return toEarningsFyiItem(item);
+      }
+
+      if (intentionalEarnings && !hardConstraint) {
+        const downgradeToPrepare =
+          daysToEarnings <= EARNINGS_PREPARE_MAX_DAYS &&
+          prepareRiskContext &&
+          minImpact;
+        if (downgradeToPrepare) return toEarningsPrepareItem(item);
+        return toEarningsFyiItem(item);
+      }
+      return item;
+    });
+  } else {
+    out = out.map((item) => {
+      const ruleId = String(item?.rule_id || "").toUpperCase();
+      if (!earningsRules.has(ruleId)) return item;
+      return toEarningsFyiItem(item);
     });
   }
 
@@ -1669,6 +1790,7 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
       ),
       is_earnings_intentional: Boolean(raw.is_earnings_intentional ?? raw.earnings_intentional ?? false),
       ticker_bpr_usd: bpr,
+      position_bpr_pct_netliq: netLiq > 0 ? bpr / netLiq : null,
       defined_risk_max_loss_hit: Boolean(raw.defined_risk_max_loss_hit ?? false),
       ex_div_assignment_risk: Boolean(raw.ex_div_assignment_risk ?? false),
       position_gamma: gammaExposure,

@@ -223,18 +223,256 @@ function deriveStrategyLabel(position = {}) {
   return "Option Position";
 }
 
-function selectAlertPosition(ticker = {}) {
-  const positions = Array.isArray(ticker.positions) ? ticker.positions : [];
-  if (!positions.length) return null;
-  const sorted = positions.slice().sort((a, b) => {
-    const dteA = Number.isFinite(Number(a?.dte)) ? Number(a.dte) : Number.POSITIVE_INFINITY;
-    const dteB = Number.isFinite(Number(b?.dte)) ? Number(b.dte) : Number.POSITIVE_INFINITY;
-    if (dteA !== dteB) return dteA - dteB;
-    const touchA = Number.isFinite(Number(a?.touch_probability)) ? Number(a.touch_probability) : 0;
-    const touchB = Number.isFinite(Number(b?.touch_probability)) ? Number(b.touch_probability) : 0;
-    return touchB - touchA;
+function toExpiryKey(value) {
+  const text = String(value || "").trim();
+  if (!text) return "UNKNOWN";
+  const parsed = new Date(text);
+  if (!Number.isNaN(parsed.getTime())) return parsed.toISOString().slice(0, 10);
+  return text.slice(0, 10);
+}
+
+function parseOptionTypeFromSymbol(symbol) {
+  const text = String(symbol || "").toUpperCase();
+  if (!text) return null;
+  const m = text.match(/\d{6}([CP])\d{8}/);
+  if (m?.[1]) return m[1] === "C" ? "CALL" : "PUT";
+  return null;
+}
+
+function severityRankForAlert(items = []) {
+  const rankMap = { CRITICAL: 5, HIGH: 4, MEDIUM: 3, LOW: 2, INFO: 1 };
+  return items.reduce((max, item) => {
+    const severity = String(item?.severity_tier || item?.severity || "").toUpperCase();
+    return Math.max(max, rankMap[severity] || 0);
+  }, 0);
+}
+
+function inferCombinedStructureForAlert(legs = []) {
+  const asOptionType = (leg) =>
+    String(leg?.option_type || parseOptionTypeFromSymbol(leg?.contract_symbol || leg?.symbol || "") || "").toUpperCase();
+  const asDirection = (leg) => String(leg?.quantity_direction || "").toUpperCase();
+
+  const shortsCall = legs.filter((l) => asDirection(l) === "SHORT" && asOptionType(l) === "CALL");
+  const shortsPut = legs.filter((l) => asDirection(l) === "SHORT" && asOptionType(l) === "PUT");
+  const longsCall = legs.filter((l) => asDirection(l) === "LONG" && asOptionType(l) === "CALL");
+  const longsPut = legs.filter((l) => asDirection(l) === "LONG" && asOptionType(l) === "PUT");
+
+  if (shortsCall.length && shortsPut.length && longsCall.length && longsPut.length) return "iron_condor";
+  if (shortsCall.length && shortsPut.length) return "short_strangle";
+  if (longsCall.length && longsPut.length) return "long_strangle";
+  if (shortsPut.length && longsPut.length && !shortsCall.length && !longsCall.length) return "put_credit_spread";
+  if (shortsCall.length && longsCall.length && !shortsPut.length && !longsPut.length) return "call_credit_spread";
+  if (shortsPut.length && !shortsCall.length && !longsCall.length && !longsPut.length) return "short_put";
+  if (shortsCall.length && !shortsPut.length && !longsCall.length && !longsPut.length) return "short_call";
+  if (longsPut.length && !shortsPut.length && !shortsCall.length && !longsCall.length) return "long_put";
+  if (longsCall.length && !shortsCall.length && !shortsPut.length && !longsPut.length) return "long_call";
+  return String(legs[0]?.strategy || legs[0]?.structure || "spread").toLowerCase();
+}
+
+function sumFiniteOrNull(values = [], digits = null) {
+  let count = 0;
+  let sum = 0;
+  for (const value of values) {
+    const n = firstFinite(value);
+    if (!Number.isFinite(n)) continue;
+    count += 1;
+    sum += n;
+  }
+  if (!count) return null;
+  if (Number.isFinite(digits) && digits >= 0) return Number(sum.toFixed(digits));
+  return sum;
+}
+
+function buildStrategyStrikeLabelForAlert(legs = []) {
+  const asOptionType = (leg) =>
+    String(leg?.option_type || parseOptionTypeFromSymbol(leg?.contract_symbol || leg?.symbol || "") || "").toUpperCase();
+  const asDirection = (leg) => String(leg?.quantity_direction || "").toUpperCase();
+  const asStrike = (leg) => firstFinite(leg?.strike, leg?.strike_price, leg?.["strike-price"]);
+
+  const shortPutStrikes = legs
+    .filter((l) => asDirection(l) === "SHORT" && asOptionType(l) === "PUT")
+    .map(asStrike)
+    .filter((v) => Number.isFinite(v))
+    .sort((a, b) => a - b);
+  const shortCallStrikes = legs
+    .filter((l) => asDirection(l) === "SHORT" && asOptionType(l) === "CALL")
+    .map(asStrike)
+    .filter((v) => Number.isFinite(v))
+    .sort((a, b) => a - b);
+
+  const strikeParts = [];
+  if (shortPutStrikes.length) {
+    const v = shortPutStrikes[shortPutStrikes.length - 1];
+    strikeParts.push(`$${v.toFixed(v >= 100 ? 0 : 2)}P`);
+  }
+  if (shortCallStrikes.length) {
+    const v = shortCallStrikes[0];
+    strikeParts.push(`$${v.toFixed(v >= 100 ? 0 : 2)}C`);
+  }
+  return strikeParts.join(" / ");
+}
+
+function combineTickerPositionsForAlert(positions = []) {
+  if (!Array.isArray(positions) || !positions.length) return [];
+  const grouped = new Map();
+  for (const leg of positions) {
+    const key = toExpiryKey(leg?.expiration_date || leg?.expiration_cycle || leg?.expiration || leg?.["expiration-date"]);
+    if (!grouped.has(key)) grouped.set(key, []);
+    grouped.get(key).push(leg);
+  }
+
+  const combined = [];
+  for (const [expiryKey, legs] of grouped.entries()) {
+    const template = legs[0] || {};
+    const allItems = legs.flatMap((leg) => (Array.isArray(leg?.items) ? leg.items : []));
+    const dedupedItems = Array.from(
+      new Map(
+        allItems.map((item) => [
+          `${String(item?.rule_id || "")}|${String(item?.message || "")}|${String(item?.position_id || "")}`,
+          item,
+        ])
+      ).values()
+    );
+
+    const finiteTouches = legs.map((l) => firstFinite(l?.touch_probability, l?.touch)).filter((v) => Number.isFinite(v));
+    const finiteShortDeltas = legs
+      .map((l) => firstFinite(l?.short_strike_abs_delta_max, l?.short_delta, l?.delta_ratio))
+      .filter((v) => Number.isFinite(v))
+      .map((v) => Math.abs(v));
+    const finiteDtes = legs.map((l) => firstFinite(l?.dte)).filter((v) => Number.isFinite(v));
+
+    const structure = inferCombinedStructureForAlert(legs);
+    const strategyStrikeLabel = buildStrategyStrikeLabelForAlert(legs);
+    const deltaExposure = sumFiniteOrNull(
+      legs.map((leg) => firstFinite(leg?.delta_exposure, leg?.position_delta, leg?.delta)),
+      6
+    );
+    const thetaExposure = sumFiniteOrNull(
+      legs.map((leg) => firstFinite(leg?.theta_exposure, leg?.position_theta, leg?.theta, leg?.theta_per_day)),
+      6
+    );
+    const gammaExposure = sumFiniteOrNull(
+      legs.map((leg) => firstFinite(leg?.gamma_exposure, leg?.position_gamma, leg?.gamma)),
+      6
+    );
+    const bprUsd = sumFiniteOrNull(
+      legs.map((leg) => firstFinite(leg?.bpr_usd, leg?.bpr)),
+      2
+    );
+
+    combined.push({
+      ...template,
+      strategy: structure,
+      structure,
+      strategy_strike_label: strategyStrikeLabel || null,
+      expiration_cycle: expiryKey,
+      expiration_date: template?.expiration_date || expiryKey,
+      dte: finiteDtes.length ? Math.min(...finiteDtes) : firstFinite(template?.dte),
+      touch_probability: finiteTouches.length ? Math.max(...finiteTouches) : firstFinite(template?.touch_probability, template?.touch),
+      short_strike_abs_delta_max: finiteShortDeltas.length
+        ? Math.max(...finiteShortDeltas)
+        : firstFinite(template?.short_strike_abs_delta_max, template?.short_delta, template?.delta_ratio),
+      delta_exposure: deltaExposure,
+      theta_exposure: thetaExposure,
+      gamma_exposure: gammaExposure,
+      bpr_usd: bprUsd,
+      leg_count: legs.length,
+      contract_symbol: `${legs.length} leg${legs.length === 1 ? "" : "s"}`,
+      items: dedupedItems,
+      _severity_rank: severityRankForAlert(dedupedItems),
+    });
+  }
+
+  return combined.sort((a, b) => {
+    const severityDiff = (b?._severity_rank || 0) - (a?._severity_rank || 0);
+    if (severityDiff !== 0) return severityDiff;
+    const touchA = firstFinite(a?.touch_probability) ?? -1;
+    const touchB = firstFinite(b?.touch_probability) ?? -1;
+    if (touchB !== touchA) return touchB - touchA;
+    const dteA = firstFinite(a?.dte) ?? Number.POSITIVE_INFINITY;
+    const dteB = firstFinite(b?.dte) ?? Number.POSITIVE_INFINITY;
+    return dteA - dteB;
   });
-  return sorted[0];
+}
+
+function selectAlertPosition(ticker = {}) {
+  const positions = Array.isArray(ticker?.positions) ? ticker.positions : [];
+  if (!positions.length) return null;
+  const combined = combineTickerPositionsForAlert(positions);
+  if (combined.length) return combined[0];
+  return positions[0] || null;
+}
+
+function inferPositionExpiryKey(position = {}) {
+  return toExpiryKey(
+    position?.expiration_date ||
+      position?.expiration_cycle ||
+      position?.option_expiry_date ||
+      position?.["expiration-date"] ||
+      position?.["expires-at"] ||
+      position?.expires_at
+  );
+}
+
+function positionUnderlyingSymbol(position = {}) {
+  const explicit = String(
+    position?.underlying_symbol ||
+      position?.["underlying-symbol"] ||
+      ""
+  ).trim();
+  if (explicit) return explicit.toUpperCase();
+  const symbol = String(position?.symbol || "").trim().toUpperCase();
+  if (!symbol) return "";
+  const head = symbol.split(/\s+/)[0] || "";
+  return head || symbol;
+}
+
+function hydrateAlertPositionWithSnapshot(symbol, position = {}) {
+  const expiryKey = inferPositionExpiryKey(position);
+  const raw = Array.isArray(lastSnapshot?.positions) ? lastSnapshot.positions : [];
+  if (!raw.length || !symbol) return position;
+  const legs = raw.filter((row) => {
+    const under = positionUnderlyingSymbol(row);
+    if (under !== String(symbol).toUpperCase()) return false;
+    if (expiryKey === "UNKNOWN") return true;
+    return inferPositionExpiryKey(row) === expiryKey;
+  });
+  if (!legs.length) return position;
+
+  const fallback = combineTickerPositionsForAlert(legs)[0] || null;
+  if (!fallback) return position;
+
+  const merged = { ...position };
+  const maybeAssign = (key, allowZeroOverride = false) => {
+    const base = firstFinite(merged?.[key]);
+    const next = firstFinite(fallback?.[key]);
+    if (!Number.isFinite(next)) return;
+    if (!Number.isFinite(base) || (allowZeroOverride && Math.abs(base) <= 1e-9 && Math.abs(next) > 1e-9)) {
+      merged[key] = next;
+    }
+  };
+
+  maybeAssign("short_strike_abs_delta_max", true);
+  maybeAssign("touch_probability", true);
+  maybeAssign("delta_exposure", true);
+  maybeAssign("theta_exposure", true);
+  maybeAssign("gamma_exposure", true);
+  maybeAssign("bpr_usd");
+
+  if (!String(merged?.contract_symbol || "").trim()) {
+    merged.contract_symbol = fallback.contract_symbol || merged.contract_symbol;
+  }
+  if (!String(merged?.strategy || merged?.structure || "").trim()) {
+    merged.strategy = fallback.strategy || fallback.structure || merged.strategy;
+  }
+  if (!String(merged?.strategy_strike_label || "").trim()) {
+    merged.strategy_strike_label = fallback.strategy_strike_label || merged.strategy_strike_label;
+  }
+  if (!Array.isArray(merged?.items) || !merged.items.length) {
+    merged.items = Array.isArray(fallback.items) ? fallback.items : merged.items;
+  }
+
+  return merged;
 }
 
 function extractPositionActionDetails(position = {}) {
@@ -255,17 +493,23 @@ function extractPositionActionDetails(position = {}) {
 function buildRedAlertEmailModel({ ticker, position, triggeredAction, nextStep }) {
   const symbol = String(ticker?.symbol || "UNKNOWN").toUpperCase();
   const dte = Number.isFinite(Number(position?.dte)) ? Number(position.dte) : null;
-  const shortDelta = Number(position?.short_strike_abs_delta_max);
-  const touch = Number(position?.touch_probability);
-  const positionDelta = Number(position?.delta_exposure ?? position?.delta);
-  const gamma = Number(position?.gamma_exposure ?? position?.gamma_ratio);
-  const theta = Number(position?.theta_exposure ?? position?.theta);
-  const bprUsd = Number(position?.bpr_usd ?? ticker?.ticker_bpr_usd);
-  const bprPct = Number(position?.bpr_pct_of_option_bp_used ?? ticker?.ticker_bpr_pct_of_option_bp_used);
+  const shortDelta = firstFinite(position?.short_strike_abs_delta_max, position?.short_delta, position?.delta_ratio);
+  const touchRaw = firstFinite(position?.touch_probability, position?.touch, position?.touch_pct);
+  const touch = Number.isFinite(touchRaw) ? (touchRaw > 1.2 ? touchRaw / 100 : touchRaw) : null;
+  const positionDelta = firstFinite(position?.delta_exposure, position?.position_delta, position?.delta);
+  const gamma = firstFinite(position?.gamma_exposure, position?.position_gamma, position?.gamma);
+  const theta = firstFinite(position?.theta_exposure, position?.position_theta, position?.theta, position?.theta_per_day);
+  const bprUsd = firstFinite(position?.bpr_usd, position?.bpr, ticker?.ticker_bpr_usd);
+  const bprPct = firstFinite(position?.bpr_pct_of_option_bp_used, ticker?.ticker_bpr_pct_of_option_bp_used);
   const contractLabel = String(position?.contract_symbol || "")
     .replace(/\s+/g, " ")
     .replace(/(\d+)legs\b/gi, "$1 legs")
     .trim();
+  const bprLabel = Number.isFinite(bprUsd)
+    ? Number.isFinite(bprPct)
+      ? `${fmtCurrency(bprUsd)} (${fmtPercentMaybe(bprPct, { digits: 1, fraction: true })})`
+      : fmtCurrency(bprUsd)
+    : "N/A";
   return {
     symbol,
     subject: `[RED ALERT] ${symbol} moved to RED — ADJUST NOW${dte !== null ? ` (${dte} DTE)` : ""}`,
@@ -277,7 +521,7 @@ function buildRedAlertEmailModel({ ticker, position, triggeredAction, nextStep }
     positionDelta: fmtSignedNumber(positionDelta, 1),
     gamma: Number.isFinite(gamma) ? gamma.toFixed(3) : "N/A",
     theta: fmtSignedNumber(theta, 1),
-    bpr: Number.isFinite(bprUsd) ? `${fmtCurrency(bprUsd)} (${fmtPercentMaybe(bprPct, { digits: 1, fraction: true })})` : "N/A",
+    bpr: bprLabel,
     contract: contractLabel || "N/A",
     triggeredAction,
     nextStep,
@@ -397,8 +641,9 @@ async function maybeSendRedTransitionEmails(previousReport, currentReport, trigg
     const symbol = String(ticker?.symbol || "").toUpperCase();
     const lastSentAt = redAlertState.sentAtBySymbol.get(symbol) || 0;
     if (Date.now() - lastSentAt < RED_EMAIL_COOLDOWN_MS) continue;
-    const position = selectAlertPosition(ticker);
-    if (!position) continue;
+    const selected = selectAlertPosition(ticker);
+    if (!selected) continue;
+    const position = hydrateAlertPositionWithSnapshot(symbol, selected);
     const { triggeredAction, nextStep } = extractPositionActionDetails(position);
     const model = buildRedAlertEmailModel({ ticker, position, triggeredAction, nextStep });
     try {
