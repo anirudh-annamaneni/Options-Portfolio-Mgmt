@@ -12,6 +12,7 @@ import { LiveQuoteStream } from "./lib/liveQuoteStream.js";
 import { PendingOrdersReviewService } from "./lib/pendingOrdersReview.js";
 import { RecommendationsService } from "./lib/recommendationsService.js";
 import { MarketRegimeService } from "./lib/marketRegimeService.js";
+import { sendSmtpEmail } from "./lib/smtpEmailClient.js";
 
 loadTastytradeEnv();
 const __filename = fileURLToPath(import.meta.url);
@@ -53,6 +54,19 @@ const MARKET_REGIME_STATE_PATH = path.resolve(__dirname, "../data/market_regime_
 const QUOTE_STALE_SEC = Number(process.env.QUOTE_STALE_SEC || 30);
 const GREEKS_STALE_MIN = Number(process.env.GREEKS_STALE_MIN || 5);
 const ORDERS_STALE_SEC = Number(process.env.ORDERS_STALE_SEC || 20);
+const DEFAULT_ALERT_EMAIL = "anirudh.annamaneni1@gmail.com";
+const DEFAULT_ALERT_EMAIL_APP_PASSWORD = "zvvi lkcr tyzj mdms";
+const RED_EMAIL_COOLDOWN_MS = Math.max(60_000, Number(process.env.ALERT_EMAIL_RED_COOLDOWN_MS || 60 * 60 * 1000));
+const smtpStatusState = {
+  last_ok: null,
+  last_error: "",
+  last_checked_at: null,
+  last_test_at: null,
+  last_source: null,
+};
+const redAlertState = {
+  sentAtBySymbol: new Map(),
+};
 const recommendationsService = new RecommendationsService({ storePath: RECOMMENDER_STORE_PATH });
 const marketRegimeService = new MarketRegimeService({ statePath: MARKET_REGIME_STATE_PATH, symbol: "SPY" });
 const MARKET_TAPE_DEFAULT_SYMBOLS = ["SPX", "NDX", "VIX", "GLD", "IBIT"];
@@ -69,6 +83,351 @@ let marketTapeCache = {
   payload: null,
   ttlSeconds: 15,
 };
+
+function toBoolean(value, fallback = false) {
+  if (value === undefined || value === null || value === "") return fallback;
+  const raw = String(value).trim().toLowerCase();
+  if (["1", "true", "yes", "on"].includes(raw)) return true;
+  if (["0", "false", "no", "off"].includes(raw)) return false;
+  return fallback;
+}
+
+function resolveSmtpSettings() {
+  const host = String(
+    process.env.ALERT_EMAIL_SMTP_HOST ||
+      process.env.SMTP_HOST ||
+      "smtp.gmail.com"
+  ).trim();
+  const port = Number(
+    process.env.ALERT_EMAIL_SMTP_PORT ||
+      process.env.SMTP_PORT ||
+      587
+  );
+  const username = String(
+    process.env.ALERT_EMAIL_SMTP_USERNAME ||
+      process.env.SMTP_USERNAME ||
+      process.env.SMTP_USER ||
+      DEFAULT_ALERT_EMAIL
+  ).trim();
+  const password = String(
+    process.env.ALERT_EMAIL_SMTP_PASSWORD ||
+      process.env.SMTP_PASSWORD ||
+      process.env.SMTP_PASS ||
+      DEFAULT_ALERT_EMAIL_APP_PASSWORD
+  ).trim();
+  const from = String(process.env.ALERT_EMAIL_FROM || username || DEFAULT_ALERT_EMAIL).trim();
+  const to = String(process.env.ALERT_EMAIL_TO || DEFAULT_ALERT_EMAIL).trim();
+  const enabled = toBoolean(process.env.ALERT_EMAIL_ENABLED, true);
+  const configured = Boolean(enabled && host && Number.isFinite(port) && port > 0 && username && password && to);
+  return {
+    enabled,
+    configured,
+    host,
+    port,
+    username,
+    password,
+    from,
+    to,
+  };
+}
+
+function getSmtpHealthPayload() {
+  const settings = resolveSmtpSettings();
+  const lastErrorText = String(smtpStatusState.last_error || "").toLowerCase();
+  const lastSource = String(smtpStatusState.last_source || "").toLowerCase();
+  const staleConfigError =
+    settings.configured &&
+    smtpStatusState.last_ok === false &&
+    (lastErrorText.includes("not fully configured") || lastErrorText.includes("not configured"));
+  const autoAlertFailure = settings.configured && smtpStatusState.last_ok === false && lastSource === "auto";
+  const status =
+    settings.configured && (smtpStatusState.last_ok !== false || staleConfigError || autoAlertFailure)
+      ? "OK"
+      : "FAIL";
+  return {
+    ok: status === "OK",
+    status,
+    enabled: settings.enabled,
+    configured: settings.configured,
+    host: settings.host || null,
+    port: Number.isFinite(settings.port) ? settings.port : null,
+    recipient: settings.to || null,
+    username: settings.username || null,
+    last_ok: smtpStatusState.last_ok,
+    last_error: smtpStatusState.last_error || null,
+    last_checked_at: smtpStatusState.last_checked_at,
+    last_test_at: smtpStatusState.last_test_at,
+    last_source: smtpStatusState.last_source || null,
+  };
+}
+
+function escapeHtml(value) {
+  return String(value || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function titleCaseWords(value) {
+  return String(value || "")
+    .trim()
+    .toLowerCase()
+    .split(/[\s_-]+/g)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ");
+}
+
+function fmtPercentMaybe(value, { digits = 1, fraction = true } = {}) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return "N/A";
+  const pct = fraction ? n * 100 : n;
+  return `${pct.toFixed(digits)}%`;
+}
+
+function fmtSignedNumber(value, digits = 1) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return "N/A";
+  return `${n >= 0 ? "+" : ""}${n.toFixed(digits)}`;
+}
+
+function fmtCurrency(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return "N/A";
+  return `$${n.toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
+}
+
+function friendlyAction(actionId) {
+  const raw = String(actionId || "").trim();
+  if (!raw) return "Review Position";
+  const words = raw
+    .split("_")
+    .filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase());
+  return words.join(" ");
+}
+
+function deriveStrategyLabel(position = {}) {
+  const strategy = String(
+    position.strategy ||
+      position.option_strategy ||
+      position.strategy_type ||
+      position.structure ||
+      ""
+  ).trim();
+  const strikeLabel = String(position.strategy_strike_label || "").trim();
+  if (strategy && strikeLabel) return `${titleCaseWords(strategy)} (${strikeLabel})`;
+  if (strategy) return titleCaseWords(strategy);
+  return "Option Position";
+}
+
+function selectAlertPosition(ticker = {}) {
+  const positions = Array.isArray(ticker.positions) ? ticker.positions : [];
+  if (!positions.length) return null;
+  const sorted = positions.slice().sort((a, b) => {
+    const dteA = Number.isFinite(Number(a?.dte)) ? Number(a.dte) : Number.POSITIVE_INFINITY;
+    const dteB = Number.isFinite(Number(b?.dte)) ? Number(b.dte) : Number.POSITIVE_INFINITY;
+    if (dteA !== dteB) return dteA - dteB;
+    const touchA = Number.isFinite(Number(a?.touch_probability)) ? Number(a.touch_probability) : 0;
+    const touchB = Number.isFinite(Number(b?.touch_probability)) ? Number(b.touch_probability) : 0;
+    return touchB - touchA;
+  });
+  return sorted[0];
+}
+
+function extractPositionActionDetails(position = {}) {
+  const items = Array.isArray(position?.items) ? position.items : [];
+  const primary = items.find((item) => String(item?.tier || "").toUpperCase() === "ACT_NOW")
+    || items.find((item) => String(item?.severity_tier || "").toUpperCase() === "CRITICAL")
+    || items[0]
+    || null;
+  const triggeredAction = primary?.message || "Risk threshold breached. Review and adjust.";
+  const nextStep = Array.isArray(primary?.actions) && primary.actions.length
+    ? friendlyAction(primary.actions[0])
+    : primary?.recommended_next_step
+      ? String(primary.recommended_next_step)
+      : "Review Position";
+  return { triggeredAction, nextStep };
+}
+
+function buildRedAlertEmailModel({ ticker, position, triggeredAction, nextStep }) {
+  const symbol = String(ticker?.symbol || "UNKNOWN").toUpperCase();
+  const dte = Number.isFinite(Number(position?.dte)) ? Number(position.dte) : null;
+  const shortDelta = Number(position?.short_strike_abs_delta_max);
+  const touch = Number(position?.touch_probability);
+  const positionDelta = Number(position?.delta_exposure ?? position?.delta);
+  const gamma = Number(position?.gamma_exposure ?? position?.gamma_ratio);
+  const theta = Number(position?.theta_exposure ?? position?.theta);
+  const bprUsd = Number(position?.bpr_usd ?? ticker?.ticker_bpr_usd);
+  const bprPct = Number(position?.bpr_pct_of_option_bp_used ?? ticker?.ticker_bpr_pct_of_option_bp_used);
+  const contractLabel = String(position?.contract_symbol || "")
+    .replace(/\s+/g, " ")
+    .replace(/(\d+)legs\b/gi, "$1 legs")
+    .trim();
+  return {
+    symbol,
+    subject: `[RED ALERT] ${symbol} moved to RED — ADJUST NOW${dte !== null ? ` (${dte} DTE)` : ""}`,
+    generatedAt: new Date().toLocaleString("en-US", { timeZone: "America/New_York", hour12: true }),
+    strategyLabel: deriveStrategyLabel(position),
+    dte: dte === null ? "N/A" : String(dte),
+    shortDelta: Number.isFinite(shortDelta) ? shortDelta.toFixed(2) : "N/A",
+    touch: fmtPercentMaybe(touch, { digits: 1, fraction: true }),
+    positionDelta: fmtSignedNumber(positionDelta, 1),
+    gamma: Number.isFinite(gamma) ? gamma.toFixed(3) : "N/A",
+    theta: fmtSignedNumber(theta, 1),
+    bpr: Number.isFinite(bprUsd) ? `${fmtCurrency(bprUsd)} (${fmtPercentMaybe(bprPct, { digits: 1, fraction: true })})` : "N/A",
+    contract: contractLabel || "N/A",
+    triggeredAction,
+    nextStep,
+  };
+}
+
+function buildRedAlertText(model) {
+  return [
+    `${model.symbol} position changed to RED (ADJUST NOW).`,
+    "",
+    `Time: ${model.generatedAt} ET`,
+    `Status: ADJUST NOW`,
+    `Symbol: ${model.symbol}`,
+    `Strategy: ${model.strategyLabel}`,
+    "",
+    "Key metrics:",
+    `- DTE: ${model.dte}`,
+    `- Short Delta: ${model.shortDelta}`,
+    `- Position Delta: ${model.positionDelta}`,
+    `- Touch: ${model.touch}`,
+    `- Gamma: ${model.gamma}`,
+    `- Theta/day: ${model.theta}`,
+    `- BPR: ${model.bpr}`,
+    `- Contract: ${model.contract}`,
+    "",
+    "Triggered action:",
+    `- ${model.triggeredAction}`,
+    "",
+    "Next step:",
+    `- ${model.nextStep}`,
+    "",
+    "This alert is informational and generated by Options Portfolio Monitor.",
+  ].join("\n");
+}
+
+function buildRedAlertHtml(model) {
+  return `<!doctype html>
+<html>
+  <body style="margin:0;padding:0;background:#0b1723;font-family:Inter,Segoe UI,Arial,sans-serif;color:#e6eef6;">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#0b1723;padding:24px;">
+      <tr>
+        <td align="center">
+          <table role="presentation" width="680" cellspacing="0" cellpadding="0" style="max-width:680px;background:#111c2b;border:1px solid #244158;border-radius:14px;overflow:hidden;">
+            <tr>
+              <td style="padding:18px 22px;border-bottom:1px solid #244158;">
+                <div style="font-size:12px;color:#9db0c4;letter-spacing:.3px;">OPTIONS PORTFOLIO MONITOR</div>
+                <div style="margin-top:6px;font-size:22px;font-weight:700;color:#ffffff;">
+                  ${escapeHtml(model.symbol)} moved to
+                  <span style="display:inline-block;padding:4px 10px;border-radius:999px;background:#3a1f26;color:#ffb4bf;border:1px solid #a53a4d;font-size:13px;vertical-align:middle;">
+                    RED · ADJUST NOW
+                  </span>
+                </div>
+                <div style="margin-top:8px;font-size:13px;color:#9db0c4;">${escapeHtml(model.generatedAt)} ET</div>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:18px 22px;">
+                <div style="font-size:18px;font-weight:700;">${escapeHtml(model.symbol)}</div>
+                <div style="margin-top:4px;font-size:15px;color:#b7c7d8;">${escapeHtml(model.strategyLabel)}</div>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:0 22px 14px 22px;">
+                <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border:1px solid #244158;border-radius:10px;">
+                  <tr><td style="padding:10px 12px;color:#9db0c4;font-size:13px;">DTE</td><td style="padding:10px 12px;font-size:13px;">${escapeHtml(model.dte)}</td><td style="padding:10px 12px;color:#9db0c4;font-size:13px;">Touch</td><td style="padding:10px 12px;font-size:13px;">${escapeHtml(model.touch)}</td></tr>
+                  <tr><td style="padding:10px 12px;color:#9db0c4;font-size:13px;">Short Delta</td><td style="padding:10px 12px;font-size:13px;">${escapeHtml(model.shortDelta)}</td><td style="padding:10px 12px;color:#9db0c4;font-size:13px;">Position Delta</td><td style="padding:10px 12px;font-size:13px;">${escapeHtml(model.positionDelta)}</td></tr>
+                  <tr><td style="padding:10px 12px;color:#9db0c4;font-size:13px;">Gamma</td><td style="padding:10px 12px;font-size:13px;">${escapeHtml(model.gamma)}</td><td style="padding:10px 12px;color:#9db0c4;font-size:13px;">Theta/day</td><td style="padding:10px 12px;font-size:13px;">${escapeHtml(model.theta)}</td></tr>
+                  <tr><td style="padding:10px 12px;color:#9db0c4;font-size:13px;">BPR</td><td style="padding:10px 12px;font-size:13px;">${escapeHtml(model.bpr)}</td><td style="padding:10px 12px;color:#9db0c4;font-size:13px;">Contract</td><td style="padding:10px 12px;font-size:13px;">${escapeHtml(model.contract)}</td></tr>
+                </table>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:0 22px 10px 22px;">
+                <div style="padding:12px;border:1px solid #6f2a37;background:#2a1820;border-radius:10px;">
+                  <div style="font-size:13px;color:#ffb4bf;font-weight:700;">Triggered Action</div>
+                  <div style="margin-top:6px;font-size:15px;color:#ffd5db;">${escapeHtml(model.triggeredAction)}</div>
+                </div>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:0 22px 22px 22px;">
+                <div style="padding:12px;border:1px solid #244158;background:#122134;border-radius:10px;">
+                  <div style="font-size:13px;color:#9db0c4;font-weight:700;">Next Step</div>
+                  <div style="margin-top:6px;font-size:15px;color:#e6eef6;">${escapeHtml(model.nextStep)}</div>
+                </div>
+              </td>
+            </tr>
+            <tr><td style="padding:14px 22px;border-top:1px solid #244158;font-size:12px;color:#8fa3b8;">This is an automated informational alert from Options Portfolio Monitor.</td></tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>`;
+}
+
+async function maybeSendRedTransitionEmails(previousReport, currentReport, trigger = "unknown") {
+  const settings = resolveSmtpSettings();
+  smtpStatusState.last_checked_at = new Date().toISOString();
+  if (!settings.configured) return;
+  const prevTickers = Array.isArray(previousReport?.tickers) ? previousReport.tickers : [];
+  const nextTickers = Array.isArray(currentReport?.tickers) ? currentReport.tickers : [];
+  if (!nextTickers.length) return;
+  const prevStatusBySymbol = new Map(
+    prevTickers
+      .map((ticker) => [String(ticker?.symbol || "").toUpperCase(), String(ticker?.status || "").toUpperCase()])
+      .filter(([symbol]) => Boolean(symbol))
+  );
+  const transitions = nextTickers.filter((ticker) => {
+    const symbol = String(ticker?.symbol || "").toUpperCase();
+    if (!symbol) return false;
+    const curr = String(ticker?.status || "").toUpperCase();
+    const prev = prevStatusBySymbol.get(symbol) || "UNKNOWN";
+    return curr === "RED" && prev !== "RED";
+  });
+  for (const ticker of transitions) {
+    const symbol = String(ticker?.symbol || "").toUpperCase();
+    const lastSentAt = redAlertState.sentAtBySymbol.get(symbol) || 0;
+    if (Date.now() - lastSentAt < RED_EMAIL_COOLDOWN_MS) continue;
+    const position = selectAlertPosition(ticker);
+    if (!position) continue;
+    const { triggeredAction, nextStep } = extractPositionActionDetails(position);
+    const model = buildRedAlertEmailModel({ ticker, position, triggeredAction, nextStep });
+    try {
+      await sendSmtpEmail({
+        host: settings.host,
+        port: settings.port,
+        username: settings.username,
+        password: settings.password,
+        from: settings.from,
+        to: settings.to,
+        subject: model.subject,
+        text: buildRedAlertText(model),
+        html: buildRedAlertHtml(model),
+        logger: console,
+      });
+      redAlertState.sentAtBySymbol.set(symbol, Date.now());
+      smtpStatusState.last_ok = true;
+      smtpStatusState.last_error = "";
+      smtpStatusState.last_test_at = new Date().toISOString();
+      smtpStatusState.last_source = "auto";
+      console.log(`[alerts] RED transition email sent (${trigger}) symbol=${symbol}`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      smtpStatusState.last_error = message;
+      smtpStatusState.last_source = "auto";
+      console.error(`[alerts] RED transition email failed (${trigger}) symbol=${symbol}: ${message}`);
+    }
+  }
+}
 
 function normalizeAuthError(message) {
   const raw = String(message || "");
@@ -1060,6 +1419,95 @@ app.get("/api/health", (_req, res) => {
   res.json({ status: "ok", now: new Date().toISOString() });
 });
 
+app.get("/api/alerts/email/status", (_req, res) => {
+  smtpStatusState.last_checked_at = new Date().toISOString();
+  res.json(getSmtpHealthPayload());
+});
+
+app.post("/api/alerts/email/test", async (req, res) => {
+  const settings = resolveSmtpSettings();
+  const requestedRecipient = String(req.body?.to || "").trim();
+  const recipient = requestedRecipient || settings.to;
+  const sampleTicker = {
+    symbol: String(req.body?.symbol || "CRWV").toUpperCase(),
+    status: "RED",
+    ticker_bpr_usd: Number(req.body?.bpr_usd ?? 2572),
+    ticker_bpr_pct_of_option_bp_used: Number(req.body?.bpr_pct ?? 0.042),
+  };
+  const samplePosition = {
+    strategy: String(req.body?.strategy || "short_strangle"),
+    strategy_strike_label: String(req.body?.strike_label || "$75.00P / $115C"),
+    dte: Number(req.body?.dte ?? 3),
+    short_strike_abs_delta_max: Number(req.body?.short_delta ?? 0.23),
+    touch_probability: Number(req.body?.touch ?? 0.451),
+    delta_exposure: Number(req.body?.position_delta ?? -12.9),
+    gamma_exposure: Number(req.body?.gamma ?? -4.344),
+    theta_exposure: Number(req.body?.theta_day ?? 295.6),
+    bpr_usd: Number(req.body?.bpr_usd ?? 2572),
+    bpr_pct_of_option_bp_used: Number(req.body?.bpr_pct ?? 0.042),
+    contract_symbol: String(req.body?.contract || "5 legs"),
+    items: [
+      {
+        tier: "ACT_NOW",
+        severity_tier: "CRITICAL",
+        message: String(req.body?.triggered_action || "Earnings within 3 days and not intentional. Reduce or close."),
+        actions: [String(req.body?.next_action_id || "reduce_or_close_before_earnings")],
+      },
+    ],
+  };
+  const sampleAction = extractPositionActionDetails(samplePosition);
+  const sampleModel = buildRedAlertEmailModel({
+    ticker: sampleTicker,
+    position: samplePosition,
+    triggeredAction: sampleAction.triggeredAction,
+    nextStep: sampleAction.nextStep,
+  });
+
+  smtpStatusState.last_checked_at = new Date().toISOString();
+  if (!settings.configured) {
+    smtpStatusState.last_ok = false;
+    smtpStatusState.last_error = "SMTP is not fully configured. Set host, port, username, password, and recipient.";
+    smtpStatusState.last_source = "config";
+    return res.status(200).json({
+      ...getSmtpHealthPayload(),
+      message: smtpStatusState.last_error,
+    });
+  }
+
+  try {
+    await sendSmtpEmail({
+      host: settings.host,
+      port: settings.port,
+      username: settings.username,
+      password: settings.password,
+      from: settings.from,
+      to: recipient,
+      subject: `[SMTP TEST] ${sampleModel.subject}`,
+      text: buildRedAlertText(sampleModel),
+      html: buildRedAlertHtml(sampleModel),
+      logger: console,
+    });
+    smtpStatusState.last_ok = true;
+    smtpStatusState.last_error = "";
+    smtpStatusState.last_test_at = new Date().toISOString();
+    smtpStatusState.last_source = "test";
+    return res.status(200).json({
+      ...getSmtpHealthPayload(),
+      message: `Test email sent to ${recipient}.`,
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    smtpStatusState.last_ok = false;
+    smtpStatusState.last_error = message;
+    smtpStatusState.last_test_at = new Date().toISOString();
+    smtpStatusState.last_source = "test";
+    return res.status(200).json({
+      ...getSmtpHealthPayload(),
+      message: `SMTP test failed: ${message}`,
+    });
+  }
+});
+
 app.get("/api/debug/tt-auth", (_req, res) => {
   try {
     const diagnostics = getTastytradeEnvDiagnostics();
@@ -1259,9 +1707,11 @@ app.get("/api/report", async (req, res) => {
       fetchState,
       errors: sectionErrors,
     });
+    const previousLiveReport = lastGoodLiveReport;
     if (String(fetchState).toUpperCase() === "FAILED") {
       lastError = contract.errors?.[0] || "Live data unavailable";
     } else {
+      void maybeSendRedTransitionEmails(previousLiveReport, contract, "api-report");
       lastGoodLiveReport = contract;
       lastError = "";
     }
@@ -2935,6 +3385,7 @@ async function computeLiveReport() {
     positions: enrichedPositions,
     metricsBySymbol,
     eventsBySymbol,
+    marginReport,
     meta,
     bundle_id: bundleId,
     evaluation_id: evaluationId,
@@ -3034,6 +3485,7 @@ liveQuoteStream.on("tick", (tick) => {
       },
     }
   );
+  applyMarginUsageToReport(report, lastSnapshot.marginReport);
   report.source = "live";
   report.portfolio.action_queue = (report.portfolio.action_queue || []).map((item) => ({
     ...item,
@@ -3061,12 +3513,15 @@ liveQuoteStream.on("tick", (tick) => {
   };
   report.market_regime = lastGoodLiveReport?.market_regime || report.market_regime;
   report.market_alignment = lastGoodLiveReport?.market_alignment || report.market_alignment;
-  lastGoodLiveReport = withDashboardContract(report, {
+  const previousLiveReport = lastGoodLiveReport;
+  const nextLiveReport = withDashboardContract(report, {
     mode: "live",
     fetchState: report.partial ? "PARTIAL" : "OK",
     errors: (lastGoodLiveReport?.errors || []),
   });
-  emitSseReport(lastGoodLiveReport, "live");
+  lastGoodLiveReport = nextLiveReport;
+  void maybeSendRedTransitionEmails(previousLiveReport, nextLiveReport, "stream-tick");
+  emitSseReport(nextLiveReport, "live");
 });
 
 const pendingOrdersWatcher = setInterval(() => {

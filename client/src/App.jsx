@@ -531,7 +531,6 @@ export default function App() {
   const [showErrorDetails, setShowErrorDetails] = useState(false);
   const [marketTapeError, setMarketTapeError] = useState("");
   const [pendingRefreshing, setPendingRefreshing] = useState(false);
-  const [showAllPending, setShowAllPending] = useState(false);
   const [ideasLoading, setIdeasLoading] = useState(true);
   const [ideasRefreshing, setIdeasRefreshing] = useState(false);
   const [ideasData, setIdeasData] = useState(null);
@@ -559,6 +558,13 @@ export default function App() {
   const [showGuardrailsSection, setShowGuardrailsSection] = useState(false);
   const [showMaintenanceLane, setShowMaintenanceLane] = useState(false);
   const [showWatchPositions, setShowWatchPositions] = useState(false);
+  const [smtpHealth, setSmtpHealth] = useState({
+    status: "FAIL",
+    last_error: "",
+    last_checked_at: null,
+    recipient: "anirudh.annamaneni1@gmail.com",
+  });
+  const [smtpTesting, setSmtpTesting] = useState(false);
   const latestReportVersionRef = useRef(0);
   const latestBundleIdRef = useRef("");
 
@@ -613,6 +619,57 @@ export default function App() {
       if (showRefreshing) setRefreshing(false);
     }
   }, [applyIncomingReport, modeParam]);
+
+  const loadSmtpHealth = useCallback(async () => {
+    try {
+      const resp = await fetch(`${API_BASE}/api/alerts/email/status`);
+      if (!resp.ok) throw new Error(`Request failed (${resp.status})`);
+      const json = await resp.json();
+      setSmtpHealth({
+        status: String(json?.status || "FAIL").toUpperCase(),
+        last_error: String(json?.last_error || ""),
+        last_checked_at: json?.last_checked_at || null,
+        recipient: json?.recipient || "anirudh.annamaneni1@gmail.com",
+      });
+    } catch (err) {
+      setSmtpHealth((prev) => ({
+        ...prev,
+        status: "FAIL",
+        last_error: err instanceof Error ? err.message : "Failed to load SMTP status",
+      }));
+    }
+  }, []);
+
+  const runSmtpTest = useCallback(async () => {
+    setSmtpTesting(true);
+    try {
+      const resp = await fetch(`${API_BASE}/api/alerts/email/test`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ to: "anirudh.annamaneni1@gmail.com" }),
+      });
+      if (!resp.ok) throw new Error(`Request failed (${resp.status})`);
+      const json = await resp.json();
+      setSmtpHealth({
+        status: String(json?.status || "FAIL").toUpperCase(),
+        last_error: String(json?.last_error || ""),
+        last_checked_at: json?.last_checked_at || null,
+        recipient: json?.recipient || "anirudh.annamaneni1@gmail.com",
+      });
+      if (!json?.ok) {
+        setError(String(json?.message || json?.last_error || "SMTP test failed"));
+      }
+    } catch (err) {
+      setSmtpHealth((prev) => ({
+        ...prev,
+        status: "FAIL",
+        last_error: err instanceof Error ? err.message : "SMTP test failed",
+      }));
+      setError(err instanceof Error ? err.message : "SMTP test failed");
+    } finally {
+      setSmtpTesting(false);
+    }
+  }, []);
 
   const loadMarketTape = useCallback(async () => {
     try {
@@ -694,6 +751,12 @@ export default function App() {
     const interval = setInterval(() => loadReport(), LIVE_REFRESH_INTERVAL_MS);
     return () => clearInterval(interval);
   }, [loadReport]);
+
+  useEffect(() => {
+    loadSmtpHealth();
+    const interval = setInterval(() => loadSmtpHealth(), LIVE_REFRESH_INTERVAL_MS * 2);
+    return () => clearInterval(interval);
+  }, [loadSmtpHealth]);
 
   useEffect(() => {
     loadMarketTape();
@@ -799,10 +862,12 @@ export default function App() {
   const pendingReview = data?.pendingOrdersReview || {};
   const pendingTop5 = pendingReview.pendingOrdersTop5 || [];
   const pendingAll = pendingReview.pendingOrdersAll || [];
-  const pendingRows = showAllPending ? pendingAll : pendingTop5;
-  const pendingCount = Number.isFinite(Number(pendingReview.pendingCount))
+  const pendingRows = pendingAll.length ? pendingAll : pendingTop5;
+  const pendingCountRaw = Number.isFinite(Number(pendingReview.pendingCount))
     ? Number(pendingReview.pendingCount)
     : null;
+  const pendingCount = pendingCountRaw === null ? pendingRows.length : pendingCountRaw;
+  const hasPendingOrders = pendingCount > 0;
   const ideasTop = Array.isArray(ideasData?.ideas)
     ? ideasData.ideas
     : Array.isArray(ideasData?.top_ideas)
@@ -1333,6 +1398,8 @@ export default function App() {
       : isPartialFetch
         ? "LIVE mode — partial data. Some metrics are unavailable."
         : "LIVE mode — fetch OK.";
+  const smtpStatusLabel = String(smtpHealth.status || "").toUpperCase() === "OK" ? "OK" : "FAIL";
+  const dataStateWithSmtp = `${dataStateText} Gmail SMTP: ${smtpStatusLabel}.`;
   const netLiqDisplay = isFailedFetch ? "N/A" : fmtUsd(netLiq);
   const bprDisplay = isFailedFetch ? "N/A" : fmtUsd(account.bpr_used_usd);
   const deltaDisplay = isFailedFetch ? "N/A" : hasOpenPositions ? fmtSigned(delta, 1) : "Neutral (Flat)";
@@ -1397,6 +1464,15 @@ export default function App() {
             <span className="knob" />
           </button>
         </label>
+        <button
+          type="button"
+          className="link-button debug-link"
+          onClick={runSmtpTest}
+          disabled={smtpTesting}
+          title={`Send SMTP test email to ${smtpHealth.recipient || "anirudh.annamaneni1@gmail.com"}`}
+        >
+          {smtpTesting ? "Testing SMTP..." : "Test SMTP Email"}
+        </button>
         {import.meta.env.DEV ? (
           <button type="button" className="link-button debug-link" onClick={exportDebugReport}>
             Debug Export
@@ -1405,7 +1481,7 @@ export default function App() {
       </div>
 
       <section className={`data-state-banner ${dataStateTone}`}>
-        {dataStateText}
+        {dataStateWithSmtp}
       </section>
 
       {error ? (
@@ -2214,9 +2290,10 @@ export default function App() {
             )}
           </section>
 
+          {hasPendingOrders ? (
           <section className="panel pending-panel">
             <div className="pending-header">
-              <h2>Pending Orders Review (Top 5)</h2>
+              <h2>Pending Orders Review</h2>
               <div className="pending-controls">
                 <button type="button" className="refresh-button" onClick={refreshPendingOrders} disabled={pendingRefreshing}>
                   {pendingRefreshing ? "Refreshing..." : "Refresh"}
@@ -2277,12 +2354,8 @@ export default function App() {
                 <p className="muted">No pending orders.</p>
               )}
             </div>
-            {pendingAll.length > 5 ? (
-              <button type="button" className="link-button" onClick={() => setShowAllPending((v) => !v)}>
-                {showAllPending ? `Show top 5` : `View all (${pendingAll.length})`}
-              </button>
-            ) : null}
           </section>
+          ) : null}
 
           {showGuardrailsSection ? (
           <section className="panel guardrails-panel">
