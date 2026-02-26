@@ -6,6 +6,7 @@ const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:8787";
 const DEMO_MODE_STORAGE_KEY = "portfolioHealth_demoMode";
 const SIGNAL_MODULES_STORAGE_KEY = "portfolioHealth_signalModulesVisible";
 const PRIORITY_QUEUE_STORAGE_KEY = "portfolioHealth_priorityQueueVisible";
+const NET_LIQ_VISIBILITY_STORAGE_KEY = "portfolioHealth_netLiqVisible";
 const LIVE_REFRESH_INTERVAL_MS = 15000;
 const MARKET_TAPE_DEFAULT_SYMBOLS = ["SPX", "NDX", "VIX", "GLD", "IBIT"];
 
@@ -530,6 +531,15 @@ export default function App() {
       return false;
     }
   });
+  const [showNetLiquidity, setShowNetLiquidity] = useState(() => {
+    try {
+      const raw = window.localStorage.getItem(NET_LIQ_VISIBILITY_STORAGE_KEY);
+      if (raw === null) return false;
+      return raw === "true";
+    } catch {
+      return false;
+    }
+  });
   const [error, setError] = useState("");
   const [showErrorDetails, setShowErrorDetails] = useState(false);
   const [marketTapeError, setMarketTapeError] = useState("");
@@ -845,6 +855,14 @@ export default function App() {
       // ignore storage failures
     }
   }, [showPriorityQueue]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(NET_LIQ_VISIBILITY_STORAGE_KEY, String(showNetLiquidity));
+    } catch {
+      // ignore storage failures
+    }
+  }, [showNetLiquidity]);
 
   useEffect(() => {
     setShowErrorDetails(false);
@@ -1403,7 +1421,7 @@ export default function App() {
         : "LIVE mode — fetch OK.";
   const smtpStatusLabel = String(smtpHealth.status || "").toUpperCase() === "OK" ? "OK" : "FAIL";
   const dataStateWithSmtp = `${dataStateText} Gmail SMTP: ${smtpStatusLabel}.`;
-  const netLiqDisplay = isFailedFetch ? "N/A" : fmtUsd(netLiq);
+  const netLiqDisplay = isFailedFetch ? "N/A" : showNetLiquidity ? fmtUsd(netLiq) : "$$$";
   const bprDisplay = isFailedFetch ? "N/A" : fmtUsd(account.bpr_used_usd);
   const deltaDisplay = isFailedFetch ? "N/A" : hasOpenPositions ? fmtSigned(delta, 1) : "Neutral (Flat)";
   const thetaDisplay = isFailedFetch ? "N/A" : fmtUsd(theta);
@@ -1452,6 +1470,17 @@ export default function App() {
             className={`demo-switch ${showGuardrailsSection ? "on" : "off"}`}
             aria-pressed={showGuardrailsSection}
             onClick={() => setShowGuardrailsSection((prev) => !prev)}
+          >
+            <span className="knob" />
+          </button>
+        </label>
+        <label className="demo-toggle" title="Show or hide Net Liquidity value">
+          <span>Net Liquidity</span>
+          <button
+            type="button"
+            className={`demo-switch ${showNetLiquidity ? "on" : "off"}`}
+            aria-pressed={showNetLiquidity}
+            onClick={() => setShowNetLiquidity((prev) => !prev)}
           >
             <span className="knob" />
           </button>
