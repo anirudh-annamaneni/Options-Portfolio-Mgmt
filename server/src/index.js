@@ -47,7 +47,6 @@ let latestBundleId = "";
 let latestEvaluationId = "";
 const deterministicReportCache = new Map();
 const RULESET_SHA = getRulesetSha();
-const MARKET_REGIME_STATE_PATH = path.resolve(__dirname, "../data/market_regime_state.json");
 const QUOTE_STALE_SEC = Number(process.env.QUOTE_STALE_SEC || 30);
 const GREEKS_STALE_MIN = Number(process.env.GREEKS_STALE_MIN || 5);
 const ORDERS_STALE_SEC = Number(process.env.ORDERS_STALE_SEC || 20);
@@ -68,7 +67,7 @@ const closeWinnerAlertState = {
   sentByPosition: new Map(),
 };
 const recommendationsService = new RecommendationsService({ persist: false });
-const marketRegimeService = new MarketRegimeService({ statePath: MARKET_REGIME_STATE_PATH, symbol: "SPY" });
+const marketRegimeService = new MarketRegimeService({ symbol: "SPY" });
 const MARKET_TAPE_DEFAULT_SYMBOLS = ["SPX", "NDX", "VIX", "GLD", "IBIT"];
 const MARKET_TAPE_DEMO_ITEMS = [
   { symbol: "SPX", label: "S&P 500", name: "S&P 500", last: 6895.63, priorClose: 6841.0, pctChange: 0.8, source: "demo" },

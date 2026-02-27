@@ -276,11 +276,38 @@ function capitalEfficiencyGradeRank(grade) {
   return 3;
 }
 
-function getEngineStatePath() {
-  const custom = process.env.OPM_ENGINE_STATE_PATH;
-  if (custom && custom.trim()) return custom.trim();
-  return path.resolve(__dirname, "../../data/engine_state.json");
+function createEmptyEngineState() {
+  return {
+    peak_net_liq: 0,
+    daily: {},
+    alert_memory: {},
+    signal_memory: {},
+    hysteresis: {},
+    close_winner_memory: {},
+    close_winner_controls: {},
+  };
 }
+
+function normalizeEngineState(raw) {
+  if (!raw || typeof raw !== "object") return createEmptyEngineState();
+  return {
+    peak_net_liq: asNumber(raw.peak_net_liq, 0),
+    daily: raw.daily && typeof raw.daily === "object" ? raw.daily : {},
+    alert_memory: raw.alert_memory && typeof raw.alert_memory === "object" ? raw.alert_memory : {},
+    signal_memory: raw.signal_memory && typeof raw.signal_memory === "object" ? raw.signal_memory : {},
+    hysteresis: raw.hysteresis && typeof raw.hysteresis === "object" ? raw.hysteresis : {},
+    close_winner_memory:
+      raw.close_winner_memory && typeof raw.close_winner_memory === "object"
+        ? raw.close_winner_memory
+        : {},
+    close_winner_controls:
+      raw.close_winner_controls && typeof raw.close_winner_controls === "object"
+        ? raw.close_winner_controls
+        : {},
+  };
+}
+
+let engineStateMemory = createEmptyEngineState();
 
 function toSnake(input) {
   return String(input || "")
@@ -1854,68 +1881,12 @@ function applyPanicSuppression(items, metrics) {
 }
 
 function readEngineState() {
-  const engineStatePath = getEngineStatePath();
-  try {
-    if (!fs.existsSync(engineStatePath)) {
-      return {
-        peak_net_liq: 0,
-        daily: {},
-        alert_memory: {},
-        signal_memory: {},
-        hysteresis: {},
-        close_winner_memory: {},
-        close_winner_controls: {},
-      };
-    }
-    const raw = JSON.parse(fs.readFileSync(engineStatePath, "utf-8"));
-    if (!raw || typeof raw !== "object") {
-      return {
-        peak_net_liq: 0,
-        daily: {},
-        alert_memory: {},
-        signal_memory: {},
-        hysteresis: {},
-        close_winner_memory: {},
-        close_winner_controls: {},
-      };
-    }
-    return {
-      peak_net_liq: asNumber(raw.peak_net_liq, 0),
-      daily: raw.daily && typeof raw.daily === "object" ? raw.daily : {},
-      alert_memory: raw.alert_memory && typeof raw.alert_memory === "object" ? raw.alert_memory : {},
-      signal_memory: raw.signal_memory && typeof raw.signal_memory === "object" ? raw.signal_memory : {},
-      hysteresis: raw.hysteresis && typeof raw.hysteresis === "object" ? raw.hysteresis : {},
-      close_winner_memory:
-        raw.close_winner_memory && typeof raw.close_winner_memory === "object"
-          ? raw.close_winner_memory
-          : {},
-      close_winner_controls:
-        raw.close_winner_controls && typeof raw.close_winner_controls === "object"
-          ? raw.close_winner_controls
-          : {},
-    };
-  } catch {
-    return {
-      peak_net_liq: 0,
-      daily: {},
-      alert_memory: {},
-      signal_memory: {},
-      hysteresis: {},
-      close_winner_memory: {},
-      close_winner_controls: {},
-    };
-  }
+  engineStateMemory = normalizeEngineState(engineStateMemory);
+  return JSON.parse(JSON.stringify(engineStateMemory));
 }
 
 function writeEngineState(state) {
-  const engineStatePath = getEngineStatePath();
-  try {
-    const dir = path.dirname(engineStatePath);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(engineStatePath, JSON.stringify(state, null, 2));
-  } catch {
-    // best effort
-  }
+  engineStateMemory = normalizeEngineState(state);
 }
 
 function minutesSince(isoTs, now) {
@@ -3194,6 +3165,10 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
 
 export function getRulesetSha() {
   return RULESET_SHA;
+}
+
+export function resetEngineStateForTests() {
+  engineStateMemory = createEmptyEngineState();
 }
 
 export function setCloseWinnerControl({

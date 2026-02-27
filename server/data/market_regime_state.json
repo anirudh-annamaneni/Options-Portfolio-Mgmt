@@ -1,0 +1,27 @@
+{
+  "history": [],
+  "historyFetchedAt": null,
+  "alignmentMemory": {
+    "SPY_NEUTRAL_0": {
+      "consecutive": 0,
+      "first_seen_at": null,
+      "last_seen_at": "2026-02-27T21:39:29.360Z",
+      "last_alert_day": null,
+      "last_alert_severity": null
+    },
+    "SPY_NEUTRAL_-1": {
+      "consecutive": 0,
+      "first_seen_at": null,
+      "last_seen_at": "2026-02-27T21:40:29.295Z",
+      "last_alert_day": null,
+      "last_alert_severity": null
+    },
+    "SPY_NEUTRAL_1": {
+      "consecutive": 0,
+      "first_seen_at": null,
+      "last_seen_at": "2026-02-27T18:36:51.422Z",
+      "last_alert_day": null,
+      "last_alert_severity": null
+    }
+  }
+}

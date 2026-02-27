@@ -1,18 +1,8 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
-import { buildPortfolioReport } from '../src/lib/ruleEngine.js';
+import { buildPortfolioReport, resetEngineStateForTests } from '../src/lib/ruleEngine.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-process.env.OPM_ENGINE_STATE_PATH = path.resolve(__dirname, './tmp_engine_state_rule_tests.json');
-try {
-  fs.unlinkSync(process.env.OPM_ENGINE_STATE_PATH);
-} catch {
-  // ignore missing state file
-}
+resetEngineStateForTests();
 
 function mkPos({
   symbol = 'XOM',

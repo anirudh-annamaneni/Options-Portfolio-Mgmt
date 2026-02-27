@@ -1,6 +1,3 @@
-import fs from "node:fs";
-import path from "node:path";
-
 function clamp01(value) {
   const n = Number(value);
   if (!Number.isFinite(n)) return 0;
@@ -62,7 +59,6 @@ function normalizeBaseUrl(raw, fallback) {
 
 export class MarketRegimeService {
   constructor({
-    statePath,
     symbol = "SPY",
     historyTtlMs = Number(process.env.SPY_HISTORY_CACHE_TTL_MS || 6 * 60 * 60 * 1000),
     minBars = 260,
@@ -70,36 +66,15 @@ export class MarketRegimeService {
     this.symbol = symbol;
     this.historyTtlMs = historyTtlMs;
     this.minBars = minBars;
-    this.statePath =
-      statePath || path.resolve(process.cwd(), "server/data/market_regime_state.json");
     this.state = this.loadState();
   }
 
   loadState() {
-    try {
-      if (!fs.existsSync(this.statePath)) {
-        return { history: [], historyFetchedAt: null, alignmentMemory: {} };
-      }
-      const parsed = JSON.parse(fs.readFileSync(this.statePath, "utf-8"));
-      return {
-        history: Array.isArray(parsed?.history) ? parsed.history : [],
-        historyFetchedAt: parsed?.historyFetchedAt || null,
-        alignmentMemory: parsed?.alignmentMemory && typeof parsed.alignmentMemory === "object"
-          ? parsed.alignmentMemory
-          : {},
-      };
-    } catch {
-      return { history: [], historyFetchedAt: null, alignmentMemory: {} };
-    }
+    return { history: [], historyFetchedAt: null, alignmentMemory: {} };
   }
 
   saveState() {
-    try {
-      fs.mkdirSync(path.dirname(this.statePath), { recursive: true });
-      fs.writeFileSync(this.statePath, JSON.stringify(this.state, null, 2));
-    } catch {
-      // best effort only
-    }
+    // in-memory only
   }
 
   async fetchMassiveHistory() {

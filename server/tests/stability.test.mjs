@@ -3,20 +3,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { buildPortfolioReport } from "../src/lib/ruleEngine.js";
+import { buildPortfolioReport, resetEngineStateForTests } from "../src/lib/ruleEngine.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const statePath = path.resolve(__dirname, "./tmp_engine_state_stability.json");
 const fixturePath = path.resolve(__dirname, "./fixtures/golden_report.json");
-process.env.OPM_ENGINE_STATE_PATH = statePath;
 
 function resetState() {
-  try {
-    if (fs.existsSync(statePath)) fs.unlinkSync(statePath);
-  } catch {
-    // best effort
-  }
+  resetEngineStateForTests();
 }
 
 function sanitize(report) {
