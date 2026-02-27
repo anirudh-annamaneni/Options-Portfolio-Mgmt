@@ -1423,7 +1423,7 @@ export default function App() {
     const heatMeta = capitalEfficiencyHeatMeta(score);
     const heatOpacity = capitalEfficiencyHeatOpacity(score);
     const touchValue = toFinite(row?.touchPct);
-    const gammaRisk = toFinite(row?.riskBreakdown?.gammaRisk);
+    const gammaDanger = toFinite(row?.riskBreakdown?.gammaDanger);
     const dteValue = toFinite(row?.dte);
     const showGradeBadge = ["ELITE", "DEAD_CAPITAL", "HIGH_RISK_LOW_REWARD"].includes(tier);
     const thetaPctRaw = toFinite(row?.thetaROBP_pct);
@@ -1457,7 +1457,7 @@ export default function App() {
         <div className="capital-efficiency-row-body">
           <div className="capital-efficiency-chip-row">
             {touchValue !== null && touchValue >= 40 ? <span className="idea-chip">Touch {touchValue.toFixed(1)}%</span> : null}
-            {gammaRisk !== null && gammaRisk >= 0.6 ? <span className="idea-chip">Gamma rising</span> : null}
+            {gammaDanger !== null && gammaDanger >= 0.6 ? <span className="idea-chip">Gamma danger</span> : null}
             {dteValue !== null && dteValue <= 10 ? <span className="idea-chip">DTE {Math.round(dteValue)}</span> : null}
             {toFinite(row?.thetaPerDay) !== null && toFinite(row?.thetaPerDay) <= 0 ? <span className="idea-chip">No carry</span> : null}
             {Boolean(row?.thetaROBP_scale_warning) ? <span className="idea-chip">⚠ Check scaling</span> : null}
@@ -1474,7 +1474,7 @@ export default function App() {
           <div className="capital-efficiency-detail-grid">
             <span>Touch risk: {toFinite(row?.riskBreakdown?.touchRisk) === null ? "N/A" : `${(toFinite(row.riskBreakdown.touchRisk) * 100).toFixed(1)}%`}</span>
             <span>DTE risk: {toFinite(row?.riskBreakdown?.dteRisk) === null ? "N/A" : `${(toFinite(row.riskBreakdown.dteRisk) * 100).toFixed(1)}%`}</span>
-            <span>Gamma risk: {gammaRisk === null ? "N/A" : `${(gammaRisk * 100).toFixed(1)}%`}</span>
+            <span>Gamma danger: {gammaDanger === null ? "N/A" : `${(gammaDanger * 100).toFixed(1)}%`}</span>
           </div>
           {Array.isArray(row.nextSteps) && row.nextSteps.length ? (
             <ul className="risk-checklist-bullets capital-efficiency-next-steps">
