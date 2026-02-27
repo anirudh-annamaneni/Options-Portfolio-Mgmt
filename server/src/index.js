@@ -47,9 +47,6 @@ let latestBundleId = "";
 let latestEvaluationId = "";
 const deterministicReportCache = new Map();
 const RULESET_SHA = getRulesetSha();
-const EVAL_LOG_DIR = path.resolve(__dirname, "../data/evaluations");
-const REPLAY_STORE_PATH = path.resolve(__dirname, "../data/replay_bundles.json");
-const RECOMMENDER_STORE_PATH = path.resolve(__dirname, "../data/recommendations_store.json");
 const MARKET_REGIME_STATE_PATH = path.resolve(__dirname, "../data/market_regime_state.json");
 const QUOTE_STALE_SEC = Number(process.env.QUOTE_STALE_SEC || 30);
 const GREEKS_STALE_MIN = Number(process.env.GREEKS_STALE_MIN || 5);
@@ -70,7 +67,7 @@ const redAlertState = {
 const closeWinnerAlertState = {
   sentByPosition: new Map(),
 };
-const recommendationsService = new RecommendationsService({ storePath: RECOMMENDER_STORE_PATH });
+const recommendationsService = new RecommendationsService({ persist: false });
 const marketRegimeService = new MarketRegimeService({ statePath: MARKET_REGIME_STATE_PATH, symbol: "SPY" });
 const MARKET_TAPE_DEFAULT_SYMBOLS = ["SPX", "NDX", "VIX", "GLD", "IBIT"];
 const MARKET_TAPE_DEMO_ITEMS = [
@@ -977,69 +974,6 @@ function buildBundleId(bundle) {
 
 function buildEvaluationId(bundleId) {
   return `eval_${Date.now()}_${String(bundleId || "").slice(-8)}`;
-}
-
-function ensureDir(dirPath) {
-  if (!fs.existsSync(dirPath)) fs.mkdirSync(dirPath, { recursive: true });
-}
-
-function readReplayStore() {
-  try {
-    if (!fs.existsSync(REPLAY_STORE_PATH)) return [];
-    const parsed = JSON.parse(fs.readFileSync(REPLAY_STORE_PATH, "utf-8"));
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-function writeReplayStore(rows) {
-  ensureDir(path.dirname(REPLAY_STORE_PATH));
-  fs.writeFileSync(REPLAY_STORE_PATH, JSON.stringify(rows, null, 2));
-}
-
-function persistEvaluationArtifacts({ evaluationId, bundleId, bundle, report, missingSections = [], partial = false }) {
-  try {
-    ensureDir(EVAL_LOG_DIR);
-    const topMetrics = {
-      net_liq_usd: report?.account?.net_liq_usd,
-      bpr_used_usd: report?.account?.bpr_used_usd,
-      bpr_used_pct_netliq: report?.account?.bpr_used_pct_netliq,
-      net_delta: report?.portfolio?.net_beta_weighted_delta,
-      net_theta: report?.portfolio?.net_theta_usd_per_day,
-      health_score: report?.portfolio?.health_score,
-      status: report?.portfolio?.status,
-      confidence: report?.portfolio?.portfolio_confidence,
-      alerts: (report?.portfolio?.alerts || []).length,
-      actions: (report?.portfolio?.action_queue || []).length,
-    };
-    const summary = {
-      evaluation_id: evaluationId,
-      bundle_id: bundleId,
-      report_version: report?.report_version || 0,
-      partial: Boolean(partial),
-      missing_sections: missingSections,
-      ruleset_sha: report?.ruleset_sha || RULESET_SHA,
-      top_metrics: topMetrics,
-      actions: report?.portfolio?.action_queue || [],
-      rule_outputs: report?.portfolio?.alerts || [],
-      data_quality: report?.data_quality || {},
-      bundle,
-    };
-    fs.writeFileSync(path.join(EVAL_LOG_DIR, `${evaluationId}.json`), JSON.stringify(summary, null, 2));
-
-    const replay = readReplayStore();
-    replay.unshift({
-      bundle_id: bundleId,
-      evaluation_id: evaluationId,
-      timestamp: report?.timestamp || new Date().toISOString(),
-      bundle,
-      report,
-    });
-    writeReplayStore(replay.slice(0, 20));
-  } catch {
-    // best effort logging
-  }
 }
 
 function quoteStalenessSeconds() {
@@ -2702,22 +2636,6 @@ app.get("/api/debug/export/latest", (req, res) => {
   });
 });
 
-app.get("/api/debug/replay/:bundleId", (req, res) => {
-  const bundleId = String(req.params.bundleId || "");
-  const replay = readReplayStore();
-  const found = replay.find((row) => row.bundle_id === bundleId);
-  if (!found) {
-    return res.status(404).json({ error: "bundle_not_found", bundle_id: bundleId });
-  }
-  return res.json({
-    replay: true,
-    bundle_id: bundleId,
-    evaluation_id: found.evaluation_id,
-    timestamp: new Date().toISOString(),
-    report: found.report,
-  });
-});
-
 function ivToFraction(v) {
   const n = Number(v);
   if (!Number.isFinite(n) || n <= 0) return null;
@@ -4015,14 +3933,6 @@ async function computeLiveReport() {
   }
   latestBundleId = bundleId;
   latestEvaluationId = evaluationId;
-  persistEvaluationArtifacts({
-    evaluationId,
-    bundleId,
-    bundle: evaluationBundle,
-    report: cachedReport,
-    partial: report.partial,
-    missingSections: report.missing_sections,
-  });
   lastSnapshot = {
     balances,
     positions: enrichedPositions,

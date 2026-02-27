@@ -157,6 +157,22 @@ function closeWinnerGroupKey(row) {
   return `${symbol}|${cycle}|${strategy}`;
 }
 
+function normalizeExpirationCycle(value) {
+  const raw = String(value || "").trim();
+  if (!raw) return "UNKNOWN";
+  const ymd = raw.slice(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(ymd)) return ymd;
+  const parsed = new Date(raw);
+  if (!Number.isNaN(parsed.getTime())) return parsed.toISOString().slice(0, 10);
+  return raw;
+}
+
+function capitalEfficiencyGroupKey(row) {
+  const symbol = String(row?.symbol || "UNKNOWN").toUpperCase();
+  const cycle = normalizeExpirationCycle(row?.expiration_cycle);
+  return `${symbol}|${cycle}`;
+}
+
 function closeWinnerIsShortPremiumStrategy(strategy) {
   const normalized = String(strategy || "").toLowerCase();
   return normalized === "short_strangle" ||
@@ -766,9 +782,7 @@ function computeCapitalEfficiency({ mapped, totalBpr }) {
   const groups = new Map();
   for (const row of mapped || []) {
     if (!closeWinnerIsShortPremiumStrategy(row?.strategy)) continue;
-    const symbol = String(row?.symbol || "UNKNOWN").toUpperCase();
-    const cycle = String(row?.expiration_cycle || "UNKNOWN");
-    const key = `${symbol}|${cycle}`;
+    const key = capitalEfficiencyGroupKey(row);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(row);
   }
@@ -783,14 +797,28 @@ function computeCapitalEfficiency({ mapped, totalBpr }) {
       1,
       rows.reduce((sum, row) => sum + Math.max(0, asNumber(row?.contracts, 0)), 0)
     );
-    const bpr = Math.max(0, rows.reduce((sum, row) => sum + asNumber(row?.bpr, 0), 0));
-    const thetaSigned = rows.reduce((sum, row) => sum + asNumber(row?.theta, 0), 0);
+    const bprDirect = Math.max(0, rows.reduce((sum, row) => sum + asNumber(row?.bpr, 0), 0));
+    const bprFromPremium = rows.reduce((sum, row) => {
+      const contracts = Math.max(0, asNumber(row?.contracts, 0));
+      const multiplier = Math.abs(asNumber(row?.multiplier, 100));
+      const premium = Math.abs(asNumber(row?.mark_price ?? row?.average_open_price, 0));
+      return sum + (contracts * multiplier * premium);
+    }, 0);
+    const bpr = Math.max(0, bprDirect, bprFromPremium);
+    const thetaSignedDirect = rows.reduce((sum, row) => sum + asNumber(row?.theta, 0), 0);
+    const thetaSignedFromRatio = rows.reduce((sum, row) => {
+      const thetaRatio = firstFiniteNumber(row?.theta_ratio, row?.["theta-ratio"]);
+      if (thetaRatio === null) return sum;
+      const contracts = Math.max(0, asNumber(row?.contracts, 0));
+      const direction = String(row?.quantity_direction || "").toUpperCase();
+      const sideSign = direction === "SHORT" ? -1 : direction === "LONG" ? 1 : 1;
+      const multiplier = Math.abs(asNumber(row?.multiplier, 100));
+      return sum + (thetaRatio * contracts * sideSign * multiplier);
+    }, 0);
+    const thetaSigned = Math.abs(thetaSignedDirect) > 1e-6 ? thetaSignedDirect : thetaSignedFromRatio;
     const thetaPerDay = Math.max(thetaSigned, 0);
     const thetaRaw = rows.reduce((sum, row) => sum + asNumber(row?.theta_ratio, 0), 0);
-    const thetaAfterMultiplier = rows.reduce(
-      (sum, row) => sum + (asNumber(row?.theta_ratio, 0) * Math.abs(asNumber(row?.contracts, 0)) * Math.abs(asNumber(row?.multiplier, 100))),
-      0
-    );
+    const thetaAfterMultiplier = thetaSignedFromRatio;
     const deltaNet = rows.reduce((sum, row) => sum + asNumber(row?.delta, 0), 0);
     const gammaNet = rows.reduce((sum, row) => sum + asNumber(row?.gamma, 0), 0);
     const touchFraction = clamp(Math.max(...rows.map((row) => asNumber(row?.touch_probability, 0))), 0, 1);
@@ -1545,7 +1573,16 @@ function calcPositionBpr(position) {
   if (direct !== null) return Math.abs(asNumber(direct));
 
   const qty = Math.abs(asNumber(position.quantity, 0));
-  const mark = Math.abs(asNumber(position["mark-price"] ?? position.mark_price ?? position["last-price"], 0));
+  const mark = Math.abs(asNumber(
+    position["mark-price"] ??
+    position.mark_price ??
+    position["last-price"] ??
+    position.close_price ??
+    position["close-price"] ??
+    position.average_open_price ??
+    position["average-open-price"],
+    0
+  ));
   const multiplier = String(position["instrument-type"] || "").toLowerCase().includes("option") ? 100 : 1;
   return qty * mark * multiplier;
 }
@@ -2617,7 +2654,7 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
   const capitalEfficiency = computeCapitalEfficiency({ mapped, totalBpr });
   for (const row of mapped) {
     const signal = closeWinnerSignals.by_position_key.get(closeWinnerGroupKey(row)) || null;
-    const efficiencySignal = capitalEfficiency.by_position_key.get(closeWinnerGroupKey(row)) || null;
+    const efficiencySignal = capitalEfficiency.by_position_key.get(capitalEfficiencyGroupKey(row)) || null;
     row.close_winner_signal = signal;
     row.capital_efficiency = efficiencySignal;
     row.view.close_winner_signal = signal;

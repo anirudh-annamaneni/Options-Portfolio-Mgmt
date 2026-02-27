@@ -1030,8 +1030,10 @@ function normalizeOpenAiJson(text) {
 }
 
 export class RecommendationsService {
-  constructor({ storePath } = {}) {
-    this.storePath = storePath || path.resolve(process.cwd(), "server/data/recommendations_store.json");
+  constructor({ storePath = null, persist = false } = {}) {
+    this.storePath = storePath || null;
+    this.persist = Boolean(persist && this.storePath);
+    this.memoryStore = { latest: null, history: [], feedback: [], shown_history: {}, snapshots: {} };
     this.cache = new Map();
     this.breadthCache = new Map();
     this.marketMetricsCache = new Map();
@@ -1076,6 +1078,9 @@ export class RecommendationsService {
   }
 
   readStore() {
+    if (!this.persist) {
+      return JSON.parse(JSON.stringify(this.memoryStore));
+    }
     try {
       if (!fs.existsSync(this.storePath)) {
         return { latest: null, history: [], feedback: [], shown_history: {}, snapshots: {} };
@@ -1094,6 +1099,10 @@ export class RecommendationsService {
   }
 
   writeStore(store) {
+    if (!this.persist) {
+      this.memoryStore = JSON.parse(JSON.stringify(store || { latest: null, history: [], feedback: [], shown_history: {}, snapshots: {} }));
+      return;
+    }
     fs.mkdirSync(path.dirname(this.storePath), { recursive: true });
     fs.writeFileSync(this.storePath, JSON.stringify(store, null, 2));
   }
