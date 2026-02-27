@@ -16,7 +16,6 @@
       {
         "rule_id": "R_EARNINGS_ACT_NOW",
         "symbol": "AAPL",
-        "position_id": "AAPL-2026-04-10-option--1-dte42",
         "status": "SKIPPED_MISSING_DATA",
         "missing_metrics": [
           "days_to_earnings"
@@ -25,7 +24,6 @@
       {
         "rule_id": "R_EARNINGS_BEFORE_EXPIRY_PREPARE",
         "symbol": "AAPL",
-        "position_id": "AAPL-2026-04-10-option--1-dte42",
         "status": "SKIPPED_MISSING_DATA",
         "missing_metrics": [
           "days_to_earnings"
@@ -34,7 +32,6 @@
       {
         "rule_id": "PP_DO_NOTHING_PROTECTION",
         "symbol": "AAPL",
-        "position_id": "AAPL-2026-04-10-option--1-dte42",
         "status": "SKIPPED_MISSING_DATA",
         "missing_metrics": [
           "underlying_move_vs_expected"
@@ -43,7 +40,6 @@
       {
         "rule_id": "PP_HIGH_IV_ENTRY_HOLD",
         "symbol": "AAPL",
-        "position_id": "AAPL-2026-04-10-option--1-dte42",
         "status": "SKIPPED_MISSING_DATA",
         "missing_metrics": [
           "entry_ivr"
@@ -52,7 +48,6 @@
       {
         "rule_id": "R_EARNINGS_ACT_NOW",
         "symbol": "TSLA",
-        "position_id": "TSLA-2026-03-18-option--1-dte19",
         "status": "SKIPPED_MISSING_DATA",
         "missing_metrics": [
           "days_to_earnings"
@@ -61,7 +56,6 @@
       {
         "rule_id": "R_EARNINGS_BEFORE_EXPIRY_PREPARE",
         "symbol": "TSLA",
-        "position_id": "TSLA-2026-03-18-option--1-dte19",
         "status": "SKIPPED_MISSING_DATA",
         "missing_metrics": [
           "days_to_earnings"
@@ -70,7 +64,6 @@
       {
         "rule_id": "PP_DO_NOTHING_PROTECTION",
         "symbol": "TSLA",
-        "position_id": "TSLA-2026-03-18-option--1-dte19",
         "status": "SKIPPED_MISSING_DATA",
         "missing_metrics": [
           "underlying_move_vs_expected"
@@ -79,7 +72,6 @@
       {
         "rule_id": "PP_HIGH_IV_ENTRY_HOLD",
         "symbol": "TSLA",
-        "position_id": "TSLA-2026-03-18-option--1-dte19",
         "status": "SKIPPED_MISSING_DATA",
         "missing_metrics": [
           "entry_ivr"
@@ -88,7 +80,6 @@
       {
         "rule_id": "R_DRAWDOWN_ACT_NOW",
         "symbol": null,
-        "position_id": null,
         "status": "SKIPPED_MISSING_DATA",
         "missing_metrics": [
           "drawdown_pct_from_peak"
@@ -178,13 +169,11 @@
         "action": "close_or_roll",
         "scope": "position",
         "symbol": "TSLA",
-        "position_id": "TSLA-2026-03-18-option--1-dte19",
         "reason_rule_id": "R_POSITION_21DTE_ACT_NOW",
         "severity_tier": "CRITICAL",
         "category": "Gamma",
         "time_sensitivity": "IMMEDIATE",
         "ui_lane": "ACT_NOW",
-        "impact_score": 0.249,
         "action_id": "dbd49e02423fd8057eb3930305678a4ceb4476d6f739d9c49dbfb4e19b43b618"
       },
       {
@@ -196,7 +185,6 @@
         "category": "Concentration",
         "time_sensitivity": "TODAY",
         "ui_lane": "ACT_NOW",
-        "impact_score": 0.3,
         "action_id": "f81e23bccf5852aa08add0612468875b76d63c8c5e61aa3f0a20c2dca4a570a8"
       },
       {
@@ -208,7 +196,6 @@
         "category": "Concentration",
         "time_sensitivity": "TODAY",
         "ui_lane": "ACT_NOW",
-        "impact_score": 0.3,
         "action_id": "baae066d1bd4aeaf11bcd60a1acb76ea9b3929dcb90ffcec4d6cf3b2f35bf2fb"
       },
       {
@@ -216,13 +203,11 @@
         "action": "close_position",
         "scope": "position",
         "symbol": "AAPL",
-        "position_id": "AAPL-2026-04-10-option--1-dte42",
         "reason_rule_id": "M_CLOSE_WINNER_50PCT",
         "severity_tier": "LOW",
         "category": "Execution",
         "time_sensitivity": "THIS_WEEK",
         "ui_lane": "MAINTAIN",
-        "impact_score": 0.1,
         "action_id": "8de782d6c13dbac61ee48d5bea9624ed09b5026b08fb0192825ecd458ac1d43c"
       },
       {
@@ -234,7 +219,6 @@
         "category": "Direction",
         "time_sensitivity": "TODAY",
         "ui_lane": "ACT_NOW",
-        "impact_score": 0.45,
         "action_id": "212ffe40108b544d9a2af3e9860ff91208590af4da218e3c59fe7381c6c97d2b"
       }
     ],
@@ -247,8 +231,7 @@
           "rule_id": "R_POSITION_21DTE_ACT_NOW",
           "rule_trigger": "Position is at or inside 21 DTE. Must close (defined risk) or roll/close (undefined risk).",
           "recommended_next_step": "Close Or Roll",
-          "symbol": "TSLA",
-          "position_id": "TSLA-2026-03-18-option--1-dte19"
+          "symbol": "TSLA"
         },
         {
           "severity_tier": "HIGH",
@@ -284,8 +267,7 @@
           "rule_id": "M_CLOSE_WINNER_50PCT",
           "rule_trigger": "Winner reached 50% of max profit. Close per plan.",
           "recommended_next_step": "Close Position",
-          "symbol": "AAPL",
-          "position_id": "AAPL-2026-04-10-option--1-dte42"
+          "symbol": "AAPL"
         },
         {
           "severity_tier": "LOW",
@@ -294,8 +276,7 @@
           "rule_id": "PP_ONE_SIDED_TESTED_HOLD",
           "rule_trigger": "One-sided test only. Do nothing unless short delta > 0.35.",
           "recommended_next_step": "Monitor",
-          "symbol": "TSLA",
-          "position_id": "TSLA-2026-03-18-option--1-dte19"
+          "symbol": "TSLA"
         },
         {
           "severity_tier": "INFO",
@@ -304,8 +285,7 @@
           "rule_id": "PP_THETA_TIME_HOLD",
           "rule_trigger": "Let theta work.",
           "recommended_next_step": "None",
-          "symbol": "AAPL",
-          "position_id": "AAPL-2026-04-10-option--1-dte42"
+          "symbol": "AAPL"
         }
       ]
     },
@@ -317,16 +297,13 @@
         "category": "Gamma",
         "time_sensitivity": "IMMEDIATE",
         "ui_lane": "ACT_NOW",
-        "proximity_score": 1.105,
         "risk_estimate": 0.45,
-        "impact_score": 0.249,
         "rule_id": "R_POSITION_21DTE_ACT_NOW",
         "message": "Position is at or inside 21 DTE. Must close (defined risk) or roll/close (undefined risk).",
         "actions": [
           "close_or_roll"
         ],
         "symbol": "TSLA",
-        "position_id": "TSLA-2026-03-18-option--1-dte19",
         "expiry": "2026-03-18",
         "strategy": "option",
         "leg_signature": "TSLA",
@@ -337,9 +314,6 @@
         "affected_symbols": [
           "TSLA"
         ],
-        "affected_positions": [
-          "TSLA-2026-03-18-option--1-dte19"
-        ],
         "affected_count": 1
       },
       {
@@ -349,9 +323,7 @@
         "category": "Direction",
         "time_sensitivity": "TODAY",
         "ui_lane": "ACT_NOW",
-        "proximity_score": 2,
         "risk_estimate": 0.45,
-        "impact_score": 0.45,
         "rule_id": "R_PORTFOLIO_DELTA_ACT_NOW",
         "message": "Portfolio delta exceeds ±25. Rebalance required.",
         "actions": [
@@ -362,7 +334,6 @@
         "cooldown_minutes": 1440,
         "dedupe_key": "r_portfolio_delta_act_now",
         "affected_symbols": [],
-        "affected_positions": [],
         "affected_count": 1
       },
       {
@@ -372,9 +343,7 @@
         "category": "Concentration",
         "time_sensitivity": "TODAY",
         "ui_lane": "ACT_NOW",
-        "proximity_score": 1.333,
         "risk_estimate": 0.45,
-        "impact_score": 0.3,
         "rule_id": "R_TECH_CONCENTRATION_ACT_NOW",
         "message": "Tech concentration ≥ 75% of BPR. Reduce correlation risk.",
         "actions": [
@@ -386,7 +355,6 @@
         "cooldown_minutes": 1440,
         "dedupe_key": "r_tech_concentration_act_now",
         "affected_symbols": [],
-        "affected_positions": [],
         "affected_count": 1
       }
     ],
@@ -398,16 +366,13 @@
         "category": "Execution",
         "time_sensitivity": "THIS_WEEK",
         "ui_lane": "MAINTAIN",
-        "proximity_score": 1,
         "risk_estimate": 0.2,
-        "impact_score": 0.1,
         "rule_id": "M_CLOSE_WINNER_50PCT",
         "message": "Winner reached 50% of max profit. Close per plan.",
         "actions": [
           "close_position"
         ],
         "symbol": "AAPL",
-        "position_id": "AAPL-2026-04-10-option--1-dte42",
         "expiry": "2026-04-10",
         "strategy": "option",
         "leg_signature": "AAPL",
@@ -425,9 +390,7 @@
         "category": "Direction",
         "time_sensitivity": "THIS_WEEK",
         "ui_lane": "MAINTAIN",
-        "proximity_score": 2,
         "risk_estimate": 0.45,
-        "impact_score": 0.45,
         "rule_id": "R_PORTFOLIO_DELTA_WATCH",
         "message": "Portfolio delta exceeds ±20. Monitor drift.",
         "actions": [
@@ -456,8 +419,6 @@
       "count_maintenance_tasks": 1,
       "open_positions_warning_count": 1,
       "open_positions_state": "RED",
-      "open_positions_prs": 7.13,
-      "open_positions_risk_score": 7.13,
       "open_positions_prs_delta": 0,
       "open_positions_prs_accel_ema_delta": 0,
       "open_positions_action_queue_count": 4,
@@ -467,9 +428,6 @@
       "open_positions_delta_outside_envelope": true,
       "open_positions_hard_breach": true,
       "open_positions_sustained_breach": false,
-      "open_positions_top_drivers": [
-        "TSLA • Position is at or inside 21 DTE. Must close (defined risk) or roll/close (undefined risk)."
-      ],
       "open_positions_debug": {
         "triggered_rule": "HARD_BREACH",
         "breach_flags": {
@@ -539,9 +497,7 @@
       "ticker_bpr_usd": 220,
       "positions": [
         {
-          "position_id": "TSLA-2026-03-18-option--1-dte19",
           "structure": "option",
-          "dte": 19,
           "days_to_earnings": null,
           "has_earnings_before_expiry": false,
           "contract_symbol": "TSLA",
@@ -561,84 +517,7 @@
           "gamma_ratio": 0.03,
           "bpr_usd": 220,
           "ivx_5d_change_pct": null,
-          "profit_pct_of_max_profit": 0.12,
-          "items": [
-            {
-              "group": "RISK",
-              "tier": "ACT_NOW",
-              "severity_tier": "CRITICAL",
-              "category": "Gamma",
-              "time_sensitivity": "IMMEDIATE",
-              "ui_lane": "ACT_NOW",
-              "proximity_score": 1.105,
-              "risk_estimate": 0.45,
-              "impact_score": 0.249,
-              "rule_id": "R_POSITION_21DTE_ACT_NOW",
-              "message": "Position is at or inside 21 DTE. Must close (defined risk) or roll/close (undefined risk).",
-              "actions": [
-                "close_or_roll"
-              ],
-              "symbol": "TSLA",
-              "position_id": "TSLA-2026-03-18-option--1-dte19",
-              "expiry": "2026-03-18",
-              "strategy": "option",
-              "leg_signature": "TSLA",
-              "blocks_portfolio_green": true,
-              "default_visibility": "shown",
-              "cooldown_minutes": 1440,
-              "dedupe_key": "r_position_21_dte_act_now"
-            },
-            {
-              "group": "RISK",
-              "tier": "WATCH",
-              "severity_tier": "LOW",
-              "category": "Gamma",
-              "time_sensitivity": "THIS_WEEK",
-              "ui_lane": "MAINTAIN",
-              "proximity_score": 0.9,
-              "risk_estimate": 0.45,
-              "impact_score": 0.202,
-              "rule_id": "R_POSITION_TOUCH_CONTEXTUAL",
-              "message": "Touch probability between 55%–65%. Monitor.",
-              "actions": [
-                "monitor"
-              ],
-              "symbol": "TSLA",
-              "position_id": "TSLA-2026-03-18-option--1-dte19",
-              "expiry": "2026-03-18",
-              "strategy": "option",
-              "leg_signature": "TSLA",
-              "blocks_portfolio_green": false,
-              "default_visibility": "hidden",
-              "cooldown_minutes": 1440,
-              "dedupe_key": "r_position_touch_contextual"
-            },
-            {
-              "group": "INFO",
-              "tier": "WATCH",
-              "severity_tier": "LOW",
-              "category": "DataQuality",
-              "time_sensitivity": "THIS_WEEK",
-              "ui_lane": "MAINTAIN",
-              "proximity_score": 1.067,
-              "risk_estimate": 0.45,
-              "impact_score": 0.24,
-              "rule_id": "PP_ONE_SIDED_TESTED_HOLD",
-              "message": "One-sided test only. Do nothing unless short delta > 0.35.",
-              "actions": [
-                "monitor"
-              ],
-              "symbol": "TSLA",
-              "position_id": "TSLA-2026-03-18-option--1-dte19",
-              "expiry": "2026-03-18",
-              "strategy": "option",
-              "leg_signature": "TSLA",
-              "blocks_portfolio_green": false,
-              "default_visibility": "hidden",
-              "cooldown_minutes": 1440,
-              "dedupe_key": "pp_one_sided_tested_hold"
-            }
-          ]
+          "profit_pct_of_max_profit": 0.12
         }
       ],
       "primary_driver": {
@@ -657,9 +536,7 @@
       "ticker_bpr_usd": 100,
       "positions": [
         {
-          "position_id": "AAPL-2026-04-10-option--1-dte42",
           "structure": "option",
-          "dte": 42,
           "days_to_earnings": null,
           "has_earnings_before_expiry": false,
           "contract_symbol": "AAPL",
@@ -679,59 +556,7 @@
           "gamma_ratio": 0.02,
           "bpr_usd": 100,
           "ivx_5d_change_pct": null,
-          "profit_pct_of_max_profit": 0.5,
-          "items": [
-            {
-              "group": "MAINTENANCE",
-              "tier": "HEALTHY",
-              "severity_tier": "LOW",
-              "category": "Execution",
-              "time_sensitivity": "THIS_WEEK",
-              "ui_lane": "MAINTAIN",
-              "proximity_score": 1,
-              "risk_estimate": 0.2,
-              "impact_score": 0.1,
-              "rule_id": "M_CLOSE_WINNER_50PCT",
-              "message": "Winner reached 50% of max profit. Close per plan.",
-              "actions": [
-                "close_position"
-              ],
-              "symbol": "AAPL",
-              "position_id": "AAPL-2026-04-10-option--1-dte42",
-              "expiry": "2026-04-10",
-              "strategy": "option",
-              "leg_signature": "AAPL",
-              "blocks_portfolio_green": false,
-              "default_visibility": "collapsed",
-              "cooldown_minutes": 1440,
-              "dedupe_key": "m_close_winner_50_pct"
-            },
-            {
-              "group": "INFO",
-              "tier": "HEALTHY",
-              "severity_tier": "INFO",
-              "category": "DataQuality",
-              "time_sensitivity": "THIS_WEEK",
-              "ui_lane": "MAINTAIN",
-              "proximity_score": 1.4,
-              "risk_estimate": 0.2,
-              "impact_score": 0.14,
-              "rule_id": "PP_THETA_TIME_HOLD",
-              "message": "Let theta work.",
-              "actions": [
-                "none"
-              ],
-              "symbol": "AAPL",
-              "position_id": "AAPL-2026-04-10-option--1-dte42",
-              "expiry": "2026-04-10",
-              "strategy": "option",
-              "leg_signature": "AAPL",
-              "blocks_portfolio_green": false,
-              "default_visibility": "hidden",
-              "cooldown_minutes": 1440,
-              "dedupe_key": "pp_theta_time_hold"
-            }
-          ]
+          "profit_pct_of_max_profit": 0.5
         }
       ],
       "primary_driver": null,

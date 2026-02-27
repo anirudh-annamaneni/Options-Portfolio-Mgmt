@@ -106,6 +106,8 @@ const CLOSE_WINNER_SNOOZE_HOURS = Math.max(1, Math.floor(asNumber(process.env.CL
 const CLOSE_WINNER_EMAIL_MIN_STATUS = String(process.env.CLOSE_WINNER_EMAIL_MIN_STATUS || "SUGGEST_CLOSE").toUpperCase();
 
 const CAPITAL_EFFICIENCY_MIN_BPR_FOR_NORMALIZATION = Math.max(0, asNumber(process.env.CAPITAL_EFFICIENCY_MIN_BPR_FOR_NORMALIZATION, 50));
+const CAPITAL_EFFICIENCY_MIN_BPR_FOR_RATIO = Math.max(0, asNumber(process.env.CAPITAL_EFFICIENCY_MIN_BPR_FOR_RATIO, 50));
+const CAPITAL_EFFICIENCY_THETA_ROBP_DISPLAY_CAP_PCT = Math.max(0.1, asNumber(process.env.CAPITAL_EFFICIENCY_THETA_ROBP_DISPLAY_CAP_PCT, 1.0));
 const CAPITAL_EFFICIENCY_FALLBACK_THETA_ROBP_LOW = Math.max(1e-8, asNumber(process.env.CAPITAL_EFFICIENCY_FALLBACK_THETA_ROBP_LOW, 0.0004));
 const CAPITAL_EFFICIENCY_FALLBACK_THETA_ROBP_HIGH = Math.max(1e-8, asNumber(process.env.CAPITAL_EFFICIENCY_FALLBACK_THETA_ROBP_HIGH, 0.0016));
 const CAPITAL_EFFICIENCY_EFFICIENT_THETA_ROBP = Math.max(1e-8, asNumber(process.env.CAPITAL_EFFICIENCY_EFFICIENT_THETA_ROBP, 0.001));
@@ -205,6 +207,49 @@ function capitalEfficiencyGammaBand(strategy) {
     low: CAPITAL_EFFICIENCY_GAMMA_LOW_DEFINED,
     high: CAPITAL_EFFICIENCY_GAMMA_HIGH_DEFINED,
   };
+}
+
+function deriveCapitalEfficiencyStrategy(rows = []) {
+  if (!Array.isArray(rows) || !rows.length) return "option";
+  const normalizedStrategies = rows
+    .map((row) => String(row?.strategy || "").toLowerCase())
+    .filter(Boolean);
+  if (normalizedStrategies.includes("iron_condor")) return "iron_condor";
+  if (normalizedStrategies.includes("short_strangle")) return "short_strangle";
+  if (normalizedStrategies.includes("put_credit_spread")) return "put_credit_spread";
+  if (normalizedStrategies.includes("call_credit_spread")) return "call_credit_spread";
+
+  const hasShortCall = rows.some((row) => {
+    const optionType = String(row?.option_type || "").toUpperCase();
+    const qtyDir = String(row?.quantity_direction || "").toUpperCase();
+    const strategy = String(row?.strategy || "").toLowerCase();
+    return qtyDir === "SHORT" && (optionType === "CALL" || strategy === "short_call");
+  });
+  const hasShortPut = rows.some((row) => {
+    const optionType = String(row?.option_type || "").toUpperCase();
+    const qtyDir = String(row?.quantity_direction || "").toUpperCase();
+    const strategy = String(row?.strategy || "").toLowerCase();
+    return qtyDir === "SHORT" && (optionType === "PUT" || strategy === "short_put");
+  });
+  const hasLongCall = rows.some((row) => {
+    const optionType = String(row?.option_type || "").toUpperCase();
+    const qtyDir = String(row?.quantity_direction || "").toUpperCase();
+    return qtyDir === "LONG" && optionType === "CALL";
+  });
+  const hasLongPut = rows.some((row) => {
+    const optionType = String(row?.option_type || "").toUpperCase();
+    const qtyDir = String(row?.quantity_direction || "").toUpperCase();
+    return qtyDir === "LONG" && optionType === "PUT";
+  });
+
+  if (hasShortCall && hasShortPut && hasLongCall && hasLongPut) return "iron_condor";
+  if (hasShortCall && hasShortPut) return "short_strangle";
+  if (hasShortPut && hasLongPut) return "put_credit_spread";
+  if (hasShortCall && hasLongCall) return "call_credit_spread";
+  if (hasShortPut) return "short_put";
+  if (hasShortCall) return "short_call";
+  if (normalizedStrategies.includes("spread")) return "spread";
+  return normalizedStrategies[0] || "option";
 }
 
 function capitalEfficiencyGradeRank(grade) {
@@ -721,7 +766,9 @@ function computeCapitalEfficiency({ mapped, totalBpr }) {
   const groups = new Map();
   for (const row of mapped || []) {
     if (!closeWinnerIsShortPremiumStrategy(row?.strategy)) continue;
-    const key = closeWinnerGroupKey(row);
+    const symbol = String(row?.symbol || "UNKNOWN").toUpperCase();
+    const cycle = String(row?.expiration_cycle || "UNKNOWN");
+    const key = `${symbol}|${cycle}`;
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(row);
   }
@@ -730,20 +777,32 @@ function computeCapitalEfficiency({ mapped, totalBpr }) {
   for (const [positionKey, rows] of groups.entries()) {
     if (!rows.length) continue;
     const symbol = String(rows[0]?.symbol || "UNKNOWN").toUpperCase();
-    const strategyType = String(rows[0]?.strategy || "option").toLowerCase();
+    const strategyType = deriveCapitalEfficiencyStrategy(rows);
     const dte = Math.max(0, Math.floor(Math.min(...rows.map((row) => asNumber(row?.dte, 9999)))));
     const legs = Math.max(
       1,
       rows.reduce((sum, row) => sum + Math.max(0, asNumber(row?.contracts, 0)), 0)
     );
     const bpr = Math.max(0, rows.reduce((sum, row) => sum + asNumber(row?.bpr, 0), 0));
-    const thetaAbs = Math.abs(rows.reduce((sum, row) => sum + asNumber(row?.theta, 0), 0));
+    const thetaSigned = rows.reduce((sum, row) => sum + asNumber(row?.theta, 0), 0);
+    const thetaPerDay = Math.max(thetaSigned, 0);
+    const thetaRaw = rows.reduce((sum, row) => sum + asNumber(row?.theta_ratio, 0), 0);
+    const thetaAfterMultiplier = rows.reduce(
+      (sum, row) => sum + (asNumber(row?.theta_ratio, 0) * Math.abs(asNumber(row?.contracts, 0)) * Math.abs(asNumber(row?.multiplier, 100))),
+      0
+    );
     const deltaNet = rows.reduce((sum, row) => sum + asNumber(row?.delta, 0), 0);
     const gammaNet = rows.reduce((sum, row) => sum + asNumber(row?.gamma, 0), 0);
     const touchFraction = clamp(Math.max(...rows.map((row) => asNumber(row?.touch_probability, 0))), 0, 1);
     const touchPct = touchFraction * 100;
-    const thetaROBP = thetaAbs / Math.max(bpr, 1);
-    const thetaROBP_pct = thetaROBP * 100;
+    const inScope = bpr >= CAPITAL_EFFICIENCY_MIN_BPR_FOR_RATIO;
+    const thetaROBP = inScope ? (thetaPerDay / bpr) : null;
+    const thetaROBP_pct = thetaROBP === null ? null : thetaROBP * 100;
+    const thetaROBP_display_pct =
+      thetaROBP_pct === null
+        ? null
+        : Math.min(thetaROBP_pct, CAPITAL_EFFICIENCY_THETA_ROBP_DISPLAY_CAP_PCT);
+    const thetaROBP_scale_warning = thetaROBP_pct !== null && thetaROBP_pct > CAPITAL_EFFICIENCY_THETA_ROBP_DISPLAY_CAP_PCT;
     const gammaNorm = Math.abs(gammaNet) / Math.max(legs, 1);
     const gammaBand = capitalEfficiencyGammaBand(strategyType);
     const gammaRisk = clamp(
@@ -767,14 +826,23 @@ function computeCapitalEfficiency({ mapped, totalBpr }) {
       strategy_type: strategyType,
       dte,
       legs,
+      in_scope: inScope,
       bpr,
-      theta_per_day: Number(thetaAbs.toFixed(4)),
+      theta_per_day: Number(thetaPerDay.toFixed(4)),
+      theta_raw: Number(thetaSigned.toFixed(6)),
+      theta_after_multiplier: Number(thetaAfterMultiplier.toFixed(6)),
+      multiplier_used: (() => {
+        const uniqueMultipliers = [...new Set(rows.map((row) => Math.abs(asNumber(row?.multiplier, 100))))];
+        return uniqueMultipliers.length === 1 ? uniqueMultipliers[0] : uniqueMultipliers;
+      })(),
       position_delta: Number(deltaNet.toFixed(4)),
       position_gamma: Number(gammaNet.toFixed(6)),
       touch_pct: Number(touchPct.toFixed(2)),
       touch_probability: Number(touchFraction.toFixed(4)),
       thetaROBP,
       thetaROBP_pct,
+      thetaROBP_display_pct,
+      thetaROBP_scale_warning,
       gamma_norm: Number(gammaNorm.toFixed(6)),
       touchRisk,
       dteRisk,
@@ -790,7 +858,7 @@ function computeCapitalEfficiency({ mapped, totalBpr }) {
   }
 
   const thetaRobsForNorm = baseRows
-    .filter((row) => row.bpr >= CAPITAL_EFFICIENCY_MIN_BPR_FOR_NORMALIZATION)
+    .filter((row) => row.in_scope && row.bpr >= CAPITAL_EFFICIENCY_MIN_BPR_FOR_NORMALIZATION)
     .map((row) => row.thetaROBP)
     .filter((value) => Number.isFinite(value));
   const usePortfolioDistribution = thetaRobsForNorm.length >= 5;
@@ -804,25 +872,39 @@ function computeCapitalEfficiency({ mapped, totalBpr }) {
       normHigh = p80;
     }
   }
-  const thetaMedian = capitalEfficiencyPercentile(baseRows.map((row) => row.thetaROBP), 0.5) || 0;
+  const thetaMedian = capitalEfficiencyPercentile(
+    baseRows
+      .filter((row) => row.in_scope)
+      .map((row) => row.thetaROBP)
+      .filter((value) => Number.isFinite(value)),
+    0.5
+  ) || 0;
 
   const byPositionKey = new Map();
   const positions = [];
 
   for (const row of baseRows) {
-    const thetaNorm = clamp((row.thetaROBP - normLow) / Math.max(normHigh - normLow, 1e-8), 0, 1);
-    const carryScore = 100 * thetaNorm;
-    const riskAdjThetaScore = Math.round(carryScore * (1 - CAPITAL_EFFICIENCY_RISK_PENALTY_FACTOR * row.riskPenalty));
+    const thetaNorm = row.in_scope && Number.isFinite(row.thetaROBP)
+      ? clamp((row.thetaROBP - normLow) / Math.max(normHigh - normLow, 1e-8), 0, 1)
+      : 0;
+    const carryScore = row.in_scope ? (100 * thetaNorm) : 0;
+    const riskAdjThetaScore = row.in_scope
+      ? Math.round(carryScore * (1 - CAPITAL_EFFICIENCY_RISK_PENALTY_FACTOR * row.riskPenalty))
+      : null;
     const riskStressed = row.touch_pct >= CAPITAL_EFFICIENCY_TOUCH_STRESS_GATE_PCT;
 
     const isEfficient =
+      row.in_scope &&
       (row.thetaROBP >= CAPITAL_EFFICIENCY_EFFICIENT_THETA_ROBP && row.riskPenalty < CAPITAL_EFFICIENCY_DEAD_RISK_MAX) ||
-      riskAdjThetaScore >= CAPITAL_EFFICIENCY_EFFICIENT_SCORE_MIN;
+      (row.in_scope && riskAdjThetaScore >= CAPITAL_EFFICIENCY_EFFICIENT_SCORE_MIN);
     const isHighRiskLowReward =
-      (row.thetaROBP < CAPITAL_EFFICIENCY_HIGH_RISK_LOW_REWARD_THETA_ROBP && row.riskPenalty >= CAPITAL_EFFICIENCY_HIGH_RISK_MIN) ||
-      (riskAdjThetaScore <= CAPITAL_EFFICIENCY_HIGH_RISK_SCORE_MAX && row.touch_pct >= CAPITAL_EFFICIENCY_TOUCH_RISK_MIN_PCT) ||
-      (row.dte <= CAPITAL_EFFICIENCY_DTE_HIGH_RISK && row.thetaROBP < thetaMedian);
+      row.in_scope && (
+        (row.thetaROBP < CAPITAL_EFFICIENCY_HIGH_RISK_LOW_REWARD_THETA_ROBP && row.riskPenalty >= CAPITAL_EFFICIENCY_HIGH_RISK_MIN) ||
+        (riskAdjThetaScore <= CAPITAL_EFFICIENCY_HIGH_RISK_SCORE_MAX && row.touch_pct >= CAPITAL_EFFICIENCY_TOUCH_RISK_MIN_PCT) ||
+        (row.dte <= CAPITAL_EFFICIENCY_DTE_HIGH_RISK && row.thetaROBP < thetaMedian)
+      );
     const isDeadCapital =
+      row.in_scope &&
       row.thetaROBP < CAPITAL_EFFICIENCY_DEAD_THETA_ROBP &&
       row.riskPenalty < CAPITAL_EFFICIENCY_DEAD_RISK_MAX &&
       row.touch_pct < CAPITAL_EFFICIENCY_TOUCH_DEAD_MAX_PCT &&
@@ -835,14 +917,19 @@ function computeCapitalEfficiency({ mapped, totalBpr }) {
     else if (isDeadCapital) grade = "DEAD_CAPITAL";
 
     const drivers = [];
-    if (row.thetaROBP < CAPITAL_EFFICIENCY_DEAD_THETA_ROBP) drivers.push("LOW_THETA_ROBP");
+    if (!row.in_scope) drivers.push("LOW_BPR_EXCLUDED");
+    if (row.theta_per_day <= 0) drivers.push("NO_CARRY");
+    if (row.in_scope && row.thetaROBP < CAPITAL_EFFICIENCY_DEAD_THETA_ROBP) drivers.push("LOW_THETA_ROBP");
     if (row.touch_pct >= CAPITAL_EFFICIENCY_TOUCH_RISK_MIN_PCT) drivers.push("HIGH_TOUCH");
     if (row.dte <= CAPITAL_EFFICIENCY_DTE_HIGH_RISK) drivers.push("LOW_DTE");
     if (row.gammaRisk >= 0.6) drivers.push("HIGH_GAMMA");
     if (grade === "EFFICIENT") drivers.push("STRONG_CARRY");
+    if (row.thetaROBP_scale_warning) drivers.push("THETA_SCALING_WARNING");
 
     const explain =
-      grade === "EFFICIENT"
+      !row.in_scope
+        ? `BPR below $${CAPITAL_EFFICIENCY_MIN_BPR_FOR_RATIO}; excluded from efficiency ratio rollups.`
+        : grade === "EFFICIENT"
         ? "High theta carry relative to buying power with controlled risk."
         : grade === "DEAD_CAPITAL"
           ? "Low theta carry for deployed buying power while risk remains low."
@@ -863,13 +950,16 @@ function computeCapitalEfficiency({ mapped, totalBpr }) {
       strategyType: row.strategy_type,
       dte: row.dte,
       legs: row.legs,
+      inScope: row.in_scope,
       thetaPerDay: Number(row.theta_per_day.toFixed(2)),
       bpr: Number(row.bpr.toFixed(2)),
       touchPct: Number(row.touch_pct.toFixed(1)),
       positionDelta: Number(row.position_delta.toFixed(2)),
       positionGamma: Number(row.position_gamma.toFixed(4)),
-      thetaROBP: Number(row.thetaROBP.toFixed(6)),
-      thetaROBP_pct: Number(row.thetaROBP_pct.toFixed(4)),
+      thetaROBP: row.thetaROBP === null ? null : Number(row.thetaROBP.toFixed(6)),
+      thetaROBP_pct: row.thetaROBP_pct === null ? null : Number(row.thetaROBP_pct.toFixed(4)),
+      thetaROBP_display_pct: row.thetaROBP_display_pct === null ? null : Number(row.thetaROBP_display_pct.toFixed(4)),
+      thetaROBP_scale_warning: row.thetaROBP_scale_warning,
       riskPenalty: Number(row.riskPenalty.toFixed(4)),
       riskAdjThetaScore,
       efficiencyScore: riskAdjThetaScore,
@@ -877,6 +967,16 @@ function computeCapitalEfficiency({ mapped, totalBpr }) {
       drivers,
       explain,
       nextSteps,
+      debugScaling: {
+        theta_day_raw: Number(row.theta_raw.toFixed(6)),
+        theta_day_after_multiplier: Number(row.theta_after_multiplier.toFixed(6)),
+        contracts: row.legs,
+        multiplier_used: row.multiplier_used,
+        bpr: Number(row.bpr.toFixed(2)),
+        thetaROBP: row.thetaROBP === null ? null : Number(row.thetaROBP.toFixed(6)),
+        thetaROBP_displayPct: row.thetaROBP_display_pct === null ? null : Number(row.thetaROBP_display_pct.toFixed(4)),
+        check_scaling: row.thetaROBP_scale_warning,
+      },
       riskBreakdown: {
         touchRisk: Number(row.touchRisk.toFixed(4)),
         dteRisk: Number(row.dteRisk.toFixed(4)),
@@ -895,15 +995,24 @@ function computeCapitalEfficiency({ mapped, totalBpr }) {
   positions.sort((a, b) => {
     const gradeDiff = capitalEfficiencyGradeRank(a.grade) - capitalEfficiencyGradeRank(b.grade);
     if (gradeDiff !== 0) return gradeDiff;
-    if (b.efficiencyScore !== a.efficiencyScore) return b.efficiencyScore - a.efficiencyScore;
-    if (b.thetaROBP !== a.thetaROBP) return b.thetaROBP - a.thetaROBP;
+    const bScore = firstFiniteNumber(b.efficiencyScore, -1);
+    const aScore = firstFiniteNumber(a.efficiencyScore, -1);
+    if (bScore !== aScore) {
+      return bScore - aScore;
+    }
+    const bRobp = firstFiniteNumber(b.thetaROBP, -1);
+    const aRobp = firstFiniteNumber(a.thetaROBP, -1);
+    if (bRobp !== aRobp) {
+      return bRobp - aRobp;
+    }
     if (a.riskPenalty !== b.riskPenalty) return a.riskPenalty - b.riskPenalty;
     if (b.bpr !== a.bpr) return b.bpr - a.bpr;
     return String(a.symbol || "").localeCompare(String(b.symbol || ""));
   });
 
-  const totalThetaPerDay = positions.reduce((sum, row) => sum + asNumber(row.thetaPerDay, 0), 0);
-  const totalBprInScope = positions.reduce((sum, row) => sum + asNumber(row.bpr, 0), 0);
+  const inScopePositions = positions.filter((row) => Boolean(row.inScope));
+  const totalThetaPerDay = inScopePositions.reduce((sum, row) => sum + asNumber(row.thetaPerDay, 0), 0);
+  const totalBprInScope = inScopePositions.reduce((sum, row) => sum + asNumber(row.bpr, 0), 0);
   const efficientCapitalBpr = positions
     .filter((row) => row.grade === "EFFICIENT")
     .reduce((sum, row) => sum + asNumber(row.bpr, 0), 0);
@@ -917,16 +1026,25 @@ function computeCapitalEfficiency({ mapped, totalBpr }) {
   return {
     by_position_key: byPositionKey,
     portfolioSummary: {
-      thetaROBP: Number((totalThetaPerDay / Math.max(totalBprInScope, 1)).toFixed(6)),
-      thetaROBP_pct: Number((100 * (totalThetaPerDay / Math.max(totalBprInScope, 1))).toFixed(4)),
+      thetaROBP: totalBprInScope > 0 ? Number((totalThetaPerDay / totalBprInScope).toFixed(6)) : null,
+      thetaROBP_pct: totalBprInScope > 0 ? Number((100 * (totalThetaPerDay / totalBprInScope)).toFixed(4)) : null,
+      thetaROBP_display_pct:
+        totalBprInScope > 0
+          ? Number(Math.min(100 * (totalThetaPerDay / totalBprInScope), CAPITAL_EFFICIENCY_THETA_ROBP_DISPLAY_CAP_PCT).toFixed(4))
+          : null,
+      thetaROBP_scale_warning:
+        totalBprInScope > 0 &&
+        (100 * (totalThetaPerDay / totalBprInScope)) > CAPITAL_EFFICIENCY_THETA_ROBP_DISPLAY_CAP_PCT,
       totalThetaPerDay: Number(totalThetaPerDay.toFixed(2)),
       totalBpr: Number(totalBprInScope.toFixed(2)),
       efficientCapitalBpr: Number(efficientCapitalBpr.toFixed(2)),
       efficientCapitalPct: Number((efficientCapitalBpr / Math.max(totalBprInScope, 1)).toFixed(4)),
       deadCapitalBpr: Number(deadCapitalBpr.toFixed(2)),
       highRiskLowRewardBpr: Number(highRiskLowRewardBpr.toFixed(2)),
-      inScopePositions: positions.length,
+      inScopePositions: inScopePositions.length,
       totalPortfolioBpr: Number(asNumber(totalBpr, 0).toFixed(2)),
+      minBprForRatio: CAPITAL_EFFICIENCY_MIN_BPR_FOR_RATIO,
+      thetaROBPDisplayCapPct: CAPITAL_EFFICIENCY_THETA_ROBP_DISPLAY_CAP_PCT,
       normalization: {
         mode: usePortfolioDistribution ? "portfolio_percentiles" : "static_anchors",
         low: Number(normLow.toFixed(6)),

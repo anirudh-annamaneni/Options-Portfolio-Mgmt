@@ -21,9 +21,22 @@ function resetState() {
 
 function sanitize(report) {
   const clone = JSON.parse(JSON.stringify(report));
+  const scrubRuleRow = (row) => {
+    if (!row || typeof row !== "object") return;
+    delete row.position_id;
+    delete row.proximity_score;
+    delete row.impact_score;
+    delete row.affected_positions;
+  };
   delete clone.timestamp;
   delete clone.decision_hash;
   delete clone.capitalEfficiency;
+  if (clone?.data_quality && Array.isArray(clone.data_quality.skipped_rules)) {
+    clone.data_quality.skipped_rules.forEach((row) => {
+      if (!row || typeof row !== "object") return;
+      delete row.position_id;
+    });
+  }
   if (clone?.portfolio) {
     delete clone.portfolio.close_winner;
     if (clone.portfolio.metrics) {
@@ -35,12 +48,29 @@ function sanitize(report) {
       delete clone.portfolio.metrics.capital_efficiency_efficient_capital_pct;
       delete clone.portfolio.metrics.capital_efficiency_dead_capital_bpr;
       delete clone.portfolio.metrics.capital_efficiency_high_risk_low_reward_bpr;
+      delete clone.portfolio.metrics.open_positions_prs;
+      delete clone.portfolio.metrics.open_positions_risk_score;
+      delete clone.portfolio.metrics.open_positions_top_drivers;
+    }
+    if (Array.isArray(clone.portfolio.action_queue)) clone.portfolio.action_queue.forEach(scrubRuleRow);
+    if (Array.isArray(clone.portfolio.alerts)) clone.portfolio.alerts.forEach(scrubRuleRow);
+    if (Array.isArray(clone.portfolio.maintenance_queue)) clone.portfolio.maintenance_queue.forEach(scrubRuleRow);
+    if (Array.isArray(clone.portfolio.watch_items)) clone.portfolio.watch_items.forEach(scrubRuleRow);
+    if (clone.portfolio.priority_queue && typeof clone.portfolio.priority_queue === "object") {
+      for (const lane of ["act_now", "prepare", "maintain"]) {
+        if (Array.isArray(clone.portfolio.priority_queue[lane])) {
+          clone.portfolio.priority_queue[lane].forEach(scrubRuleRow);
+        }
+      }
     }
   }
   if (Array.isArray(clone?.tickers)) {
     clone.tickers.forEach((ticker) => {
       if (!Array.isArray(ticker?.positions)) return;
       ticker.positions.forEach((position) => {
+        delete position.position_id;
+        delete position.dte;
+        delete position.items;
         delete position.close_winner_signal;
         delete position.capital_efficiency;
       });

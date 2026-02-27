@@ -2929,6 +2929,104 @@ function buildMarginUsageBySymbol(marginReport) {
   };
 }
 
+function normalizeInstrumentSymbol(value) {
+  return String(value || "").toUpperCase().replace(/\s+/g, " ").trim();
+}
+
+function buildMarginUsageByInstrument(marginReport) {
+  const byInstrument = new Map();
+  const symbolGroups = Array.isArray(marginReport?.groups) ? marginReport.groups : [];
+  for (const symbolGroup of symbolGroups) {
+    const strategyGroups = Array.isArray(symbolGroup?.groups) ? symbolGroup.groups : [];
+    for (const strategyGroup of strategyGroups) {
+      const entries = Array.isArray(strategyGroup?.["position-entries"])
+        ? strategyGroup["position-entries"]
+        : Array.isArray(strategyGroup?.position_entries)
+          ? strategyGroup.position_entries
+          : [];
+      if (!entries.length) continue;
+      const buyingPower = firstFinite(strategyGroup?.["buying-power"], strategyGroup?.buying_power);
+      const marginRequirement = firstFinite(strategyGroup?.["margin-requirement"], strategyGroup?.margin_requirement);
+      const bpShare = Number.isFinite(buyingPower) ? Math.abs(buyingPower) / entries.length : null;
+      const mrShare = Number.isFinite(marginRequirement) ? Math.abs(marginRequirement) / entries.length : null;
+      for (const entry of entries) {
+        const key = normalizeInstrumentSymbol(entry?.["instrument-symbol"] || entry?.instrument_symbol);
+        if (!key) continue;
+        const current = byInstrument.get(key) || {
+          instrument_symbol: key,
+          buying_power_usd: 0,
+          margin_requirement_usd: 0,
+        };
+        if (Number.isFinite(bpShare)) current.buying_power_usd += bpShare;
+        if (Number.isFinite(mrShare)) current.margin_requirement_usd += mrShare;
+        byInstrument.set(key, current);
+      }
+    }
+  }
+  return byInstrument;
+}
+
+function enrichPositionsWithMarginUsage(positions, marginReport, balances = {}) {
+  const list = Array.isArray(positions) ? positions : [];
+  if (!list.length || !marginReport) return list;
+  const usageBySymbol = buildMarginUsageBySymbol(marginReport);
+  const usageByInstrument = buildMarginUsageByInstrument(marginReport);
+  const optionBpUsed = firstFinite(
+    balances?.["used-derivative-buying-power"],
+    balances?.used_derivative_buying_power,
+    usageBySymbol.total_buying_power_usd,
+    usageBySymbol.total_margin_requirement_usd
+  );
+
+  return list.map((position) => {
+    const symbol = String(
+      position?.["underlying-symbol"] ||
+      position?.underlying_symbol ||
+      position?.symbol ||
+      ""
+    ).toUpperCase().trim();
+    const symbolUsage = usageBySymbol.bySymbol.get(symbol);
+    const instrumentKey = normalizeInstrumentSymbol(position?.symbol || "");
+    const instrumentUsage = usageByInstrument.get(instrumentKey);
+
+    const bprUsd = firstFinite(
+      position?.bpr_usd,
+      position?.["bpr-usd"],
+      instrumentUsage?.buying_power_usd,
+      instrumentUsage?.margin_requirement_usd,
+      symbolUsage?.buying_power_usd,
+      symbolUsage?.margin_requirement_usd
+    );
+    const marginRequirementUsd = firstFinite(
+      position?.margin_requirement_usd,
+      instrumentUsage?.margin_requirement_usd,
+      symbolUsage?.margin_requirement_usd
+    );
+    const buyingPowerUsd = firstFinite(
+      position?.buying_power_usd,
+      instrumentUsage?.buying_power_usd,
+      symbolUsage?.buying_power_usd
+    );
+    const bprPct = Number.isFinite(optionBpUsed) && optionBpUsed > 0 && Number.isFinite(bprUsd)
+      ? bprUsd / optionBpUsed
+      : null;
+
+    return {
+      ...position,
+      bpr_usd: Number.isFinite(bprUsd) ? Number(bprUsd.toFixed(2)) : position?.bpr_usd ?? null,
+      margin_requirement_usd: Number.isFinite(marginRequirementUsd)
+        ? Number(marginRequirementUsd.toFixed(2))
+        : position?.margin_requirement_usd ?? null,
+      buying_power_usd: Number.isFinite(buyingPowerUsd)
+        ? Number(buyingPowerUsd.toFixed(2))
+        : position?.buying_power_usd ?? null,
+      bpr_pct_of_option_bp_used: Number.isFinite(bprPct)
+        ? Number(bprPct.toFixed(4))
+        : position?.bpr_pct_of_option_bp_used ?? null,
+    };
+  });
+}
+
 function applyMarginUsageToReport(report, marginReport) {
   if (!report || !marginReport) return;
   const usage = buildMarginUsageBySymbol(marginReport);
@@ -3669,10 +3767,15 @@ async function computeLiveReport() {
     metricsBySymbol,
     liveQuoteStream
   );
-  const enrichedPositions = enrichPositionsWithEventData(
+  const eventEnrichedPositions = enrichPositionsWithEventData(
     liveEnriched,
     eventsBySymbol instanceof Map ? eventsBySymbol : new Map(),
     sessionCalendar
+  );
+  const enrichedPositions = enrichPositionsWithMarginUsage(
+    eventEnrichedPositions,
+    marginReport,
+    balances
   );
 
   const quoteAgeSeconds = quoteStalenessSeconds();
@@ -3997,22 +4100,27 @@ liveQuoteStream.on("tick", (tick) => {
     lastSnapshot.metricsBySymbol || new Map(),
     liveQuoteStream
   );
+  const positionsWithMarginUsage = enrichPositionsWithMarginUsage(
+    enrichedPositions,
+    lastSnapshot.marginReport,
+    lastSnapshot.balances || {}
+  );
   const streamBundle = {
     ruleset_sha: RULESET_SHA,
     account_number: lastSnapshot?.meta?.account_number || "",
-    positions: enrichedPositions,
+    positions: positionsWithMarginUsage,
     quotes: [...liveQuoteStream.quoteMap.entries()].map(([s, p]) => ({ symbol: s, price: p })).sort((a, b) => a.symbol.localeCompare(b.symbol)),
     trigger_symbol: symbol,
   };
   const bundleId = buildBundleId(streamBundle);
   const report = buildPortfolioReport(
-    { balances: lastSnapshot.balances, positions: enrichedPositions },
+    { balances: lastSnapshot.balances, positions: positionsWithMarginUsage },
     {
       now: new Date().toISOString(),
       cycle_key: bundleId,
       data_quality: {
         stale_quotes: quoteStalenessSeconds() > QUOTE_STALE_SEC,
-        missing_greeks: enrichedPositions.some((p) => {
+        missing_greeks: positionsWithMarginUsage.some((p) => {
           const instrumentType = String(p["instrument-type"] || p.instrument_type || "").toLowerCase();
           if (!instrumentType.includes("option")) return false;
           return (
