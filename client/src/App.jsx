@@ -325,6 +325,13 @@ function optionPositionLabel(position = {}) {
   return formatStrategyLabel(structure || "option").toUpperCase();
 }
 
+function earningsIndicatorLabel(position = {}) {
+  if (!position || !position.has_earnings_before_expiry) return "";
+  const days = toFinite(position.days_to_earnings);
+  if (days === null) return "Earnings";
+  return `Earnings ${Math.max(0, Math.round(days))}D`;
+}
+
 function toExpiryKey(value) {
   const text = String(value || "").trim();
   if (!text) return "UNKNOWN";
@@ -399,6 +406,10 @@ function combineTickerPositionsByExpiry(positions = []) {
     const finiteTouches = legs.map((l) => toFinite(l.touch_probability)).filter((v) => v !== null);
     const finiteShortDeltas = legs.map((l) => toFinite(l.short_strike_abs_delta_max)).filter((v) => v !== null);
     const finiteDtes = legs.map((l) => toFinite(l.dte)).filter((v) => v !== null);
+    const finiteEarningsDays = legs
+      .map((l) => toFinite(l.days_to_earnings))
+      .filter((v) => v !== null && v >= 0);
+    const hasEarningsBeforeExpiry = legs.some((l) => Boolean(l.has_earnings_before_expiry));
 
     const shortPutStrikes = legs
       .filter((l) => String(l.quantity_direction || "").toUpperCase() === "SHORT" && String(l.option_type || "").toUpperCase() === "PUT")
@@ -428,6 +439,8 @@ function combineTickerPositionsByExpiry(positions = []) {
       expiration_cycle: expiryKey,
       expiration_date: template.expiration_date || expiryKey,
       dte: finiteDtes.length ? Math.min(...finiteDtes) : template.dte,
+      days_to_earnings: finiteEarningsDays.length ? Math.min(...finiteEarningsDays) : template.days_to_earnings,
+      has_earnings_before_expiry: hasEarningsBeforeExpiry,
       touch_probability: finiteTouches.length ? Math.max(...finiteTouches) : template.touch_probability,
       short_strike_abs_delta_max: finiteShortDeltas.length ? Math.max(...finiteShortDeltas) : template.short_strike_abs_delta_max,
       delta_exposure: legs.reduce((sum, leg) => sum + (toFinite(leg.delta_exposure ?? leg.delta) ?? 0), 0),
@@ -2210,8 +2223,11 @@ export default function App() {
                       <li key={`all-green-${ticker.symbol}`}>
                         <span className="ok-mark">✔</span>
                         <span className="symbol">{ticker.symbol}</span>
-                        <span className="metric-helper">
-                          {optionPositionLabel(p)} • {Number.isFinite(Number(p?.dte)) ? `${Number(p.dte)} DTE` : "DTE N/A"}
+                        <span className="positions-all-green-meta">
+                          <span className="metric-helper">
+                            {optionPositionLabel(p)} • {Number.isFinite(Number(p?.dte)) ? `${Number(p.dte)} DTE` : "DTE N/A"}
+                          </span>
+                          {earningsIndicatorLabel(p) ? <span className="snapshot-earnings-indicator">{earningsIndicatorLabel(p)}</span> : null}
                         </span>
                       </li>
                     ))}
@@ -2249,7 +2265,10 @@ export default function App() {
                   <article key={ticker.symbol} className={`panel snapshot-card snapshot-tier-${tier.toLowerCase()}`}>
                     <div className="snapshot-head compact">
                       <div className="snapshot-title-stack">
-                        <h3>{ticker.symbol}</h3>
+                        <div className="snapshot-symbol-line">
+                          <h3>{ticker.symbol}</h3>
+                          {earningsIndicatorLabel(p) ? <span className="snapshot-earnings-indicator">{earningsIndicatorLabel(p)}</span> : null}
+                        </div>
                         <span className="subtle compact">{[strategyLabel, strikeLabel].filter(Boolean).join(" · ")}</span>
                       </div>
                       <div className="snapshot-top-right">

@@ -1158,6 +1158,13 @@ body {
   color: #d7f1e2;
 }
 
+.positions-all-green-list .positions-all-green-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
 .empty-positions-card {
   grid-column: 1 / -1;
   min-height: 220px;
@@ -1221,6 +1228,24 @@ body {
 .snapshot-title-stack {
   display: grid;
   gap: 3px;
+}
+
+.snapshot-symbol-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.snapshot-earnings-indicator {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  border: 1px solid rgba(240, 180, 41, 0.4);
+  color: #ffe5b3;
+  background: rgba(240, 180, 41, 0.12);
+  border-radius: 999px;
+  padding: 2px 7px;
+  white-space: nowrap;
 }
 
 .snapshot-top-right {

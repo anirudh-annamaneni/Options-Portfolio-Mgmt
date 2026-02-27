@@ -143,14 +143,18 @@ const baseBalances = { equity: 50000, 'buying-power': 35000 };
   assert.ok(!report.portfolio.alerts.some((a) => a.rule_id === 'R_SHORT_DELTA_ACT_NOW'));
 }
 
-// 9) Contract concentration > 5 triggers HIGH
+// 9) Short-side concentration > 4 for short-premium multi-side structures triggers PREPARE
 {
   const report = run({
     balances: baseBalances,
-    positions: [mkPos({ qty: -6, dteDate: '2026-04-15', strategy: 'short_strangle' })],
+    positions: [
+      mkPos({ symbol: 'XOM   260415P00090000', qty: -5, dteDate: '2026-04-15', strategy: 'short_strangle' }),
+      mkPos({ symbol: 'XOM   260415C00130000', qty: -5, dteDate: '2026-04-15', strategy: 'short_strangle' }),
+    ],
   });
   assert.equal(report.portfolio.status, 'YELLOW');
-  assert.ok(report.portfolio.alerts.some((a) => a.rule_id === 'CR_CONTRACT_COUNT_ACT_NOW'));
+  assert.ok(report.portfolio.alerts.some((a) => a.rule_id === 'CR_CONTRACT_COUNT_PREPARE'));
+  assert.ok(!report.portfolio.alerts.some((a) => a.rule_id === 'CR_CONTRACT_COUNT_ACT_NOW'));
 }
 
 // 10) Expiration clustering is intentionally ignored

@@ -1086,81 +1086,9 @@ function applyPanicSuppression(items, metrics) {
     });
   }
 
+  // Earnings-before-expiry is informational only and should never drive risk tier.
   const earningsRules = new Set(["R_EARNINGS_ACT_NOW", "R_EARNINGS_BEFORE_EXPIRY_PREPARE"]);
-  const hasEarningsBeforeExpiry = Boolean(metrics?.has_earnings_before_expiry);
-  const daysToEarnings = asNumber(metrics?.days_to_earnings, Number.POSITIVE_INFINITY);
-  if (hasEarningsBeforeExpiry && Number.isFinite(daysToEarnings)) {
-    const dte = asNumber(metrics?.dte, 999);
-    const touch = asNumber(metrics?.touch_probability, 0);
-    const absPositionDelta = Math.abs(asNumber(metrics?.position_delta, 0));
-    const bprPctNetLiq = asNumber(metrics?.position_bpr_pct_netliq, 0);
-    const gammaTier = earningsGammaTier(metrics);
-    const intentionalEarnings = Boolean(metrics?.is_earnings_intentional);
-
-    const minImpact =
-      bprPctNetLiq >= EARNINGS_MIN_IMPACT_BPR_PCT ||
-      absPositionDelta >= EARNINGS_MIN_IMPACT_DELTA_ABS ||
-      touch >= EARNINGS_MIN_IMPACT_TOUCH_PCT;
-
-    const prepareRiskContext =
-      bprPctNetLiq >= EARNINGS_PREPARE_BPR_PCT ||
-      touch >= EARNINGS_PREPARE_TOUCH_PCT ||
-      absPositionDelta >= EARNINGS_PREPARE_DELTA_ABS ||
-      gammaTier === "HIGH" ||
-      gammaTier === "MODERATE" ||
-      dte <= 21;
-
-    const actNowRiskContext =
-      touch >= EARNINGS_ACT_NOW_TOUCH_PCT ||
-      gammaTier === "HIGH" ||
-      bprPctNetLiq >= EARNINGS_ACT_NOW_BPR_PCT ||
-      dte <= 7 ||
-      absPositionDelta >= EARNINGS_ACT_NOW_DELTA_ABS;
-
-    const hardConstraint = (dte <= 3 && gammaTier === "HIGH") || touch >= 0.65;
-
-    out = out.map((item) => {
-      const ruleId = String(item?.rule_id || "").toUpperCase();
-      if (!earningsRules.has(ruleId)) return item;
-
-      if (ruleId === "R_EARNINGS_BEFORE_EXPIRY_PREPARE") {
-        const actionablePrepare =
-          daysToEarnings <= EARNINGS_PREPARE_MAX_DAYS &&
-          prepareRiskContext &&
-          minImpact;
-
-        if (!actionablePrepare || (intentionalEarnings && !hardConstraint)) {
-          return toEarningsFyiItem(item);
-        }
-        return item;
-      }
-
-      const actionableActNow =
-        daysToEarnings <= EARNINGS_ACT_NOW_MAX_DAYS &&
-        actNowRiskContext &&
-        minImpact;
-
-      if (!actionableActNow) {
-        return toEarningsFyiItem(item);
-      }
-
-      if (intentionalEarnings && !hardConstraint) {
-        const downgradeToPrepare =
-          daysToEarnings <= EARNINGS_PREPARE_MAX_DAYS &&
-          prepareRiskContext &&
-          minImpact;
-        if (downgradeToPrepare) return toEarningsPrepareItem(item);
-        return toEarningsFyiItem(item);
-      }
-      return item;
-    });
-  } else {
-    out = out.map((item) => {
-      const ruleId = String(item?.rule_id || "").toUpperCase();
-      if (!earningsRules.has(ruleId)) return item;
-      return toEarningsFyiItem(item);
-    });
-  }
+  out = out.filter((item) => !earningsRules.has(String(item?.rule_id || "").toUpperCase()));
 
   return out;
 }
@@ -1867,6 +1795,8 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
         position_id: pid,
         structure: strategy,
         dte,
+        days_to_earnings: metrics.days_to_earnings,
+        has_earnings_before_expiry: metrics.has_earnings_before_expiry,
         contract_symbol: String(raw.symbol || ""),
         option_type: contractMeta?.option_type || null,
         strike: Number.isFinite(contractMeta?.strike) ? Number(contractMeta.strike.toFixed(3)) : null,
@@ -1911,14 +1841,54 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
       grouped.get(key).push(row);
     }
     for (const [key, gRows] of grouped.entries()) {
+      const strategyKey = String(gRows[0]?.strategy || "").toLowerCase();
+      const isShortPremiumMultiSide =
+        strategyKey === "short_strangle" || strategyKey === "iron_condor";
+      let shortPutContracts = 0;
+      let shortCallContracts = 0;
+      for (const row of gRows) {
+        const isShort = String(row?.quantity_direction || "").toUpperCase() === "SHORT";
+        if (!isShort) continue;
+        const contracts = Math.max(0, asNumber(row?.contracts, 0));
+        const optionType = String(row?.option_type || "").toUpperCase();
+        if (optionType === "PUT") shortPutContracts += contracts;
+        if (optionType === "CALL") shortCallContracts += contracts;
+      }
+      const shortSideMax = Math.max(shortPutContracts, shortCallContracts);
       const metrics = {
         contract_count_same_structure: gRows.reduce((sum, r) => sum + r.contracts, 0),
+        is_short_premium_multi_side_structure: isShortPremiumMultiSide,
+        short_put_contracts_same_structure: shortPutContracts,
+        short_call_contracts_same_structure: shortCallContracts,
+        contract_count_short_side_same_structure: shortSideMax,
       };
       for (const rule of rulesByScope("ticker_structure_expiration")) {
         const items = evaluateRule(rule, metrics, { symbol, position_id: key, strategy: gRows[0]?.strategy }, runtime);
         if (!items.length) continue;
+        const ruleId = String(rule?.id || "").toUpperCase();
+        const isContractCountRule = ruleId === "CR_CONTRACT_COUNT_PREPARE" || ruleId === "CR_CONTRACT_COUNT_ACT_NOW";
+        let filteredItems = items;
+        if (isContractCountRule) {
+          if (!isShortPremiumMultiSide) {
+            filteredItems = [];
+          } else {
+            const threshold = ruleId === "CR_CONTRACT_COUNT_PREPARE" ? 4 : 6;
+            if (!(shortSideMax > threshold)) {
+              filteredItems = [];
+            } else {
+              filteredItems = items.map((item) => ({
+                ...item,
+                message:
+                  ruleId === "CR_CONTRACT_COUNT_PREPARE"
+                    ? "Short-side contract count exceeds 4. Consider reducing to manage concentration risk."
+                    : "Short-side contract count exceeds 6. Reduce exposure.",
+              }));
+            }
+          }
+        }
+        if (!filteredItems.length) continue;
         if (!tickerConcentrationItems.has(symbol)) tickerConcentrationItems.set(symbol, []);
-        tickerConcentrationItems.get(symbol).push(...items);
+        tickerConcentrationItems.get(symbol).push(...filteredItems);
       }
     }
 

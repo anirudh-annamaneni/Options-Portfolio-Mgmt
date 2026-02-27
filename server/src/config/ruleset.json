@@ -825,11 +825,20 @@
         "tier": "PREPARE",
         "group": "RISK",
         "when": {
-          "metric": "contract_count_same_structure",
-          "op": ">",
-          "value": 3
+          "all": [
+            {
+              "metric": "is_short_premium_multi_side_structure",
+              "op": "==",
+              "value": true
+            },
+            {
+              "metric": "contract_count_short_side_same_structure",
+              "op": ">",
+              "value": 4
+            }
+          ]
         },
-        "message": "Position size exceeds 3 contracts. Consider reducing to manage gamma and concentration risk.",
+        "message": "Short-side contract count exceeds 4. Consider reducing to manage concentration risk.",
         "actions": [
           "consider_reducing_size"
         ],
@@ -844,9 +853,18 @@
         "tier": "ACT_NOW",
         "group": "RISK",
         "when": {
-          "metric": "contract_count_same_structure",
-          "op": ">",
-          "value": 5
+          "all": [
+            {
+              "metric": "is_short_premium_multi_side_structure",
+              "op": "==",
+              "value": true
+            },
+            {
+              "metric": "contract_count_short_side_same_structure",
+              "op": ">",
+              "value": 6
+            }
+          ]
         },
         "message": "Position size concentration too high. Reduce exposure.",
         "actions": [
