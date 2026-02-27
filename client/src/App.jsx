@@ -1477,11 +1477,14 @@ export default function App() {
             <span>Gamma danger: {gammaDanger === null ? "N/A" : `${(gammaDanger * 100).toFixed(1)}%`}</span>
           </div>
           {Array.isArray(row.nextSteps) && row.nextSteps.length ? (
-            <ul className="risk-checklist-bullets capital-efficiency-next-steps">
-              {row.nextSteps.map((step) => (
-                <li key={`${row.position_key}-${step}`}>{step}</li>
-              ))}
-            </ul>
+            <>
+              <p className="metric-helper capital-efficiency-next-steps-label">What can be done</p>
+              <ul className="risk-checklist-bullets capital-efficiency-next-steps">
+                {row.nextSteps.map((step) => (
+                  <li key={`${row.position_key}-${step}`}>{step}</li>
+                ))}
+              </ul>
+            </>
           ) : null}
         </div>
       </details>

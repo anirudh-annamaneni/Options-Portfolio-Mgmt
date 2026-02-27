@@ -2954,6 +2954,11 @@ body {
   margin: 0;
 }
 
+.capital-efficiency-next-steps-label {
+  margin: 0;
+  font-weight: 600;
+}
+
 .capital-efficiency-row.tone-good {
   border-color: rgba(39, 217, 128, 0.35);
 }

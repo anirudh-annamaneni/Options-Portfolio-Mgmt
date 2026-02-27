@@ -1014,6 +1014,7 @@ function computeCapitalEfficiency({ mapped, totalBpr, netLiq }) {
       row.in_scope &&
       row.riskPenalty >= CAPITAL_EFFICIENCY_HIGH_RISK_RISK_MIN &&
       row.thetaROBP < (CAPITAL_EFFICIENCY_HIGH_RISK_CARRY_MEDIAN_MULT * carryMedian);
+    const isOkTier = row.in_scope && !isEfficient && !isDeadCapital && !isHighRiskLowReward;
 
     let grade = "NEUTRAL";
     if (isHighRiskLowReward) grade = "HIGH_RISK_LOW_REWARD";
@@ -1045,9 +1046,11 @@ function computeCapitalEfficiency({ mapped, totalBpr, netLiq }) {
 
     const nextSteps =
       isDeadCapital
-        ? ["Consider redeploying capital: close or roll to higher IVR / better theta."]
+        ? ["Redeploy capital: close or roll this position to a higher-IV setup targeting at least 0.10% Theta/BPR per day."]
         : isHighRiskLowReward
           ? ["Reduce risk or take profit: gamma/touch high vs carry."]
+          : isOkTier
+            ? ["Monitor for now; if Theta/BPR stays below portfolio median for 2 sessions, roll 7–14 DTE to improve carry."]
           : [];
 
     const signal = {
