@@ -83,6 +83,12 @@ function firstCloseWinnerSignal(report) {
   return position?.close_winner_signal || null;
 }
 
+function capitalEfficiencyForSymbol(report, symbol) {
+  return (report?.capitalEfficiency?.positions || []).find(
+    (row) => String(row?.symbol || "").toUpperCase() === String(symbol || "").toUpperCase()
+  ) || null;
+}
+
 const baseBalances = { equity: 50000, 'buying-power': 35000 };
 
 // 1) All green but one winner at 50%
@@ -314,6 +320,126 @@ const baseBalances = { equity: 50000, 'buying-power': 35000 };
   const signal = firstCloseWinnerSignal(report);
   assert.ok(signal);
   assert.equal(signal.status, "STRONG_CLOSE");
+}
+
+// 18) Capital efficiency: high theta/BPR + low touch + DTE 30 => EFFICIENT
+{
+  const report = run({
+    balances: baseBalances,
+    positions: [
+      mkPos({
+        symbol: "AAPL  260318P00240000",
+        strategy: "short_put",
+        dteDate: "2026-03-18",
+        touchProbability: 0.2,
+        thetaExposure: 3,
+        gammaExposure: 0.02,
+        bprUsd: 2000,
+      }),
+    ],
+  });
+  const row = capitalEfficiencyForSymbol(report, "AAPL");
+  assert.ok(row);
+  assert.equal(row.grade, "EFFICIENT");
+}
+
+// 19) Capital efficiency: low theta/BPR + low touch + DTE 45 => DEAD_CAPITAL
+{
+  const report = run({
+    balances: baseBalances,
+    positions: [
+      mkPos({
+        symbol: "MSFT  260402P00280000",
+        strategy: "short_put",
+        dteDate: "2026-04-02",
+        touchProbability: 0.2,
+        thetaExposure: 1,
+        gammaExposure: 0.02,
+        bprUsd: 3000,
+      }),
+    ],
+  });
+  const row = capitalEfficiencyForSymbol(report, "MSFT");
+  assert.ok(row);
+  assert.equal(row.grade, "DEAD_CAPITAL");
+}
+
+// 20) Capital efficiency: low theta/BPR + touch 60% + DTE 7 + high gamma => HIGH_RISK_LOW_REWARD
+{
+  const report = run({
+    balances: baseBalances,
+    positions: [
+      mkPos({
+        symbol: "NVDA  260223P00180000",
+        strategy: "short_put",
+        dteDate: "2026-02-23",
+        touchProbability: 0.6,
+        thetaExposure: 1,
+        gammaExposure: 0.5,
+        bprUsd: 3000,
+      }),
+    ],
+  });
+  const row = capitalEfficiencyForSymbol(report, "NVDA");
+  assert.ok(row);
+  assert.equal(row.grade, "HIGH_RISK_LOW_REWARD");
+}
+
+// 21) Stressed touch must never be DEAD_CAPITAL
+{
+  const report = run({
+    balances: baseBalances,
+    positions: [
+      mkPos({
+        symbol: "META  260320P00300000",
+        strategy: "short_put",
+        dteDate: "2026-03-20",
+        touchProbability: 0.45,
+        thetaExposure: 0.8,
+        gammaExposure: 0.02,
+        bprUsd: 2500,
+      }),
+    ],
+  });
+  const row = capitalEfficiencyForSymbol(report, "META");
+  assert.ok(row);
+  assert.notEqual(row.grade, "DEAD_CAPITAL");
+}
+
+// 22) Portfolio summary equals per-position sums
+{
+  const report = run({
+    balances: baseBalances,
+    positions: [
+      mkPos({
+        symbol: "AMD   260320P00160000",
+        strategy: "short_put",
+        dteDate: "2026-03-20",
+        touchProbability: 0.2,
+        thetaExposure: 2,
+        gammaExposure: 0.03,
+        bprUsd: 2000,
+      }),
+      mkPos({
+        symbol: "AVGO  260327P00290000",
+        strategy: "short_put",
+        dteDate: "2026-03-27",
+        touchProbability: 0.25,
+        thetaExposure: 1,
+        gammaExposure: 0.02,
+        bprUsd: 1000,
+      }),
+    ],
+  });
+  const summary = report?.capitalEfficiency?.portfolioSummary;
+  const rows = report?.capitalEfficiency?.positions || [];
+  assert.ok(summary);
+  assert.equal(Number(summary.totalThetaPerDay.toFixed(2)), Number(rows.reduce((s, r) => s + Number(r.thetaPerDay || 0), 0).toFixed(2)));
+  assert.equal(Number(summary.totalBpr.toFixed(2)), Number(rows.reduce((s, r) => s + Number(r.bpr || 0), 0).toFixed(2)));
+  const efficientBpr = rows
+    .filter((r) => r.grade === "EFFICIENT")
+    .reduce((s, r) => s + Number(r.bpr || 0), 0);
+  assert.equal(Number(summary.efficientCapitalBpr.toFixed(2)), Number(efficientBpr.toFixed(2)));
 }
 
 console.log('ruleEngine fixtures: all passed');

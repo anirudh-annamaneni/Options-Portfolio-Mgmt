@@ -360,6 +360,22 @@ function closeWinnerBadgeCopy(status) {
   return "";
 }
 
+function capitalEfficiencyGradeLabel(grade) {
+  const normalized = String(grade || "NEUTRAL").toUpperCase();
+  if (normalized === "EFFICIENT") return "Efficient";
+  if (normalized === "DEAD_CAPITAL") return "Dead capital";
+  if (normalized === "HIGH_RISK_LOW_REWARD") return "High risk / low reward";
+  return "Neutral";
+}
+
+function capitalEfficiencyGradeTone(grade) {
+  const normalized = String(grade || "NEUTRAL").toUpperCase();
+  if (normalized === "EFFICIENT") return "good";
+  if (normalized === "DEAD_CAPITAL") return "dead";
+  if (normalized === "HIGH_RISK_LOW_REWARD") return "bad";
+  return "neutral";
+}
+
 function mergeCloseWinnerSignals(legs = []) {
   const signals = legs
     .map((leg) => leg?.close_winner_signal)
@@ -619,6 +635,8 @@ export default function App() {
   });
   const [smtpTesting, setSmtpTesting] = useState(false);
   const [harvestActionBusy, setHarvestActionBusy] = useState({});
+  const [showAllEfficiencyPositions, setShowAllEfficiencyPositions] = useState(false);
+  const [capitalEfficiencySort, setCapitalEfficiencySort] = useState("best");
   const latestReportVersionRef = useRef(0);
   const latestBundleIdRef = useRef("");
 
@@ -943,6 +961,7 @@ export default function App() {
   const lastUpdatedAt = meta.lastUpdatedAt || data?.timestamp || null;
   const account = data?.account || {};
   const portfolio = data?.portfolio || {};
+  const capitalEfficiencyData = data?.capitalEfficiency || {};
   const portfolioStatus = isFailedFetch
     ? "UNKNOWN"
     : String(portfolio.status || "UNKNOWN").toUpperCase();
@@ -1300,6 +1319,51 @@ export default function App() {
     () => positionCards.filter((row) => row.tier === "GREEN"),
     [positionCards]
   );
+  const capitalEfficiencySummary = useMemo(
+    () => (capitalEfficiencyData?.portfolioSummary && typeof capitalEfficiencyData.portfolioSummary === "object"
+      ? capitalEfficiencyData.portfolioSummary
+      : {}),
+    [capitalEfficiencyData?.portfolioSummary]
+  );
+  const capitalEfficiencyRows = useMemo(() => {
+    const rows = Array.isArray(capitalEfficiencyData?.positions) ? capitalEfficiencyData.positions : [];
+    const filtered = rows.filter((row) => {
+      if (showAllEfficiencyPositions) return true;
+      return String(row?.grade || "").toUpperCase() !== "NEUTRAL";
+    });
+    return [...filtered].sort((a, b) => {
+      if (capitalEfficiencySort === "worst") {
+        const scoreDiff = (toFinite(a?.efficiencyScore) ?? toFinite(a?.riskAdjThetaScore) ?? 0) - (toFinite(b?.efficiencyScore) ?? toFinite(b?.riskAdjThetaScore) ?? 0);
+        if (scoreDiff !== 0) return scoreDiff;
+        return (toFinite(b?.bpr) ?? 0) - (toFinite(a?.bpr) ?? 0);
+      }
+      if (capitalEfficiencySort === "waste") {
+        const aGrade = String(a?.grade || "").toUpperCase();
+        const bGrade = String(b?.grade || "").toUpperCase();
+        const aWaste = aGrade === "DEAD_CAPITAL" || aGrade === "HIGH_RISK_LOW_REWARD" ? (toFinite(a?.bpr) ?? 0) : 0;
+        const bWaste = bGrade === "DEAD_CAPITAL" || bGrade === "HIGH_RISK_LOW_REWARD" ? (toFinite(b?.bpr) ?? 0) : 0;
+        if (bWaste !== aWaste) return bWaste - aWaste;
+        return (toFinite(a?.efficiencyScore) ?? toFinite(a?.riskAdjThetaScore) ?? 0) - (toFinite(b?.efficiencyScore) ?? toFinite(b?.riskAdjThetaScore) ?? 0);
+      }
+      const scoreDiff = (toFinite(b?.efficiencyScore) ?? toFinite(b?.riskAdjThetaScore) ?? 0) - (toFinite(a?.efficiencyScore) ?? toFinite(a?.riskAdjThetaScore) ?? 0);
+      if (scoreDiff !== 0) return scoreDiff;
+      const riskDiff = (toFinite(a?.riskPenalty) ?? 0) - (toFinite(b?.riskPenalty) ?? 0);
+      if (riskDiff !== 0) return riskDiff;
+      return (toFinite(b?.bpr) ?? 0) - (toFinite(a?.bpr) ?? 0);
+    });
+  }, [capitalEfficiencyData?.positions, capitalEfficiencySort, showAllEfficiencyPositions]);
+  const capitalEfficiencyBuckets = useMemo(() => {
+    const efficient = [];
+    const neutral = [];
+    const problems = [];
+    capitalEfficiencyRows.forEach((row) => {
+      const grade = String(row?.grade || "").toUpperCase();
+      if (grade === "EFFICIENT") efficient.push(row);
+      else if (grade === "NEUTRAL") neutral.push(row);
+      else problems.push(row);
+    });
+    return { efficient, neutral, problems };
+  }, [capitalEfficiencyRows]);
   const checklistBuckets = useMemo(() => {
     const severityRank = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3, INFO: 4 };
     const rows = [
@@ -2475,6 +2539,200 @@ export default function App() {
               </article>
             )}
           </section>
+
+          {hasOpenPositions && capitalEfficiencyRows.length ? (
+            <section className="panel capital-efficiency-panel">
+              <div className="capital-efficiency-head">
+                <div>
+                  <h2>Capital Efficiency</h2>
+                  <p className="metric-helper">How effectively each position converts buying power into theta.</p>
+                </div>
+                <div className="capital-efficiency-controls">
+                  <label className="ideas-explain-toggle">
+                    <input
+                      type="checkbox"
+                      checked={showAllEfficiencyPositions}
+                      onChange={(event) => setShowAllEfficiencyPositions(event.target.checked)}
+                    />
+                    Show all positions
+                  </label>
+                  <select
+                    className="ideas-select"
+                    value={capitalEfficiencySort}
+                    onChange={(event) => setCapitalEfficiencySort(event.target.value)}
+                    aria-label="Capital efficiency sorting"
+                  >
+                    <option value="best">Best efficiency</option>
+                    <option value="worst">Worst efficiency</option>
+                    <option value="waste">Largest BPR waste</option>
+                  </select>
+                </div>
+              </div>
+              <div className="capital-efficiency-summary-grid">
+                <span>Portfolio Theta/BPR: {toFinite(capitalEfficiencySummary?.thetaROBP_pct) === null ? "N/A" : `${toFinite(capitalEfficiencySummary.thetaROBP_pct).toFixed(2)}%/day`}</span>
+                <span>% Efficient capital: {toFinite(capitalEfficiencySummary?.efficientCapitalPct) === null ? "N/A" : fmtPct(toFinite(capitalEfficiencySummary.efficientCapitalPct), { digits: 1 })}</span>
+                <span>Dead capital: {fmtUsd(capitalEfficiencySummary?.deadCapitalBpr)}</span>
+                <span>High risk / low reward: {fmtUsd(capitalEfficiencySummary?.highRiskLowRewardBpr)}</span>
+              </div>
+
+              {capitalEfficiencyBuckets.efficient.length ? (
+                <div className="capital-efficiency-bucket">
+                  <h3>Efficient</h3>
+                  <div className="capital-efficiency-list">
+                    {capitalEfficiencyBuckets.efficient.map((row) => {
+                      const gradeTone = capitalEfficiencyGradeTone(row.grade);
+                      const touchValue = toFinite(row?.touchPct);
+                      const gammaRisk = toFinite(row?.riskBreakdown?.gammaRisk);
+                      const dteValue = toFinite(row?.dte);
+                      return (
+                        <details key={`cap-eff-${row.position_key}`} className={`capital-efficiency-row tone-${gradeTone}`}>
+                          <summary>
+                            <div className="capital-efficiency-row-main">
+                              <strong>{row.symbol}</strong>
+                              <span className="metric-helper">{formatStrategyLabel(row.strategyType)} • {dteValue === null ? "DTE N/A" : `${Math.round(dteValue)} DTE`}</span>
+                            </div>
+                            <div className="capital-efficiency-row-metrics">
+                              <span>Theta/BPR {toFinite(row.thetaROBP_pct) === null ? "N/A" : `${toFinite(row.thetaROBP_pct).toFixed(2)}%/day`}</span>
+                              <span>Score {toFinite(row.riskAdjThetaScore) === null ? "N/A" : Math.round(toFinite(row.riskAdjThetaScore))}</span>
+                              <span className={`capital-efficiency-grade ${gradeTone}`}>{capitalEfficiencyGradeLabel(row.grade)}</span>
+                            </div>
+                          </summary>
+                          <div className="capital-efficiency-row-body">
+                            <div className="capital-efficiency-chip-row">
+                              {touchValue !== null && touchValue >= 40 ? <span className="idea-chip">Touch {touchValue.toFixed(1)}%</span> : null}
+                              {gammaRisk !== null && gammaRisk >= 0.6 ? <span className="idea-chip">Gamma rising</span> : null}
+                              {dteValue !== null && dteValue <= 10 ? <span className="idea-chip">DTE {Math.round(dteValue)}</span> : null}
+                            </div>
+                            <p className="metric-helper">{row.explain}</p>
+                            <div className="capital-efficiency-detail-grid">
+                              <span>Theta/day: {fmtSigned(row.thetaPerDay, 2)}</span>
+                              <span>BPR: {fmtUsd(row.bpr)}</span>
+                              <span>Delta: {fmtSigned(row.positionDelta, 2)}</span>
+                              <span>Gamma: {fmtSigned(row.positionGamma, 4)}</span>
+                              <span>Touch: {touchValue === null ? "N/A" : `${touchValue.toFixed(1)}%`}</span>
+                              <span>Risk penalty: {toFinite(row.riskPenalty) === null ? "N/A" : `${(toFinite(row.riskPenalty) * 100).toFixed(1)}%`}</span>
+                            </div>
+                            <div className="capital-efficiency-detail-grid">
+                              <span>Touch risk: {toFinite(row?.riskBreakdown?.touchRisk) === null ? "N/A" : `${(toFinite(row.riskBreakdown.touchRisk) * 100).toFixed(1)}%`}</span>
+                              <span>DTE risk: {toFinite(row?.riskBreakdown?.dteRisk) === null ? "N/A" : `${(toFinite(row.riskBreakdown.dteRisk) * 100).toFixed(1)}%`}</span>
+                              <span>Gamma risk: {gammaRisk === null ? "N/A" : `${(gammaRisk * 100).toFixed(1)}%`}</span>
+                            </div>
+                          </div>
+                        </details>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
+
+              {showAllEfficiencyPositions && capitalEfficiencyBuckets.neutral.length ? (
+                <div className="capital-efficiency-bucket">
+                  <h3>Neutral</h3>
+                  <div className="capital-efficiency-list">
+                    {capitalEfficiencyBuckets.neutral.map((row) => {
+                      const gradeTone = capitalEfficiencyGradeTone(row.grade);
+                      const touchValue = toFinite(row?.touchPct);
+                      const gammaRisk = toFinite(row?.riskBreakdown?.gammaRisk);
+                      const dteValue = toFinite(row?.dte);
+                      return (
+                        <details key={`cap-eff-${row.position_key}`} className={`capital-efficiency-row tone-${gradeTone}`}>
+                          <summary>
+                            <div className="capital-efficiency-row-main">
+                              <strong>{row.symbol}</strong>
+                              <span className="metric-helper">{formatStrategyLabel(row.strategyType)} • {dteValue === null ? "DTE N/A" : `${Math.round(dteValue)} DTE`}</span>
+                            </div>
+                            <div className="capital-efficiency-row-metrics">
+                              <span>Theta/BPR {toFinite(row.thetaROBP_pct) === null ? "N/A" : `${toFinite(row.thetaROBP_pct).toFixed(2)}%/day`}</span>
+                              <span>Score {toFinite(row.riskAdjThetaScore) === null ? "N/A" : Math.round(toFinite(row.riskAdjThetaScore))}</span>
+                              <span className={`capital-efficiency-grade ${gradeTone}`}>{capitalEfficiencyGradeLabel(row.grade)}</span>
+                            </div>
+                          </summary>
+                          <div className="capital-efficiency-row-body">
+                            <div className="capital-efficiency-chip-row">
+                              {touchValue !== null && touchValue >= 40 ? <span className="idea-chip">Touch {touchValue.toFixed(1)}%</span> : null}
+                              {gammaRisk !== null && gammaRisk >= 0.6 ? <span className="idea-chip">Gamma rising</span> : null}
+                              {dteValue !== null && dteValue <= 10 ? <span className="idea-chip">DTE {Math.round(dteValue)}</span> : null}
+                            </div>
+                            <p className="metric-helper">{row.explain}</p>
+                            <div className="capital-efficiency-detail-grid">
+                              <span>Theta/day: {fmtSigned(row.thetaPerDay, 2)}</span>
+                              <span>BPR: {fmtUsd(row.bpr)}</span>
+                              <span>Delta: {fmtSigned(row.positionDelta, 2)}</span>
+                              <span>Gamma: {fmtSigned(row.positionGamma, 4)}</span>
+                              <span>Touch: {touchValue === null ? "N/A" : `${touchValue.toFixed(1)}%`}</span>
+                              <span>Risk penalty: {toFinite(row.riskPenalty) === null ? "N/A" : `${(toFinite(row.riskPenalty) * 100).toFixed(1)}%`}</span>
+                            </div>
+                            <div className="capital-efficiency-detail-grid">
+                              <span>Touch risk: {toFinite(row?.riskBreakdown?.touchRisk) === null ? "N/A" : `${(toFinite(row.riskBreakdown.touchRisk) * 100).toFixed(1)}%`}</span>
+                              <span>DTE risk: {toFinite(row?.riskBreakdown?.dteRisk) === null ? "N/A" : `${(toFinite(row.riskBreakdown.dteRisk) * 100).toFixed(1)}%`}</span>
+                              <span>Gamma risk: {gammaRisk === null ? "N/A" : `${(gammaRisk * 100).toFixed(1)}%`}</span>
+                            </div>
+                          </div>
+                        </details>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
+
+              {capitalEfficiencyBuckets.problems.length ? (
+                <div className="capital-efficiency-bucket">
+                  <h3>Dead capital + High risk / low reward</h3>
+                  <div className="capital-efficiency-list">
+                    {capitalEfficiencyBuckets.problems.map((row) => {
+                      const gradeTone = capitalEfficiencyGradeTone(row.grade);
+                      const touchValue = toFinite(row?.touchPct);
+                      const gammaRisk = toFinite(row?.riskBreakdown?.gammaRisk);
+                      const dteValue = toFinite(row?.dte);
+                      return (
+                        <details key={`cap-eff-${row.position_key}`} className={`capital-efficiency-row tone-${gradeTone}`}>
+                          <summary>
+                            <div className="capital-efficiency-row-main">
+                              <strong>{row.symbol}</strong>
+                              <span className="metric-helper">{formatStrategyLabel(row.strategyType)} • {dteValue === null ? "DTE N/A" : `${Math.round(dteValue)} DTE`}</span>
+                            </div>
+                            <div className="capital-efficiency-row-metrics">
+                              <span>Theta/BPR {toFinite(row.thetaROBP_pct) === null ? "N/A" : `${toFinite(row.thetaROBP_pct).toFixed(2)}%/day`}</span>
+                              <span>Score {toFinite(row.riskAdjThetaScore) === null ? "N/A" : Math.round(toFinite(row.riskAdjThetaScore))}</span>
+                              <span className={`capital-efficiency-grade ${gradeTone}`}>{capitalEfficiencyGradeLabel(row.grade)}</span>
+                            </div>
+                          </summary>
+                          <div className="capital-efficiency-row-body">
+                            <div className="capital-efficiency-chip-row">
+                              {touchValue !== null && touchValue >= 40 ? <span className="idea-chip">Touch {touchValue.toFixed(1)}%</span> : null}
+                              {gammaRisk !== null && gammaRisk >= 0.6 ? <span className="idea-chip">Gamma rising</span> : null}
+                              {dteValue !== null && dteValue <= 10 ? <span className="idea-chip">DTE {Math.round(dteValue)}</span> : null}
+                            </div>
+                            <p className="metric-helper">{row.explain}</p>
+                            <div className="capital-efficiency-detail-grid">
+                              <span>Theta/day: {fmtSigned(row.thetaPerDay, 2)}</span>
+                              <span>BPR: {fmtUsd(row.bpr)}</span>
+                              <span>Delta: {fmtSigned(row.positionDelta, 2)}</span>
+                              <span>Gamma: {fmtSigned(row.positionGamma, 4)}</span>
+                              <span>Touch: {touchValue === null ? "N/A" : `${touchValue.toFixed(1)}%`}</span>
+                              <span>Risk penalty: {toFinite(row.riskPenalty) === null ? "N/A" : `${(toFinite(row.riskPenalty) * 100).toFixed(1)}%`}</span>
+                            </div>
+                            <div className="capital-efficiency-detail-grid">
+                              <span>Touch risk: {toFinite(row?.riskBreakdown?.touchRisk) === null ? "N/A" : `${(toFinite(row.riskBreakdown.touchRisk) * 100).toFixed(1)}%`}</span>
+                              <span>DTE risk: {toFinite(row?.riskBreakdown?.dteRisk) === null ? "N/A" : `${(toFinite(row.riskBreakdown.dteRisk) * 100).toFixed(1)}%`}</span>
+                              <span>Gamma risk: {gammaRisk === null ? "N/A" : `${(gammaRisk * 100).toFixed(1)}%`}</span>
+                            </div>
+                            {Array.isArray(row.nextSteps) && row.nextSteps.length ? (
+                              <ul className="risk-checklist-bullets capital-efficiency-next-steps">
+                                {row.nextSteps.map((step) => (
+                                  <li key={`${row.position_key}-${step}`}>{step}</li>
+                                ))}
+                              </ul>
+                            ) : null}
+                          </div>
+                        </details>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
+            </section>
+          ) : null}
 
           {hasPendingOrders ? (
           <section className="panel pending-panel">

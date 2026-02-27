@@ -23,12 +23,18 @@ function sanitize(report) {
   const clone = JSON.parse(JSON.stringify(report));
   delete clone.timestamp;
   delete clone.decision_hash;
+  delete clone.capitalEfficiency;
   if (clone?.portfolio) {
     delete clone.portfolio.close_winner;
     if (clone.portfolio.metrics) {
       delete clone.portfolio.metrics.close_winner_actionable_count;
       delete clone.portfolio.metrics.close_winner_strong_count;
       delete clone.portfolio.metrics.close_winner_info_count;
+      delete clone.portfolio.metrics.capital_efficiency_in_scope_count;
+      delete clone.portfolio.metrics.capital_efficiency_theta_robp_pct;
+      delete clone.portfolio.metrics.capital_efficiency_efficient_capital_pct;
+      delete clone.portfolio.metrics.capital_efficiency_dead_capital_bpr;
+      delete clone.portfolio.metrics.capital_efficiency_high_risk_low_reward_bpr;
     }
   }
   if (Array.isArray(clone?.tickers)) {
@@ -36,6 +42,7 @@ function sanitize(report) {
       if (!Array.isArray(ticker?.positions)) return;
       ticker.positions.forEach((position) => {
         delete position.close_winner_signal;
+        delete position.capital_efficiency;
       });
     });
   }
