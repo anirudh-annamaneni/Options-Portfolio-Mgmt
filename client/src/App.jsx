@@ -583,7 +583,6 @@ export default function App() {
   const [showGuardrailBreakdown, setShowGuardrailBreakdown] = useState(false);
   const [showGuardrailsSection, setShowGuardrailsSection] = useState(false);
   const [showMaintenanceLane, setShowMaintenanceLane] = useState(false);
-  const [showWatchPositions, setShowWatchPositions] = useState(false);
   const [smtpHealth, setSmtpHealth] = useState({
     status: "FAIL",
     last_error: "",
@@ -1214,13 +1213,13 @@ export default function App() {
       return String(a.ticker.symbol || "").localeCompare(String(b.ticker.symbol || ""));
     });
   }, [tickers]);
-  const displayedPositionCards = useMemo(
-    () => (showWatchPositions ? positionCards : positionCards.filter((row) => row.tier !== "GREEN")),
-    [positionCards, showWatchPositions]
+  const actionTierPositionCards = useMemo(
+    () => positionCards.filter((row) => row.tier !== "GREEN"),
+    [positionCards]
   );
-  const allOpenPositionsGreen = useMemo(
-    () => hasOpenPositions && positionCards.length > 0 && positionCards.every((row) => row.tier === "GREEN"),
-    [hasOpenPositions, positionCards]
+  const withinPlanPositionCards = useMemo(
+    () => positionCards.filter((row) => row.tier === "GREEN"),
+    [positionCards]
   );
   const checklistBuckets = useMemo(() => {
     const severityRank = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3, INFO: 4 };
@@ -2200,41 +2199,10 @@ export default function App() {
           </section>
           ) : null}
 
-          {hasOpenPositions ? (
-            <div className="watch-items-row">
-              <button
-                type="button"
-                className="link-button watch-toggle"
-                onClick={() => setShowWatchPositions((v) => !v)}
-              >
-                {showWatchPositions ? "Hide all open positions" : "Show all open positions"}
-              </button>
-            </div>
-          ) : null}
-
           <section className="snapshot-grid">
             {hasOpenPositions ? (
-              allOpenPositionsGreen ? (
-                <article className="panel positions-all-green-card">
-                  <h3>All open positions within plan</h3>
-                  <p className="metric-helper">All criteria are currently met.</p>
-                  <ul className="positions-all-green-list">
-                    {positionCards.map(({ ticker, position: p }) => (
-                      <li key={`all-green-${ticker.symbol}`}>
-                        <span className="ok-mark">✔</span>
-                        <span className="symbol">{ticker.symbol}</span>
-                        <span className="positions-all-green-meta">
-                          <span className="metric-helper">
-                            {optionPositionLabel(p)} • {Number.isFinite(Number(p?.dte)) ? `${Number(p.dte)} DTE` : "DTE N/A"}
-                          </span>
-                          {earningsIndicatorLabel(p) ? <span className="snapshot-earnings-indicator">{earningsIndicatorLabel(p)}</span> : null}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                </article>
-              ) : displayedPositionCards.length ? (
-                displayedPositionCards.map(({ ticker, position: p, tier }) => {
+              <>
+                {actionTierPositionCards.map(({ ticker, position: p, tier }) => {
                 const shortDelta = Number(p.short_strike_abs_delta_max || 0);
                 const touch = Number(p.touch_probability || 0);
                 const dte = Number(p.dte || 999);
@@ -2320,13 +2288,32 @@ export default function App() {
                     </details>
                   </article>
                 );
-                })
-              ) : (
-                <article className="panel empty-positions-card">
-                  <h3>No action-tier position alerts</h3>
-                  <p>Open positions are currently watch-only. Toggle “Show all open positions” to view minor signals.</p>
-                </article>
-              )
+                })}
+                {withinPlanPositionCards.length ? (
+                  <article className="panel positions-all-green-card">
+                    <h3>{actionTierPositionCards.length ? "Open positions within plan" : "All open positions within plan"}</h3>
+                    <p className="metric-helper">
+                      {actionTierPositionCards.length
+                        ? "These positions are currently within plan."
+                        : "All criteria are currently met."}
+                    </p>
+                    <ul className="positions-all-green-list">
+                      {withinPlanPositionCards.map(({ ticker, position: p }) => (
+                        <li key={`all-green-${ticker.symbol}`}>
+                          <span className="ok-mark">✔</span>
+                          <span className="symbol">{ticker.symbol}</span>
+                          <span className="positions-all-green-meta">
+                            <span className="metric-helper">
+                              {optionPositionLabel(p)} • {Number.isFinite(Number(p?.dte)) ? `${Number(p.dte)} DTE` : "DTE N/A"}
+                            </span>
+                            {earningsIndicatorLabel(p) ? <span className="snapshot-earnings-indicator">{earningsIndicatorLabel(p)}</span> : null}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </article>
+                ) : null}
+              </>
             ) : (
               <article className={`panel empty-positions-card ${noPositionsCleanState ? "clean-slate" : ""}`}>
                 <div className="empty-positions-icon">🛡</div>

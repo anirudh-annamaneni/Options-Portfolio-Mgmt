@@ -1013,11 +1013,6 @@ body {
   border-color: rgba(214, 69, 69, 0.5);
 }
 
-.watch-items-row {
-  display: flex;
-  justify-content: center;
-}
-
 .risk-checklist-panel {
   display: grid;
   gap: 10px;

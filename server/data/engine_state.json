@@ -93,8 +93,8 @@
       "portfolio_confidence": "MED"
     },
     "2026-02-27": {
-      "net_delta": 103.97070000000005,
-      "net_theta": 1933.539199999999,
+      "net_delta": 101.29580000000006,
+      "net_theta": 1942.9541999999992,
       "health_score": 55,
       "open_positions_prs": 0.45,
       "open_positions_risk_ema": 0.45,
@@ -166,1405 +166,1405 @@
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_bpr_act_now|R_BPR_ACT_NOW||": {
       "active": true,
-      "count": 1700246,
+      "count": 1714784,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_21_dte_act_now|R_POSITION_21DTE_ACT_NOW|/ESH6|/ESH6-2026-02-18T21:00:00.000+00:00-option-1-dte1": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_earnings_act_now|R_EARNINGS_ACT_NOW|/ESH6|/ESH6-2026-02-18T21:00:00.000+00:00-option-1-dte1": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_gamma_stack_act_now|CR_GAMMA_STACK_ACT_NOW|/ESH6|/ESH6-2026-02-18T21:00:00.000+00:00-option-1-dte1": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_expiration_cluster_act_now|CR_EXPIRATION_CLUSTER_ACT_NOW||": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_expiration_cluster_prepare|CR_EXPIRATION_CLUSTER_PREPARE||": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|/ESH6|/ESH6-2026-02-18T21:00:00.000+00:00-option-1-dte1": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_act_now|CR_CONTRACT_COUNT_ACT_NOW|/ESH6|/ESH6-2026-02-18T21:00:00.000+00:00-option-1-dte1": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_earnings_act_now|R_EARNINGS_ACT_NOW|/ESH6|/ESH6-2026-02-18T21:00:00.000+00:00-option-1-dte0": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_21_dte_act_now|R_POSITION_21DTE_ACT_NOW|/ESH6|/ESH6-2026-02-18T21:00:00.000+00:00-option-1-dte0": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_gamma_stack_act_now|CR_GAMMA_STACK_ACT_NOW|/ESH6|/ESH6-2026-02-18T21:00:00.000+00:00-option-1-dte0": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_act_now|CR_CONTRACT_COUNT_ACT_NOW|/ESH6|/ESH6-2026-02-18T21:00:00.000+00:00-option-1-dte0": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|/ESH6|/ESH6-2026-02-18T21:00:00.000+00:00-option-1-dte0": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_act_now|CR_CONTRACT_COUNT_ACT_NOW|PLTR|PLTR-NA-equity-100-dteNA": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_earnings_act_now|R_EARNINGS_ACT_NOW|PLTR|PLTR-NA-equity-100-dteNA": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|PLTR|PLTR-NA-equity-100-dteNA": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_act_now|CR_CONTRACT_COUNT_ACT_NOW|SNDK|SNDK-NA-equity-25-dteNA": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_earnings_act_now|R_EARNINGS_ACT_NOW|SNDK|SNDK-NA-equity-25-dteNA": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|SNDK|SNDK-NA-equity-25-dteNA": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_act_now|CR_CONTRACT_COUNT_ACT_NOW|SNDK|SNDK-NA-equity-30-dteNA": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_earnings_act_now|R_EARNINGS_ACT_NOW|SNDK|SNDK-NA-equity-30-dteNA": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|SNDK|SNDK-NA-equity-30-dteNA": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_act_now|CR_CONTRACT_COUNT_ACT_NOW|SNDK|SNDK-NA-equity-40-dteNA": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_earnings_act_now|R_EARNINGS_ACT_NOW|SNDK|SNDK-NA-equity-40-dteNA": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|SNDK|SNDK-NA-equity-40-dteNA": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_act_now|CR_CONTRACT_COUNT_ACT_NOW|GLD|GLD-NA-equity-75-dteNA": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_earnings_act_now|R_EARNINGS_ACT_NOW|GLD|GLD-NA-equity-75-dteNA": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|GLD|GLD-NA-equity-75-dteNA": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_act_now|CR_CONTRACT_COUNT_ACT_NOW|GLD|GLD-NA-equity-100-dteNA": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_earnings_act_now|R_EARNINGS_ACT_NOW|GLD|GLD-NA-equity-100-dteNA": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|GLD|GLD-NA-equity-100-dteNA": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_act_now|CR_CONTRACT_COUNT_ACT_NOW|SNDK|SNDK-NA-equity-50-dteNA": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_earnings_act_now|R_EARNINGS_ACT_NOW|SNDK|SNDK-NA-equity-50-dteNA": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|SNDK|SNDK-NA-equity-50-dteNA": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_act_now|CR_CONTRACT_COUNT_ACT_NOW|SNDK|SNDK-NA-equity-100-dteNA": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_earnings_act_now|R_EARNINGS_ACT_NOW|SNDK|SNDK-NA-equity-100-dteNA": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|SNDK|SNDK-NA-equity-100-dteNA": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_earnings_act_now|R_EARNINGS_ACT_NOW|AMZN|AMZN-2026-04-17T20:00:00.000+00:00-option-1-dte58": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_earnings_act_now|R_EARNINGS_ACT_NOW|AMD|AMD-2026-04-17T20:00:00.000+00:00-option-1-dte58": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_short_delta_act_now|R_SHORT_DELTA_ACT_NOW|AMD|AMD-2026-04-17T20:00:00.000+00:00-option-1-dte58": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_touch_contextual|R_POSITION_TOUCH_CONTEXTUAL|PLTR|PLTR-2026-03-20T20:00:00.000+00:00-option-1-dte30": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_touch_contextual|R_POSITION_TOUCH_CONTEXTUAL|NBIS|NBIS-2026-03-20T20:00:00.000+00:00-option-1-dte30": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_portfolio_delta_watch|R_PORTFOLIO_DELTA_WATCH||": {
       "active": true,
-      "count": 634528,
+      "count": 649066,
       "severity_tier": "LOW",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_portfolio_delta_act_now|R_PORTFOLIO_DELTA_ACT_NOW||": {
       "active": true,
-      "count": 634528,
+      "count": 649066,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_21_dte_act_now|R_POSITION_21DTE_ACT_NOW|META|META-2026-02-20T21:00:00.000+00:00-option-1-dte2": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_earnings_act_now|R_EARNINGS_ACT_NOW|CVNA|CVNA-2026-02-20T21:00:00.000+00:00-option-1-dte2": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_earnings_before_expiry_prepare|R_EARNINGS_BEFORE_EXPIRY_PREPARE|AMZN|AMZN-2026-05-01-option--1-dte71": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_21_dte_act_now|R_POSITION_21DTE_ACT_NOW|AMZN|AMZN-2026-03-01-option--1-dte10": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_earnings_act_now|R_EARNINGS_ACT_NOW|AMZN|AMZN-2026-03-01-option--1-dte10": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_earnings_before_expiry_prepare|R_EARNINGS_BEFORE_EXPIRY_PREPARE|MDB|MDB-2026-03-20T20:00:00.000+00:00-option-1-dte30": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_touch_contextual|R_POSITION_TOUCH_CONTEXTUAL|MDB|MDB-2026-03-20T20:00:00.000+00:00-option-1-dte30": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_portfolio_theta_act_now|R_PORTFOLIO_THETA_ACT_NOW||": {
       "active": true,
-      "count": 1690482,
+      "count": 1705020,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_touch_contextual|R_POSITION_TOUCH_CONTEXTUAL|CRDO|CRDO-2026-03-20T20:00:00.000+00:00-option-1-dte30": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_earnings_before_expiry_prepare|R_EARNINGS_BEFORE_EXPIRY_PREPARE|CRDO|CRDO-2026-03-20T20:00:00.000+00:00-option-1-dte30": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_earnings_before_expiry_prepare|R_EARNINGS_BEFORE_EXPIRY_PREPARE|NVDA|NVDA-2026-02-27T21:00:00.000+00:00-option-1-dte9": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_short_delta_act_now|R_SHORT_DELTA_ACT_NOW|MU|MU-2026-03-13T20:00:00.000+00:00-option-1-dte23": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_touch_contextual|R_POSITION_TOUCH_CONTEXTUAL|MU|MU-2026-03-13T20:00:00.000+00:00-option-1-dte23": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_gamma_stack_act_now|CR_GAMMA_STACK_ACT_NOW|MU|MU-2026-03-13T20:00:00.000+00:00-option-1-dte23": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|MU|MU-2026-03-13T20:00:00.000+00:00-option-1-dte23": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_act_now|CR_CONTRACT_COUNT_ACT_NOW|MU|MU-2026-03-13T20:00:00.000+00:00-option-1-dte23": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_21_dte_act_now|R_POSITION_21DTE_ACT_NOW|DASH|DASH-2026-02-20T21:00:00.000+00:00-option-1-dte2": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_earnings_act_now|R_EARNINGS_ACT_NOW|DASH|DASH-2026-02-20T21:00:00.000+00:00-option-1-dte2": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_gamma_stack_act_now|CR_GAMMA_STACK_ACT_NOW|SNDK|SNDK-2026-02-20T21:00:00.000+00:00-option-1-dte2": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_act_now|CR_CONTRACT_COUNT_ACT_NOW|SNDK|SNDK-2026-02-20T21:00:00.000+00:00-option-1-dte2": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|SNDK|SNDK-2026-02-20T21:00:00.000+00:00-option-1-dte2": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_21_dte_act_now|R_POSITION_21DTE_ACT_NOW|META|META-2026-02-20T21:00:00.000+00:00-option-1-dte1": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_short_delta_act_now|R_SHORT_DELTA_ACT_NOW|MU|MU-2026-03-13T20:00:00.000+00:00-option-1-dte22": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_touch_contextual|R_POSITION_TOUCH_CONTEXTUAL|MU|MU-2026-03-13T20:00:00.000+00:00-option-1-dte22": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_gamma_stack_act_now|CR_GAMMA_STACK_ACT_NOW|SNDK|SNDK-2026-02-20T21:00:00.000+00:00-option-1-dte1": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_act_now|CR_CONTRACT_COUNT_ACT_NOW|SNDK|SNDK-2026-02-20T21:00:00.000+00:00-option-1-dte1": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_earnings_before_expiry_prepare|R_EARNINGS_BEFORE_EXPIRY_PREPARE|NVDA|NVDA-2026-02-27T21:00:00.000+00:00-option-1-dte8": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|SNDK|SNDK-2026-02-20T21:00:00.000+00:00-option-1-dte1": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_21_dte_act_now|R_POSITION_21DTE_ACT_NOW|ORCL|ORCL-2026-03-06T21:00:00.000+00:00-option-1-dte15": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_gamma_stack_act_now|CR_GAMMA_STACK_ACT_NOW|MU|MU-2026-03-13T20:00:00.000+00:00-option-1-dte22": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_act_now|CR_CONTRACT_COUNT_ACT_NOW|MU|MU-2026-03-13T20:00:00.000+00:00-option-1-dte22": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|MU|MU-2026-03-13T20:00:00.000+00:00-option-1-dte22": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_earnings_before_expiry_prepare|R_EARNINGS_BEFORE_EXPIRY_PREPARE|SNOW|SNOW-2026-03-20T20:00:00.000+00:00-option-1-dte29": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_21_dte_act_now|R_POSITION_21DTE_ACT_NOW|NVDA|NVDA-2026-02-27T21:00:00.000+00:00-option-1-dte8": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_gamma_stack_act_now|CR_GAMMA_STACK_ACT_NOW|NBIS|NBIS-2026-03-20T20:00:00.000+00:00-option-1-dte29": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_act_now|CR_CONTRACT_COUNT_ACT_NOW|NBIS|NBIS-2026-03-20T20:00:00.000+00:00-option-1-dte29": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|NBIS|NBIS-2026-03-20T20:00:00.000+00:00-option-1-dte29": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_gamma_stack_act_now|CR_GAMMA_STACK_ACT_NOW|NBIS|NBIS-2026-04-17T20:00:00.000+00:00-option-1-dte57": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_act_now|CR_CONTRACT_COUNT_ACT_NOW|NBIS|NBIS-2026-04-17T20:00:00.000+00:00-option-1-dte57": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|NBIS|NBIS-2026-04-17T20:00:00.000+00:00-option-1-dte57": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_gamma_stack_act_now|CR_GAMMA_STACK_ACT_NOW|AVGO|AVGO-2026-03-06T21:00:00.000+00:00-option-1-dte15": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_earnings_before_expiry_prepare|R_EARNINGS_BEFORE_EXPIRY_PREPARE|AVGO|AVGO-2026-03-06T21:00:00.000+00:00-option-1-dte15": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_earnings_act_now|R_EARNINGS_ACT_NOW|NVDA|NVDA-2026-02-27T21:00:00.000+00:00-option-1-dte8": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_21_dte_act_now|R_POSITION_21DTE_ACT_NOW|NVDA|NVDA-2026-02-27T21:00:00.000+00:00-option-1-dte7": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_short_delta_act_now|R_SHORT_DELTA_ACT_NOW|AAPL|AAPL-2026-04-17T20:00:00.000+00:00-option-1-dte56": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_touch_contextual|R_POSITION_TOUCH_CONTEXTUAL|COIN|COIN-2026-03-20T20:00:00.000+00:00-option-1-dte28": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_earnings_act_now|R_EARNINGS_ACT_NOW|NVDA|NVDA-2026-02-27T21:00:00.000+00:00-option-1-dte7": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_gamma_stack_act_now|CR_GAMMA_STACK_ACT_NOW|AVGO|AVGO-2026-03-06T21:00:00.000+00:00-option-1-dte14": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_act_now|CR_CONTRACT_COUNT_ACT_NOW|NBIS|NBIS-2026-04-17T20:00:00.000+00:00-option-1-dte56": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_earnings_before_expiry_prepare|R_EARNINGS_BEFORE_EXPIRY_PREPARE|AVGO|AVGO-2026-03-06T21:00:00.000+00:00-option-1-dte14": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|NBIS|NBIS-2026-04-17T20:00:00.000+00:00-option-1-dte56": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_short_delta_act_now|R_SHORT_DELTA_ACT_NOW|AAPL|AAPL-2026-03-20T20:00:00.000+00:00-option-1-dte28": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_touch_contextual|R_POSITION_TOUCH_CONTEXTUAL|AAPL|AAPL-2026-03-20T20:00:00.000+00:00-option-1-dte28": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_21_dte_act_now|R_POSITION_21DTE_ACT_NOW|CRWV|CRWV-2026-02-27T21:00:00.000+00:00-option-1-dte7": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_21_dte_act_now|R_POSITION_21DTE_ACT_NOW|CRWV|CRWV-2026-02-27T21:00:00.000+00:00-option-1-dte6": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_short_delta_act_now|R_SHORT_DELTA_ACT_NOW|AAPL|AAPL-2026-03-20T20:00:00.000+00:00-option-1-dte27": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_touch_contextual|R_POSITION_TOUCH_CONTEXTUAL|AAPL|AAPL-2026-03-20T20:00:00.000+00:00-option-1-dte27": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_earnings_act_now|R_EARNINGS_ACT_NOW|NVDA|NVDA-2026-02-27T21:00:00.000+00:00-option-1-dte6": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_gamma_stack_act_now|CR_GAMMA_STACK_ACT_NOW|AVGO|AVGO-2026-03-06T21:00:00.000+00:00-option-1-dte13": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_act_now|CR_CONTRACT_COUNT_ACT_NOW|NBIS|NBIS-2026-04-17T20:00:00.000+00:00-option-1-dte55": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_earnings_before_expiry_prepare|R_EARNINGS_BEFORE_EXPIRY_PREPARE|AVGO|AVGO-2026-03-06T21:00:00.000+00:00-option-1-dte13": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|NBIS|NBIS-2026-04-17T20:00:00.000+00:00-option-1-dte55": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_21_dte_act_now|R_POSITION_21DTE_ACT_NOW|CRWV|CRWV-2026-02-27T21:00:00.000+00:00-option-1-dte5": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_short_delta_act_now|R_SHORT_DELTA_ACT_NOW|AAPL|AAPL-2026-03-20T20:00:00.000+00:00-option-1-dte26": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_touch_contextual|R_POSITION_TOUCH_CONTEXTUAL|AAPL|AAPL-2026-03-20T20:00:00.000+00:00-option-1-dte26": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_earnings_act_now|R_EARNINGS_ACT_NOW|NVDA|NVDA-2026-02-27T21:00:00.000+00:00-option-1-dte5": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_gamma_stack_act_now|CR_GAMMA_STACK_ACT_NOW|AVGO|AVGO-2026-03-06T21:00:00.000+00:00-option-1-dte12": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_act_now|CR_CONTRACT_COUNT_ACT_NOW|NBIS|NBIS-2026-04-17T20:00:00.000+00:00-option-1-dte54": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_earnings_before_expiry_prepare|R_EARNINGS_BEFORE_EXPIRY_PREPARE|AVGO|AVGO-2026-03-06T21:00:00.000+00:00-option-1-dte12": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|NBIS|NBIS-2026-04-17T20:00:00.000+00:00-option-1-dte54": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_21_dte_act_now|R_POSITION_21DTE_ACT_NOW|CRWV|CRWV-2026-02-27T21:00:00.000+00:00-option-1-dte4": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_short_delta_act_now|R_SHORT_DELTA_ACT_NOW|AAPL|AAPL-2026-03-20T20:00:00.000+00:00-option-1-dte25": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_earnings_act_now|R_EARNINGS_ACT_NOW|NVDA|NVDA-2026-02-27T21:00:00.000+00:00-option-1-dte4": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_touch_contextual|R_POSITION_TOUCH_CONTEXTUAL|AAPL|AAPL-2026-03-20T20:00:00.000+00:00-option-1-dte25": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_gamma_stack_act_now|CR_GAMMA_STACK_ACT_NOW|AVGO|AVGO-2026-03-06T21:00:00.000+00:00-option-1-dte11": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_act_now|CR_CONTRACT_COUNT_ACT_NOW|NBIS|NBIS-2026-04-17T20:00:00.000+00:00-option-1-dte53": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_earnings_before_expiry_prepare|R_EARNINGS_BEFORE_EXPIRY_PREPARE|AVGO|AVGO-2026-03-06T21:00:00.000+00:00-option-1-dte11": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|NBIS|NBIS-2026-04-17T20:00:00.000+00:00-option-1-dte53": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_21_dte_act_now|R_POSITION_21DTE_ACT_NOW|CRM|CRM-2026-02-27T21:00:00.000+00:00-option-1-dte4": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_earnings_act_now|R_EARNINGS_ACT_NOW|CRM|CRM-2026-02-27T21:00:00.000+00:00-option-1-dte4": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_gamma_stack_act_now|CR_GAMMA_STACK_ACT_NOW|RKLB|RKLB-2026-03-20T20:00:00.000+00:00-option-1-dte25": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_21_dte_act_now|R_POSITION_21DTE_ACT_NOW|AVGO|AVGO-2026-03-06T21:00:00.000+00:00-option-1-dte10": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_earnings_act_now|R_EARNINGS_ACT_NOW|CRM|CRM-2026-02-27T21:00:00.000+00:00-option-1-dte3": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_gamma_stack_act_now|CR_GAMMA_STACK_ACT_NOW|AVGO|AVGO-2026-03-06T21:00:00.000+00:00-option-1-dte10": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_earnings_before_expiry_prepare|R_EARNINGS_BEFORE_EXPIRY_PREPARE|AVGO|AVGO-2026-03-06T21:00:00.000+00:00-option-1-dte10": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_act_now|CR_CONTRACT_COUNT_ACT_NOW|WDAY|WDAY-NA-equity-70-dteNA": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|WDAY|WDAY-NA-equity-70-dteNA": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_21_dte_act_now|R_POSITION_21DTE_ACT_NOW|MDB|MDB-2026-03-06T21:00:00.000+00:00-option-1-dte10": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_earnings_before_expiry_prepare|R_EARNINGS_BEFORE_EXPIRY_PREPARE|MDB|MDB-2026-03-06T21:00:00.000+00:00-option-1-dte10": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_act_now|CR_CONTRACT_COUNT_ACT_NOW|WDAY|WDAY-NA-equity-80-dteNA": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|WDAY|WDAY-NA-equity-80-dteNA": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_earnings_act_now|R_EARNINGS_ACT_NOW|CRWV|CRWV-2026-02-27T21:00:00.000+00:00-option-2-dte3": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_21_dte_act_now|R_POSITION_21DTE_ACT_NOW|AVGO|AVGO-2026-03-06T21:00:00.000+00:00-option-1-dte9": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_earnings_act_now|R_EARNINGS_ACT_NOW|CRWV|CRWV-2026-02-27T21:00:00.000+00:00-option-2-dte2": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_gamma_stack_act_now|CR_GAMMA_STACK_ACT_NOW|AVGO|AVGO-2026-03-06T21:00:00.000+00:00-option-1-dte9": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_earnings_before_expiry_prepare|R_EARNINGS_BEFORE_EXPIRY_PREPARE|AVGO|AVGO-2026-03-06T21:00:00.000+00:00-option-1-dte9": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_21_dte_act_now|R_POSITION_21DTE_ACT_NOW|MDB|MDB-2026-03-06T21:00:00.000+00:00-option-1-dte9": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_21_dte_act_now|R_POSITION_21DTE_ACT_NOW|WDAY|WDAY-2026-02-27T21:00:00.000+00:00-option-1-dte2": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_earnings_act_now|R_EARNINGS_ACT_NOW|CRWV|CRWV-2026-02-27T21:00:00.000+00:00-option-1-dte2": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_gamma_stack_act_now|CR_GAMMA_STACK_ACT_NOW|RKLB|RKLB-2026-03-20T20:00:00.000+00:00-option-1-dte23": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_earnings_before_expiry_prepare|R_EARNINGS_BEFORE_EXPIRY_PREPARE|APLD|APLD-2026-04-17T20:00:00.000+00:00-option-1-dte51": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_act_now|CR_CONTRACT_COUNT_ACT_NOW|WDAY|WDAY-2026-02-27T21:00:00.000+00:00-option-1-dte2": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|WDAY|WDAY-2026-02-27T21:00:00.000+00:00-option-1-dte2": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_21_dte_act_now|R_POSITION_21DTE_ACT_NOW|CRWV|CRWV-2026-02-27T21:00:00.000+00:00-option-2-dte2": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_gamma_stack_act_now|CR_GAMMA_STACK_ACT_NOW|CRWV|CRWV-2026-02-27T21:00:00.000+00:00-option-2-dte2": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_21_dte_act_now|R_POSITION_21DTE_ACT_NOW|CRM|CRM-2026-02-27T21:00:00.000+00:00-option-1-dte2": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_gamma_stack_act_now|CR_GAMMA_STACK_ACT_NOW|CRM|CRM-2026-02-27T21:00:00.000+00:00-option-1-dte2": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_short_delta_act_now|R_SHORT_DELTA_ACT_NOW|TSLA|TSLA-2026-04-17T20:00:00.000+00:00-option-1-dte51": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_touch_contextual|R_POSITION_TOUCH_CONTEXTUAL|TSLA|TSLA-2026-04-17T20:00:00.000+00:00-option-1-dte51": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_touch_contextual|R_POSITION_TOUCH_CONTEXTUAL|IGV|IGV-2026-04-17T20:00:00.000+00:00-option-1-dte51": {
       "active": false,
       "count": 0,
       "severity_tier": "LOW",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_touch_contextual|R_POSITION_TOUCH_CONTEXTUAL|CRCL|CRCL-2026-04-17T20:00:00.000+00:00-option-1-dte51": {
       "active": false,
       "count": 0,
       "severity_tier": "LOW",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|CRWV|CRWV-2026-02-27T21:00:00.000+00:00-option-1-dte2": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|CRCL|CRCL-2026-04-17T20:00:00.000+00:00-option-2-dte51": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_gamma_stack_act_now|CR_GAMMA_STACK_ACT_NOW|CRWV|CRWV-2026-02-27T21:00:00.000+00:00-option-1-dte2": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_21_dte_act_now|R_POSITION_21DTE_ACT_NOW|CRWV|CRWV-2026-02-27T21:00:00.000+00:00-option-1-dte2": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_21_dte_act_now|R_POSITION_21DTE_ACT_NOW|CRM|CRM-2026-02-27T21:00:00.000+00:00-option-2-dte2": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_gamma_stack_act_now|CR_GAMMA_STACK_ACT_NOW|CRM|CRM-2026-02-27T21:00:00.000+00:00-option-2-dte2": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|CRWV|CRWV-2026-04-17T20:00:00.000+00:00-option-1-dte51": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|CRWV|CRWV-2026-03-20T20:00:00.000+00:00-option-1-dte23": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|CRWV|CRWV-2026-03-20T20:00:00.000+00:00-option-2-dte23": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|CRWV|CRWV-2026-05-15T20:00:00.000+00:00-option-1-dte79": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_act_now|CR_CONTRACT_COUNT_ACT_NOW|SERV|SERV-NA-equity-500-dteNA": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|SERV|SERV-NA-equity-500-dteNA": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_gamma_stack_act_now|CR_GAMMA_STACK_ACT_NOW|CRM|CRM-2026-04-17T20:00:00.000+00:00-option-1-dte51": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_act_now|CR_CONTRACT_COUNT_ACT_NOW|CRM|CRM-NA-equity-100-dteNA": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_gamma_stack_act_now|CR_GAMMA_STACK_ACT_NOW|CRM|CRM-NA-equity-100-dteNA": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|CRM|CRM-NA-equity-100-dteNA": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_act_now|CR_CONTRACT_COUNT_ACT_NOW|IONQ|IONQ-NA-equity-600-dteNA": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|IONQ|IONQ-NA-equity-600-dteNA": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_act_now|CR_CONTRACT_COUNT_ACT_NOW|IONQ|IONQ-NA-equity-800-dteNA": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|IONQ|IONQ-NA-equity-800-dteNA": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_act_now|CR_CONTRACT_COUNT_ACT_NOW|CRWV|CRWV-NA-equity-200-dteNA": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|CRWV|CRWV-NA-equity-200-dteNA": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_act_now|CR_CONTRACT_COUNT_ACT_NOW|CRWV|CRWV-NA-equity-300-dteNA": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|CRWV|CRWV-NA-equity-300-dteNA": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_act_now|CR_CONTRACT_COUNT_ACT_NOW|CRWV|CRWV-NA-equity-78-dteNA": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|CRWV|CRWV-NA-equity-78-dteNA": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_21_dte_act_now|R_POSITION_21DTE_ACT_NOW|CRM|CRM-2026-02-27T21:00:00.000+00:00-option-2-dte1": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_earnings_act_now|R_EARNINGS_ACT_NOW|CRWV|CRWV-2026-02-27T21:00:00.000+00:00-option-1-dte1": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_gamma_stack_act_now|CR_GAMMA_STACK_ACT_NOW|CRM|CRM-2026-04-17T20:00:00.000+00:00-option-1-dte50": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|CRWV|CRWV-2026-04-17T20:00:00.000+00:00-option-1-dte50": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_touch_contextual|R_POSITION_TOUCH_CONTEXTUAL|IGV|IGV-2026-04-17T20:00:00.000+00:00-option-1-dte50": {
       "active": false,
       "count": 0,
       "severity_tier": "LOW",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_touch_contextual|R_POSITION_TOUCH_CONTEXTUAL|NVDA|NVDA-2026-03-20T20:00:00.000+00:00-option-2-dte22": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_short_delta_act_now|R_SHORT_DELTA_ACT_NOW|NVDA|NVDA-2026-03-20T20:00:00.000+00:00-option-2-dte22": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|CRCL|CRCL-2026-04-17T20:00:00.000+00:00-option-1-dte50": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_touch_contextual|R_POSITION_TOUCH_CONTEXTUAL|NVDA|NVDA-2026-03-20T20:00:00.000+00:00-option-3-dte22": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_short_delta_act_now|R_SHORT_DELTA_ACT_NOW|NVDA|NVDA-2026-03-20T20:00:00.000+00:00-option-3-dte22": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_touch_contextual|R_POSITION_TOUCH_CONTEXTUAL|NVDA|NVDA-2026-03-20T20:00:00.000+00:00-option-4-dte22": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_short_delta_act_now|R_SHORT_DELTA_ACT_NOW|NVDA|NVDA-2026-03-20T20:00:00.000+00:00-option-4-dte22": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_touch_contextual|R_POSITION_TOUCH_CONTEXTUAL|NVDA|NVDA-2026-03-20T20:00:00.000+00:00-option-5-dte22": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_short_delta_act_now|R_SHORT_DELTA_ACT_NOW|NVDA|NVDA-2026-03-20T20:00:00.000+00:00-option-5-dte22": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|NVDA|NVDA-2026-03-20T20:00:00.000+00:00-option-5-dte22": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|CRCL|CRCL-2026-04-17T20:00:00.000+00:00-option-3-dte50": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_gamma_stack_act_now|CR_GAMMA_STACK_ACT_NOW|CRWV|CRWV-2026-04-17T20:00:00.000+00:00-option-1-dte50": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_21_dte_act_now|R_POSITION_21DTE_ACT_NOW|CRWV|CRWV-2026-02-27T21:00:00.000+00:00-option-1-dte1": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_gamma_stack_act_now|CR_GAMMA_STACK_ACT_NOW|ORCL|ORCL-2026-03-06T21:00:00.000+00:00-option-1-dte8": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|CRCL|CRCL-2026-04-17T20:00:00.000+00:00-option-4-dte50": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_touch_contextual|R_POSITION_TOUCH_CONTEXTUAL|CIFR|CIFR-2026-04-17T20:00:00.000+00:00-option-1-dte50": {
       "active": false,
       "count": 0,
       "severity_tier": "LOW",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|NVDA|NVDA-2026-04-17T20:00:00.000+00:00-option-3-dte50": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_short_delta_act_now|R_SHORT_DELTA_ACT_NOW|NVDA|NVDA-2026-04-17T20:00:00.000+00:00-option-3-dte50": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_touch_contextual|R_POSITION_TOUCH_CONTEXTUAL|NVDA|NVDA-2026-04-17T20:00:00.000+00:00-option-3-dte50": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_short_delta_act_now|R_SHORT_DELTA_ACT_NOW|NVDA|NVDA-2026-04-17T20:00:00.000+00:00-option-5-dte50": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_act_now|CR_CONTRACT_COUNT_ACT_NOW|NVDA|NVDA-2026-04-17T20:00:00.000+00:00-option-5-dte50": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_touch_contextual|R_POSITION_TOUCH_CONTEXTUAL|NVDA|NVDA-2026-04-17T20:00:00.000+00:00-option-5-dte50": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|NVDA|NVDA-2026-04-17T20:00:00.000+00:00-option-5-dte50": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_short_delta_act_now|R_SHORT_DELTA_ACT_NOW|NVDA|NVDA-2026-04-17T20:00:00.000+00:00-option-7-dte50": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_act_now|CR_CONTRACT_COUNT_ACT_NOW|NVDA|NVDA-2026-04-17T20:00:00.000+00:00-option-7-dte50": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_touch_contextual|R_POSITION_TOUCH_CONTEXTUAL|NVDA|NVDA-2026-04-17T20:00:00.000+00:00-option-7-dte50": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|NVDA|NVDA-2026-04-17T20:00:00.000+00:00-option-7-dte50": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_short_delta_act_now|R_SHORT_DELTA_ACT_NOW|NVDA|NVDA-2026-04-17T20:00:00.000+00:00-option-4-dte50": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_act_now|CR_CONTRACT_COUNT_ACT_NOW|NVDA|NVDA-2026-04-17T20:00:00.000+00:00-option-4-dte50": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_touch_contextual|R_POSITION_TOUCH_CONTEXTUAL|NVDA|NVDA-2026-04-17T20:00:00.000+00:00-option-4-dte50": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|NVDA|NVDA-2026-04-17T20:00:00.000+00:00-option-4-dte50": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_short_delta_act_now|R_SHORT_DELTA_ACT_NOW|NVDA|NVDA-2026-12-18T21:00:00.000+00:00-option-1-dte295": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_touch_contextual|R_POSITION_TOUCH_CONTEXTUAL|NVDA|NVDA-2026-12-18T21:00:00.000+00:00-option-1-dte295": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_21_dte_act_now|R_POSITION_21DTE_ACT_NOW|ORCL|ORCL-2026-03-06T21:00:00.000+00:00-option-1-dte8": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_earnings_before_expiry_prepare|R_EARNINGS_BEFORE_EXPIRY_PREPARE|AVGO|AVGO-2026-04-17T20:00:00.000+00:00-option-1-dte50": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_prepare|CR_CONTRACT_COUNT_PREPARE|NVDA|NVDA-2026-04-17T20:00:00.000+00:00-option-1-dte50": {
       "active": false,
       "count": 0,
       "severity_tier": "MEDIUM",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_contract_count_act_now|CR_CONTRACT_COUNT_ACT_NOW|NVDA|NVDA-2026-04-17T20:00:00.000+00:00-option-1-dte50": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_tech_concentration_act_now|R_TECH_CONCENTRATION_ACT_NOW||": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_21_dte_act_now|R_POSITION_21DTE_ACT_NOW|TSLA|TSLA-2026-03-18-option--1-dte19": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_gamma_stack_act_now|CR_GAMMA_STACK_ACT_NOW|CRWV|CRWV-2026-02-27T21:00:00.000+00:00-option-1-dte1": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_21_dte_act_now|R_POSITION_21DTE_ACT_NOW|CRWV|CRWV-2026-02-27T21:00:00.000+00:00-option-2-dte1": {
       "active": false,
       "count": 0,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_gamma_stack_act_now|CR_GAMMA_STACK_ACT_NOW|CRWV|CRWV-2026-02-27T21:00:00.000+00:00-option-2-dte1": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_21_dte_act_now|R_POSITION_21DTE_ACT_NOW|CRWV|CRWV-2026-02-27T21:00:00.000+00:00-option-3-dte1": {
       "active": true,
-      "count": 1168609,
+      "count": 1183147,
       "severity_tier": "CRITICAL",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_gamma_stack_act_now|CR_GAMMA_STACK_ACT_NOW|CRWV|CRWV-2026-02-27T21:00:00.000+00:00-option-3-dte1": {
       "active": true,
-      "count": 603883,
+      "count": 618421,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "cr_gamma_stack_act_now|CR_GAMMA_STACK_ACT_NOW|CRWV|CRWV-NA-equity-100-dteNA": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_position_touch_contextual|R_POSITION_TOUCH_CONTEXTUAL|NFLX|NFLX-2026-04-17T20:00:00.000+00:00-option-2-dte50": {
       "active": true,
-      "count": 583930,
+      "count": 598468,
       "severity_tier": "LOW",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "r_short_delta_act_now|R_SHORT_DELTA_ACT_NOW|NFLX|NFLX-2026-04-17T20:00:00.000+00:00-option-2-dte50": {
       "active": false,
       "count": 0,
       "severity_tier": "HIGH",
-      "last_cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "last_cycle_key": "bundle_7c5782ec62de7f9b3428"
     }
   },
   "hysteresis": {
@@ -3161,22 +3161,22 @@
     "CRM|CRM-2026-04-17T20:00:00.000+00:00-option-1-dte50|short_delta": {
       "active": false,
       "value": 0.1965,
-      "cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "NFLX|NFLX-2026-04-17T20:00:00.000+00:00-option-1-dte50|short_delta": {
       "active": false,
       "value": 0.0638,
-      "cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "CRWV|CRWV-2026-04-17T20:00:00.000+00:00-option-1-dte50|short_delta": {
       "active": false,
       "value": 0.149,
-      "cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "NBIS|NBIS-2026-04-17T20:00:00.000+00:00-option-1-dte50|short_delta": {
       "active": false,
       "value": 0.1164,
-      "cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "SNOW|SNOW-2026-04-17T20:00:00.000+00:00-option-1-dte50|short_delta": {
       "active": false,
@@ -3191,7 +3191,7 @@
     "CRCL|CRCL-2026-04-17T20:00:00.000+00:00-option-1-dte50|short_delta": {
       "active": false,
       "value": 0.1426,
-      "cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "CRCL|CRCL-2026-04-17T20:00:00.000+00:00-option-2-dte50|short_delta": {
       "active": false,
@@ -3201,7 +3201,7 @@
     "CRWV|CRWV-2026-04-17T20:00:00.000+00:00-option-2-dte50|short_delta": {
       "active": false,
       "value": 0.102,
-      "cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "CRM|CRM-2026-02-27T21:00:00.000+00:00-option-2-dte1|short_delta": {
       "active": false,
@@ -3216,12 +3216,12 @@
     "NOW|NOW-2026-04-17T20:00:00.000+00:00-option-1-dte50|short_delta": {
       "active": false,
       "value": 0.1606,
-      "cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "TSLA|TSLA-2026-04-17T20:00:00.000+00:00-option-1-dte50|short_delta": {
       "active": false,
       "value": 0.0869,
-      "cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "ORCL|ORCL-2026-03-06T21:00:00.000+00:00-option-1-dte8|short_delta": {
       "active": false,
@@ -3241,12 +3241,12 @@
     "IGV|IGV-2026-04-17T20:00:00.000+00:00-option-3-dte50|short_delta": {
       "active": false,
       "value": 0.1831,
-      "cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "AMD|AMD-2026-04-17T20:00:00.000+00:00-option-1-dte50|short_delta": {
       "active": false,
-      "value": 0.1191,
-      "cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "value": 0.1404,
+      "cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "PYPL|PYPL-2026-04-17T20:00:00.000+00:00-option-1-dte50|short_delta": {
       "active": false,
@@ -3271,7 +3271,7 @@
     "NVDA|NVDA-2026-04-17T20:00:00.000+00:00-option-2-dte50|short_delta": {
       "active": false,
       "value": 0.0561,
-      "cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "CIFR|CIFR-2026-04-17T20:00:00.000+00:00-option-1-dte50|short_delta": {
       "active": false,
@@ -3296,7 +3296,7 @@
     "IGV|IGV-2026-04-17T20:00:00.000+00:00-option-1-dte50|short_delta": {
       "active": false,
       "value": 0.2371,
-      "cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "NVDA|NVDA-2026-03-20T20:00:00.000+00:00-option-2-dte22|short_delta": {
       "active": true,
@@ -3351,12 +3351,12 @@
     "NVDA|NVDA-2026-04-17T20:00:00.000+00:00-option-4-dte50|short_delta": {
       "active": false,
       "value": 0.1096,
-      "cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "NVDA|NVDA-2026-04-17T20:00:00.000+00:00-option-1-dte50|short_delta": {
       "active": false,
       "value": 0.037,
-      "cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "NVDA|NVDA-2026-12-18T21:00:00.000+00:00-option-1-dte295|short_delta": {
       "active": true,
@@ -3366,37 +3366,37 @@
     "IGV|IGV-2026-03-20T20:00:00.000+00:00-option-3-dte22|short_delta": {
       "active": false,
       "value": 0.1339,
-      "cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "AVGO|AVGO-2026-04-17T20:00:00.000+00:00-option-1-dte50|short_delta": {
       "active": false,
-      "value": 0.071,
-      "cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "value": 0.0836,
+      "cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "TSM|TSM-2026-04-17T20:00:00.000+00:00-option-1-dte50|short_delta": {
       "active": false,
-      "value": 0.0966,
-      "cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "value": 0.0973,
+      "cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "NFLX|NFLX-2026-04-17T20:00:00.000+00:00-option-2-dte50|short_delta": {
       "active": true,
       "value": 0.3076,
-      "cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "MU|MU-2026-04-17T20:00:00.000+00:00-option-1-dte50|short_delta": {
       "active": false,
       "value": 0.0544,
-      "cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "MU|MU-2026-03-20T20:00:00.000+00:00-option-1-dte22|short_delta": {
       "active": false,
       "value": 0.0451,
-      "cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "GOOG|GOOG-2026-04-17T20:00:00.000+00:00-option-1-dte50|short_delta": {
       "active": false,
       "value": 0.1124,
-      "cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "AAPL|AAPL-2026-04-10-option--1-dte42|short_delta": {
       "active": false,
@@ -3411,17 +3411,17 @@
     "GOOG|GOOG-2026-04-17T20:00:00.000+00:00-option-2-dte50|short_delta": {
       "active": false,
       "value": 0.084,
-      "cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "CRWV|CRWV-2026-02-27T21:00:00.000+00:00-option-3-dte1|short_delta": {
       "active": false,
       "value": 0.0855,
-      "cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "AMD|AMD-2026-04-17T20:00:00.000+00:00-option-2-dte50|short_delta": {
       "active": false,
       "value": 0.1642,
-      "cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "cycle_key": "bundle_7c5782ec62de7f9b3428"
     },
     "DUOL|DUOL-NA-equity-100-dteNA|short_delta": {
       "active": false,
@@ -3436,7 +3436,7 @@
     "NFLX|NFLX-NA-equity-50-dteNA|short_delta": {
       "active": false,
       "value": 0,
-      "cycle_key": "bundle_134f72f10b8ba0c7b076"
+      "cycle_key": "bundle_7c5782ec62de7f9b3428"
     }
   },
   "open_positions_breach_streaks": {
