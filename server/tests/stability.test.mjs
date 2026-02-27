@@ -23,6 +23,22 @@ function sanitize(report) {
   const clone = JSON.parse(JSON.stringify(report));
   delete clone.timestamp;
   delete clone.decision_hash;
+  if (clone?.portfolio) {
+    delete clone.portfolio.close_winner;
+    if (clone.portfolio.metrics) {
+      delete clone.portfolio.metrics.close_winner_actionable_count;
+      delete clone.portfolio.metrics.close_winner_strong_count;
+      delete clone.portfolio.metrics.close_winner_info_count;
+    }
+  }
+  if (Array.isArray(clone?.tickers)) {
+    clone.tickers.forEach((ticker) => {
+      if (!Array.isArray(ticker?.positions)) return;
+      ticker.positions.forEach((position) => {
+        delete position.close_winner_signal;
+      });
+    });
+  }
   return clone;
 }
 

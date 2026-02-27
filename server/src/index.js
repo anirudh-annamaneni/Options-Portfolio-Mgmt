@@ -7,7 +7,7 @@ import crypto from "node:crypto";
 
 import { getTastytradeEnvDiagnostics, loadTastytradeEnv } from "./config/tastytradeEnv.js";
 import { TastytradeClient } from "./lib/tastytradeClient.js";
-import { buildPortfolioReport, getRulesetSha } from "./lib/ruleEngine.js";
+import { buildPortfolioReport, getRulesetSha, markCloseWinnerNotified, setCloseWinnerControl } from "./lib/ruleEngine.js";
 import { LiveQuoteStream } from "./lib/liveQuoteStream.js";
 import { PendingOrdersReviewService } from "./lib/pendingOrdersReview.js";
 import { RecommendationsService } from "./lib/recommendationsService.js";
@@ -66,6 +66,9 @@ const smtpStatusState = {
 };
 const redAlertState = {
   sentAtBySymbol: new Map(),
+};
+const closeWinnerAlertState = {
+  sentByPosition: new Map(),
 };
 const recommendationsService = new RecommendationsService({ storePath: RECOMMENDER_STORE_PATH });
 const marketRegimeService = new MarketRegimeService({ statePath: MARKET_REGIME_STATE_PATH, symbol: "SPY" });
@@ -618,6 +621,198 @@ function buildRedAlertHtml(model) {
 </html>`;
 }
 
+const CLOSE_WINNER_STATUS_RANK = {
+  NONE: 0,
+  INFO: 1,
+  SUGGEST_CLOSE: 2,
+  STRONG_CLOSE: 3,
+};
+
+function closeWinnerStatusRank(status) {
+  return CLOSE_WINNER_STATUS_RANK[String(status || "NONE").toUpperCase()] || 0;
+}
+
+function collectCloseWinnerSignals(report) {
+  const tickers = Array.isArray(report?.tickers) ? report.tickers : [];
+  const deduped = new Map();
+  for (const ticker of tickers) {
+    const symbol = String(ticker?.symbol || "").toUpperCase();
+    const positions = Array.isArray(ticker?.positions) ? ticker.positions : [];
+    for (const position of positions) {
+      const signal = position?.close_winner_signal;
+      if (!signal || typeof signal !== "object") continue;
+      const status = String(signal?.status || "NONE").toUpperCase();
+      if (closeWinnerStatusRank(status) < closeWinnerStatusRank("SUGGEST_CLOSE")) continue;
+      const positionKey = String(signal?.position_key || `${symbol}|${toExpiryKey(position?.expiration_date || position?.expiration_cycle)}|${String(position?.strategy || position?.structure || "option")}`).trim();
+      if (!positionKey) continue;
+      const row = {
+        positionKey,
+        symbol,
+        status,
+        score: Number(signal?.score ?? 0),
+        signal,
+        ticker,
+        position,
+      };
+      const prev = deduped.get(positionKey);
+      if (!prev) {
+        deduped.set(positionKey, row);
+        continue;
+      }
+      const statusDiff = closeWinnerStatusRank(row.status) - closeWinnerStatusRank(prev.status);
+      if (statusDiff > 0 || (statusDiff === 0 && row.score > prev.score)) {
+        deduped.set(positionKey, row);
+      }
+    }
+  }
+  return [...deduped.values()];
+}
+
+function buildCloseWinnerEmailModel({ row }) {
+  const signal = row.signal || {};
+  const position = row.position || {};
+  const symbol = String(row.symbol || "").toUpperCase();
+  const status = String(row.status || "SUGGEST_CLOSE").toUpperCase();
+  const dte = firstFinite(signal?.dte, position?.dte);
+  const shortDelta = firstFinite(signal?.short_delta_abs, position?.short_strike_abs_delta_max);
+  const touchRaw = firstFinite(signal?.touch_probability, position?.touch_probability, position?.touch);
+  const touch = Number.isFinite(touchRaw) ? (touchRaw > 1.2 ? touchRaw / 100 : touchRaw) : null;
+  const positionDelta = firstFinite(signal?.position_delta, position?.delta_exposure, position?.position_delta, position?.delta);
+  const gamma = firstFinite(signal?.gamma_abs, position?.gamma_exposure, position?.position_gamma, position?.gamma);
+  const theta = firstFinite(signal?.theta_per_day, position?.theta_exposure, position?.position_theta, position?.theta, position?.theta_per_day);
+  const bprUsd = firstFinite(signal?.bpr_usd, position?.bpr_usd, position?.bpr, row?.ticker?.ticker_bpr_usd);
+  const bprPct = firstFinite(position?.bpr_pct_of_option_bp_used, row?.ticker?.ticker_bpr_pct_of_option_bp_used);
+  const strategyLabel = deriveStrategyLabel(position);
+  const score = Number(signal?.score ?? 0);
+  const profitPct = firstFinite(signal?.profit_pct, position?.profit_pct_of_max_profit);
+  const thetaRoi = firstFinite(signal?.theta_roi);
+  const gammaAccel = firstFinite(signal?.gamma_accel);
+  const reasonLine = Array.isArray(signal?.reasons) && signal.reasons.length
+    ? signal.reasons.join(", ")
+    : "Profit milestone reached with reduced remaining edge.";
+  const nextStep = Array.isArray(signal?.next_steps) && signal.next_steps.length
+    ? signal.next_steps[0]
+    : "Consider closing winner to de-risk and free buying power.";
+  const bprLabel = Number.isFinite(bprUsd)
+    ? Number.isFinite(bprPct)
+      ? `${fmtCurrency(bprUsd)} (${fmtPercentMaybe(bprPct, { digits: 1, fraction: true })})`
+      : fmtCurrency(bprUsd)
+    : "N/A";
+
+  return {
+    symbol,
+    status,
+    score,
+    subject: `[PROFIT HARVEST] ${symbol} ${status === "STRONG_CLOSE" ? "strong close" : "close suggested"}${Number.isFinite(dte) ? ` (${Math.round(dte)} DTE)` : ""}`,
+    generatedAt: new Date().toLocaleString("en-US", { timeZone: "America/New_York", hour12: true }),
+    strategyLabel,
+    dte: Number.isFinite(dte) ? String(Math.round(dte)) : "N/A",
+    shortDelta: Number.isFinite(shortDelta) ? shortDelta.toFixed(2) : "N/A",
+    touch: fmtPercentMaybe(touch, { digits: 1, fraction: true }),
+    positionDelta: fmtSignedNumber(positionDelta, 1),
+    gamma: Number.isFinite(gamma) ? gamma.toFixed(3) : "N/A",
+    theta: fmtSignedNumber(theta, 1),
+    bpr: bprLabel,
+    profitPct: Number.isFinite(profitPct) ? fmtPercentMaybe(profitPct, { digits: 1, fraction: true }) : "N/A",
+    thetaRoi: Number.isFinite(thetaRoi) ? fmtPercentMaybe(thetaRoi, { digits: 3, fraction: true }) : "N/A",
+    gammaAccel: Number.isFinite(gammaAccel) ? gammaAccel.toFixed(3) : "N/A",
+    reasonLine,
+    nextStep,
+    positionKey: row.positionKey,
+  };
+}
+
+function buildCloseWinnerEmailText(model) {
+  return [
+    `${model.symbol} qualifies for profit harvest (${model.status}).`,
+    "",
+    `Time: ${model.generatedAt} ET`,
+    `Score: ${model.score}`,
+    `Strategy: ${model.strategyLabel}`,
+    `DTE: ${model.dte}`,
+    "",
+    "Key metrics:",
+    `- Profit captured: ${model.profitPct}`,
+    `- Theta ROI/day: ${model.thetaRoi}`,
+    `- Gamma accel: ${model.gammaAccel}`,
+    `- Short Delta: ${model.shortDelta}`,
+    `- Position Delta: ${model.positionDelta}`,
+    `- Touch: ${model.touch}`,
+    `- Gamma: ${model.gamma}`,
+    `- Theta/day: ${model.theta}`,
+    `- BPR: ${model.bpr}`,
+    "",
+    `Reason: ${model.reasonLine}`,
+    `Next step: ${model.nextStep}`,
+    "",
+    "This alert is informational and generated by Options Portfolio Monitor.",
+  ].join("\n");
+}
+
+function buildCloseWinnerEmailHtml(model) {
+  const statusBg = model.status === "STRONG_CLOSE" ? "#2f1b20" : "#2b2518";
+  const statusBorder = model.status === "STRONG_CLOSE" ? "#a53a4d" : "#9b7a2f";
+  const statusColor = model.status === "STRONG_CLOSE" ? "#ffb4bf" : "#f3dc9f";
+  return `<!doctype html>
+<html>
+  <body style="margin:0;padding:0;background:#0b1723;font-family:Inter,Segoe UI,Arial,sans-serif;color:#e6eef6;">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#0b1723;padding:24px;">
+      <tr>
+        <td align="center">
+          <table role="presentation" width="680" cellspacing="0" cellpadding="0" style="max-width:680px;background:#111c2b;border:1px solid #244158;border-radius:14px;overflow:hidden;">
+            <tr>
+              <td style="padding:18px 22px;border-bottom:1px solid #244158;">
+                <div style="font-size:12px;color:#9db0c4;letter-spacing:.3px;">OPTIONS PORTFOLIO MONITOR</div>
+                <div style="margin-top:6px;font-size:22px;font-weight:700;color:#ffffff;">
+                  ${escapeHtml(model.symbol)} profit harvest signal
+                  <span style="display:inline-block;padding:4px 10px;border-radius:999px;background:${statusBg};color:${statusColor};border:1px solid ${statusBorder};font-size:13px;vertical-align:middle;">
+                    ${escapeHtml(model.status)}
+                  </span>
+                </div>
+                <div style="margin-top:8px;font-size:13px;color:#9db0c4;">${escapeHtml(model.generatedAt)} ET · Score ${escapeHtml(String(model.score))}</div>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:18px 22px;">
+                <div style="font-size:18px;font-weight:700;">${escapeHtml(model.symbol)}</div>
+                <div style="margin-top:4px;font-size:15px;color:#b7c7d8;">${escapeHtml(model.strategyLabel)}</div>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:0 22px 14px 22px;">
+                <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border:1px solid #244158;border-radius:10px;">
+                  <tr><td style="padding:10px 12px;color:#9db0c4;font-size:13px;">DTE</td><td style="padding:10px 12px;font-size:13px;">${escapeHtml(model.dte)}</td><td style="padding:10px 12px;color:#9db0c4;font-size:13px;">Profit</td><td style="padding:10px 12px;font-size:13px;">${escapeHtml(model.profitPct)}</td></tr>
+                  <tr><td style="padding:10px 12px;color:#9db0c4;font-size:13px;">Theta ROI/day</td><td style="padding:10px 12px;font-size:13px;">${escapeHtml(model.thetaRoi)}</td><td style="padding:10px 12px;color:#9db0c4;font-size:13px;">Gamma accel</td><td style="padding:10px 12px;font-size:13px;">${escapeHtml(model.gammaAccel)}</td></tr>
+                  <tr><td style="padding:10px 12px;color:#9db0c4;font-size:13px;">Short Delta</td><td style="padding:10px 12px;font-size:13px;">${escapeHtml(model.shortDelta)}</td><td style="padding:10px 12px;color:#9db0c4;font-size:13px;">Position Delta</td><td style="padding:10px 12px;font-size:13px;">${escapeHtml(model.positionDelta)}</td></tr>
+                  <tr><td style="padding:10px 12px;color:#9db0c4;font-size:13px;">Touch</td><td style="padding:10px 12px;font-size:13px;">${escapeHtml(model.touch)}</td><td style="padding:10px 12px;color:#9db0c4;font-size:13px;">BPR</td><td style="padding:10px 12px;font-size:13px;">${escapeHtml(model.bpr)}</td></tr>
+                </table>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:0 22px 10px 22px;">
+                <div style="padding:12px;border:1px solid #244158;background:#122134;border-radius:10px;">
+                  <div style="font-size:13px;color:#9db0c4;font-weight:700;">Reason</div>
+                  <div style="margin-top:6px;font-size:15px;color:#e6eef6;">${escapeHtml(model.reasonLine)}</div>
+                </div>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:0 22px 22px 22px;">
+                <div style="padding:12px;border:1px solid #244158;background:#122134;border-radius:10px;">
+                  <div style="font-size:13px;color:#9db0c4;font-weight:700;">Suggested Next Step</div>
+                  <div style="margin-top:6px;font-size:15px;color:#e6eef6;">${escapeHtml(model.nextStep)}</div>
+                </div>
+              </td>
+            </tr>
+            <tr><td style="padding:14px 22px;border-top:1px solid #244158;font-size:12px;color:#8fa3b8;">This is an automated informational alert from Options Portfolio Monitor.</td></tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>`;
+}
+
 async function maybeSendRedTransitionEmails(previousReport, currentReport, trigger = "unknown") {
   const settings = resolveSmtpSettings();
   smtpStatusState.last_checked_at = new Date().toISOString();
@@ -670,6 +865,77 @@ async function maybeSendRedTransitionEmails(previousReport, currentReport, trigg
       smtpStatusState.last_error = message;
       smtpStatusState.last_source = "auto";
       console.error(`[alerts] RED transition email failed (${trigger}) symbol=${symbol}: ${message}`);
+    }
+  }
+}
+
+async function maybeSendCloseWinnerEmails(previousReport, currentReport, trigger = "unknown") {
+  const settings = resolveSmtpSettings();
+  smtpStatusState.last_checked_at = new Date().toISOString();
+  if (!settings.configured) return;
+  const prevRows = collectCloseWinnerSignals(previousReport);
+  const nextRows = collectCloseWinnerSignals(currentReport);
+  if (!nextRows.length) return;
+  const prevByKey = new Map(prevRows.map((row) => [row.positionKey, row]));
+  const nowMs = Date.now();
+  const oneDayMs = 24 * 60 * 60 * 1000;
+
+  for (const row of nextRows) {
+    const positionKey = row.positionKey;
+    const prev = prevByKey.get(positionKey) || null;
+    const sentState = closeWinnerAlertState.sentByPosition.get(positionKey) || null;
+    const currentRank = closeWinnerStatusRank(row.status);
+    const prevRank = closeWinnerStatusRank(prev?.status);
+    const severityIncreased = currentRank > prevRank;
+    const baseScore = Math.max(Number(prev?.score || 0), Number(sentState?.score || 0));
+    const scoreJump = Number(row.score || 0) - baseScore;
+    const scoreJumpThreshold = Number(row?.signal?.notify_score_jump_threshold || 10);
+    const scoreIncreased = scoreJump > scoreJumpThreshold;
+    const timeSinceLast = sentState?.sentAtMs ? nowMs - sentState.sentAtMs : Number.POSITIVE_INFINITY;
+    const pastDailyCooldown = timeSinceLast >= oneDayMs;
+    const shouldSend =
+      !sentState ||
+      pastDailyCooldown ||
+      severityIncreased ||
+      scoreIncreased;
+
+    if (!shouldSend) continue;
+
+    const model = buildCloseWinnerEmailModel({ row });
+    try {
+      await sendSmtpEmail({
+        host: settings.host,
+        port: settings.port,
+        username: settings.username,
+        password: settings.password,
+        from: settings.from,
+        to: settings.to,
+        subject: model.subject,
+        text: buildCloseWinnerEmailText(model),
+        html: buildCloseWinnerEmailHtml(model),
+        logger: console,
+      });
+      closeWinnerAlertState.sentByPosition.set(positionKey, {
+        sentAtMs: nowMs,
+        status: row.status,
+        score: row.score,
+      });
+      markCloseWinnerNotified({
+        positionKey,
+        notifiedAt: new Date().toISOString(),
+        status: row.status,
+        score: row.score,
+      });
+      smtpStatusState.last_ok = true;
+      smtpStatusState.last_error = "";
+      smtpStatusState.last_test_at = new Date().toISOString();
+      smtpStatusState.last_source = "auto";
+      console.log(`[alerts] Close-winner email sent (${trigger}) key=${positionKey}`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      smtpStatusState.last_error = message;
+      smtpStatusState.last_source = "auto";
+      console.error(`[alerts] Close-winner email failed (${trigger}) key=${positionKey}: ${message}`);
     }
   }
 }
@@ -1753,6 +2019,34 @@ app.post("/api/alerts/email/test", async (req, res) => {
   }
 });
 
+app.post("/api/positions/close-winner/action", (req, res) => {
+  try {
+    const positionKey = String(req.body?.position_key || "").trim();
+    const action = String(req.body?.action || "snooze_24h").trim().toLowerCase();
+    if (!positionKey) {
+      return res.status(400).json({ ok: false, error: "position_key is required" });
+    }
+    const normalizedAction = action === "ignore_cycle" || action === "clear" ? action : "snooze_24h";
+    const result = setCloseWinnerControl({
+      positionKey,
+      action: normalizedAction,
+      now: new Date(),
+      cycleKey: String(req.body?.cycle_key || latestBundleId || ""),
+    });
+    if (!result?.ok) {
+      return res.status(400).json({ ok: false, error: result?.error || "Unable to update close-winner control" });
+    }
+    return res.json({
+      ok: true,
+      position_key: result.position_key,
+      action: normalizedAction,
+      control: result.control,
+    });
+  } catch (error) {
+    return res.status(500).json({ ok: false, error: error instanceof Error ? error.message : String(error) });
+  }
+});
+
 app.get("/api/debug/tt-auth", (_req, res) => {
   try {
     const diagnostics = getTastytradeEnvDiagnostics();
@@ -1957,6 +2251,7 @@ app.get("/api/report", async (req, res) => {
       lastError = contract.errors?.[0] || "Live data unavailable";
     } else {
       void maybeSendRedTransitionEmails(previousLiveReport, contract, "api-report");
+      void maybeSendCloseWinnerEmails(previousLiveReport, contract, "api-report");
       lastGoodLiveReport = contract;
       lastError = "";
     }
@@ -3766,6 +4061,7 @@ liveQuoteStream.on("tick", (tick) => {
   });
   lastGoodLiveReport = nextLiveReport;
   void maybeSendRedTransitionEmails(previousLiveReport, nextLiveReport, "stream-tick");
+  void maybeSendCloseWinnerEmails(previousLiveReport, nextLiveReport, "stream-tick");
   emitSseReport(nextLiveReport, "live");
 });
 

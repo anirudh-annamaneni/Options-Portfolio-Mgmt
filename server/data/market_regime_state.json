@@ -5,7 +5,7 @@
     "SPY_NEUTRAL_0": {
       "consecutive": 0,
       "first_seen_at": null,
-      "last_seen_at": "2026-02-26T21:04:53.300Z",
+      "last_seen_at": "2026-02-27T04:32:01.887Z",
       "last_alert_day": null,
       "last_alert_severity": null
     },
@@ -19,7 +19,7 @@
     "SPY_NEUTRAL_1": {
       "consecutive": 0,
       "first_seen_at": null,
-      "last_seen_at": "2026-02-27T03:33:27.175Z",
+      "last_seen_at": "2026-02-27T04:41:17.180Z",
       "last_alert_day": null,
       "last_alert_severity": null
     }

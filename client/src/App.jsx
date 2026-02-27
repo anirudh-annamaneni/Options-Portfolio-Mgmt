@@ -347,6 +347,32 @@ function severityRank(items = []) {
   }, 0);
 }
 
+function closeWinnerRank(status) {
+  const rankMap = { NONE: 0, INFO: 1, SUGGEST_CLOSE: 2, STRONG_CLOSE: 3 };
+  return rankMap[String(status || "NONE").toUpperCase()] || 0;
+}
+
+function closeWinnerBadgeCopy(status) {
+  const normalized = String(status || "NONE").toUpperCase();
+  if (normalized === "STRONG_CLOSE") return "Close Winner · Strong";
+  if (normalized === "SUGGEST_CLOSE") return "Close Winner";
+  if (normalized === "INFO") return "Winner FYI";
+  return "";
+}
+
+function mergeCloseWinnerSignals(legs = []) {
+  const signals = legs
+    .map((leg) => leg?.close_winner_signal)
+    .filter((signal) => signal && typeof signal === "object");
+  if (!signals.length) return null;
+  const ranked = [...signals].sort((a, b) => {
+    const statusDiff = closeWinnerRank(b?.status) - closeWinnerRank(a?.status);
+    if (statusDiff !== 0) return statusDiff;
+    return (toFinite(b?.score) ?? 0) - (toFinite(a?.score) ?? 0);
+  });
+  return ranked[0] || null;
+}
+
 function inferCombinedStructureFromLegs(legs = []) {
   const shortsCall = legs.filter((l) => String(l.quantity_direction || "").toUpperCase() === "SHORT" && String(l.option_type || "").toUpperCase() === "CALL");
   const shortsPut = legs.filter((l) => String(l.quantity_direction || "").toUpperCase() === "SHORT" && String(l.option_type || "").toUpperCase() === "PUT");
@@ -431,6 +457,7 @@ function combineTickerPositionsByExpiry(positions = []) {
 
     const greekSources = new Set(legs.map((l) => String(l.greeks_source || "").trim()).filter(Boolean));
     const dxlinkPresent = [...greekSources].some((value) => value.toLowerCase().includes("dxlink"));
+    const closeWinnerSignal = mergeCloseWinnerSignals(legs);
 
     combined.push({
       ...template,
@@ -449,6 +476,7 @@ function combineTickerPositionsByExpiry(positions = []) {
       greeks_source: dxlinkPresent ? "dxlink_greeks" : [...greekSources][0] || "",
       leg_count: legs.length,
       contract_symbol: `${legs.length} leg${legs.length === 1 ? "" : "s"}`,
+      close_winner_signal: closeWinnerSignal,
       items: dedupedItems,
       _severity_rank: severityRank(dedupedItems),
     });
@@ -590,6 +618,7 @@ export default function App() {
     recipient: "anirudh.annamaneni1@gmail.com",
   });
   const [smtpTesting, setSmtpTesting] = useState(false);
+  const [harvestActionBusy, setHarvestActionBusy] = useState({});
   const latestReportVersionRef = useRef(0);
   const latestBundleIdRef = useRef("");
 
@@ -695,6 +724,33 @@ export default function App() {
       setSmtpTesting(false);
     }
   }, []);
+
+  const runCloseWinnerAction = useCallback(async (positionKey, action) => {
+    if (!positionKey) return;
+    const busyKey = `${positionKey}:${action}`;
+    setHarvestActionBusy((prev) => ({ ...prev, [busyKey]: true }));
+    try {
+      const resp = await fetch(`${API_BASE}/api/positions/close-winner/action`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          position_key: positionKey,
+          action,
+          cycle_key: data?.bundle_id || "",
+        }),
+      });
+      if (!resp.ok) throw new Error(`Request failed (${resp.status})`);
+      await loadReport({ showRefreshing: false });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update close-winner action");
+    } finally {
+      setHarvestActionBusy((prev) => {
+        const next = { ...prev };
+        delete next[busyKey];
+        return next;
+      });
+    }
+  }, [data?.bundle_id, loadReport]);
 
   const loadMarketTape = useCallback(async () => {
     try {
@@ -1213,6 +1269,29 @@ export default function App() {
       return String(a.ticker.symbol || "").localeCompare(String(b.ticker.symbol || ""));
     });
   }, [tickers]);
+  const harvestRows = useMemo(() => {
+    const rows = positionCards
+      .map((row) => {
+        const signal = row?.position?.close_winner_signal;
+        if (!signal || typeof signal !== "object") return null;
+        const status = String(signal?.status || "NONE").toUpperCase();
+        if (closeWinnerRank(status) <= 0) return null;
+        return { ...row, signal, closeStatus: status };
+      })
+      .filter(Boolean)
+      .sort((a, b) => {
+        const statusDiff = closeWinnerRank(b.closeStatus) - closeWinnerRank(a.closeStatus);
+        if (statusDiff !== 0) return statusDiff;
+        const scoreDiff = (toFinite(b.signal?.score) ?? 0) - (toFinite(a.signal?.score) ?? 0);
+        if (scoreDiff !== 0) return scoreDiff;
+        return String(a.ticker?.symbol || "").localeCompare(String(b.ticker?.symbol || ""));
+      });
+    return rows;
+  }, [positionCards]);
+  const harvestActionableCount = useMemo(
+    () => harvestRows.filter((row) => row.closeStatus === "SUGGEST_CLOSE" || row.closeStatus === "STRONG_CLOSE").length,
+    [harvestRows]
+  );
   const actionTierPositionCards = useMemo(
     () => positionCards.filter((row) => row.tier !== "GREEN"),
     [positionCards]
@@ -2199,6 +2278,70 @@ export default function App() {
           </section>
           ) : null}
 
+          {harvestRows.length ? (
+            <section className="panel harvest-panel">
+              <details open={harvestActionableCount > 0}>
+                <summary>
+                  <span>Harvest Profits</span>
+                  <span className="metric-helper">{harvestActionableCount} actionable</span>
+                </summary>
+                <div className="harvest-list">
+                  {harvestRows.map(({ ticker, position, signal, closeStatus }) => {
+                    const positionKey = String(signal?.position_key || "");
+                    const busySnooze = Boolean(harvestActionBusy[`${positionKey}:snooze_24h`]);
+                    const busyIgnore = Boolean(harvestActionBusy[`${positionKey}:ignore_cycle`]);
+                    const reason = Array.isArray(signal?.reasons) && signal.reasons.length
+                      ? signal.reasons.join(", ")
+                      : "Profit milestone reached.";
+                    const profitPct = toFinite(signal?.profit_pct);
+                    const progressPct = profitPct === null ? 0 : clamp(profitPct / 1, 0, 1) * 100;
+                    const dte = Number.isFinite(Number(signal?.dte)) ? Number(signal.dte) : Number(position?.dte || NaN);
+                    const strategyLabel = optionPositionLabel(position);
+                    return (
+                      <article key={`harvest-${positionKey || ticker.symbol}`} className={`harvest-item harvest-${closeStatus.toLowerCase()}`}>
+                        <div className="harvest-head">
+                          <div>
+                            <strong>{ticker.symbol}</strong>
+                            <span className="subtle compact"> {strategyLabel} · {Number.isFinite(dte) ? `${dte} DTE` : "DTE N/A"}</span>
+                          </div>
+                          <span className={`harvest-status ${closeStatus.toLowerCase()}`}>{closeWinnerBadgeCopy(closeStatus)}</span>
+                        </div>
+                        <div className="harvest-progress-row">
+                          <span>{profitPct === null ? "Profit N/A" : `${(profitPct * 100).toFixed(1)}% captured`}</span>
+                          <div className="harvest-progress">
+                            <div className="harvest-progress-fill" style={{ width: `${progressPct}%` }} />
+                            <div className="harvest-progress-marker" style={{ left: "50%" }} />
+                          </div>
+                        </div>
+                        <p className="metric-helper">{reason}</p>
+                        <div className="harvest-actions">
+                          <button type="button" className="tiny-btn primary">Close</button>
+                          <button type="button" className="tiny-btn">Roll</button>
+                          <button
+                            type="button"
+                            className="tiny-btn"
+                            disabled={busySnooze || !positionKey}
+                            onClick={() => runCloseWinnerAction(positionKey, "snooze_24h")}
+                          >
+                            {busySnooze ? "Snoozing..." : "Snooze 24h"}
+                          </button>
+                          <button
+                            type="button"
+                            className="tiny-btn"
+                            disabled={busyIgnore || !positionKey}
+                            onClick={() => runCloseWinnerAction(positionKey, "ignore_cycle")}
+                          >
+                            {busyIgnore ? "Saving..." : "Ignore for cycle"}
+                          </button>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              </details>
+            </section>
+          ) : null}
+
           <section className="snapshot-grid">
             {hasOpenPositions ? (
               <>
@@ -2225,6 +2368,8 @@ export default function App() {
                   ? contractSymbol.replace(/\s+/g, " ").replace(/(\d+)legs\b/gi, "$1 legs").trim()
                   : "";
                 const dteBadge = Number.isFinite(dte) ? `${dte} DTE` : "DTE N/A";
+                const closeWinnerStatus = String(p?.close_winner_signal?.status || "NONE").toUpperCase();
+                const closeWinnerLabel = closeWinnerBadgeCopy(closeWinnerStatus);
                 const actionBundle = positionChecklistBySymbol.get(String(ticker.symbol || "").toUpperCase()) || null;
                 const issueBullets = actionBundle?.issues || [];
                 const nextBullets = actionBundle?.nextSteps?.length ? actionBundle.nextSteps : [];
@@ -2241,6 +2386,9 @@ export default function App() {
                       </div>
                       <div className="snapshot-top-right">
                         <span className="snapshot-dte-badge">{dteBadge}</span>
+                        {closeWinnerLabel ? (
+                          <span className={`snapshot-close-winner-chip ${closeWinnerStatus.toLowerCase()}`}>{closeWinnerLabel}</span>
+                        ) : null}
                         <span className={`snapshot-status-chip ${tier.toLowerCase()}`}>{statusText}</span>
                       </div>
                     </div>

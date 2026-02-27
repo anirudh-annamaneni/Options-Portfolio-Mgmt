@@ -32,12 +32,20 @@ function mkPos({
   ivReversionPending,
   profitAtRiskScore,
   strategy,
+  bprUsd,
+  touchProbability,
+  thetaExposure,
+  gammaExposure,
+  deltaExposure,
+  hasEarningsBeforeExpiry,
+  isEarningsIntentional,
+  quantityDirection,
 } = {}) {
   const row = {
     symbol,
     'instrument-type': 'Option',
     quantity: qty,
-    'quantity-direction': qty < 0 ? 'Short' : 'Long',
+    'quantity-direction': quantityDirection || (qty < 0 ? 'Short' : 'Long'),
     multiplier: 100,
     'average-open-price': avg,
     'mark-price': mark,
@@ -55,11 +63,24 @@ function mkPos({
   if (ivReversionPending !== undefined) row.iv_reversion_pending = ivReversionPending;
   if (profitAtRiskScore !== undefined) row.profit_at_risk_score = profitAtRiskScore;
   if (strategy !== undefined) row.strategy = strategy;
+  if (bprUsd !== undefined) row.bpr_usd = bprUsd;
+  if (touchProbability !== undefined) row.touch_probability = touchProbability;
+  if (thetaExposure !== undefined) row.theta_exposure = thetaExposure;
+  if (gammaExposure !== undefined) row.gamma_exposure = gammaExposure;
+  if (deltaExposure !== undefined) row.delta_exposure = deltaExposure;
+  if (hasEarningsBeforeExpiry !== undefined) row.has_earnings_before_expiry = hasEarningsBeforeExpiry;
+  if (isEarningsIntentional !== undefined) row.is_earnings_intentional = isEarningsIntentional;
   return row;
 }
 
 function run({ balances, positions }) {
   return buildPortfolioReport({ balances, positions }, { disableCooldown: true, min_stable_cycles: 1, now: "2026-02-16T12:00:00.000Z" });
+}
+
+function firstCloseWinnerSignal(report) {
+  const ticker = report?.tickers?.[0];
+  const position = ticker?.positions?.[0];
+  return position?.close_winner_signal || null;
 }
 
 const baseBalances = { equity: 50000, 'buying-power': 35000 };
@@ -206,6 +227,93 @@ const baseBalances = { equity: 50000, 'buying-power': 35000 };
   assert.equal(report.portfolio.alerts.length, 0);
   assert.equal(report.portfolio.action_queue.length, 0);
   assert.equal(report.tickers.length, 0);
+}
+
+// 14) Winner + low theta yield => SUGGEST_CLOSE
+{
+  const report = run({
+    balances: baseBalances,
+    positions: [
+      mkPos({
+        symbol: "AVGO  260320P00285000",
+        avg: 2,
+        mark: 0.9,
+        thetaExposure: 2.5,
+        gammaExposure: 0.001,
+        bprUsd: 12000,
+        strategy: "short_put",
+        touchProbability: 0.2,
+      }),
+    ],
+  });
+  const signal = firstCloseWinnerSignal(report);
+  assert.ok(signal);
+  assert.equal(signal.status, "SUGGEST_CLOSE");
+}
+
+// 15) Winner + gamma acceleration inside DTE window => SUGGEST_CLOSE
+{
+  const report = run({
+    balances: baseBalances,
+    positions: [
+      mkPos({
+        symbol: "CRM   260301P00170000",
+        avg: 2,
+        mark: 0.95,
+        gammaExposure: 0.25,
+        thetaExposure: 20,
+        bprUsd: 3500,
+        strategy: "short_put",
+        touchProbability: 0.25,
+        dteDate: "2026-03-31",
+      }),
+    ],
+  });
+  const signal = firstCloseWinnerSignal(report);
+  assert.ok(signal);
+  assert.equal(signal.status, "SUGGEST_CLOSE");
+}
+
+// 16) Winner but stressed touch >= 40% => no close winner prompt
+{
+  const report = run({
+    balances: baseBalances,
+    positions: [
+      mkPos({
+        symbol: "COIN  260320P00120000",
+        avg: 2,
+        mark: 0.8,
+        thetaExposure: 5,
+        bprUsd: 3000,
+        strategy: "short_put",
+        touchProbability: 0.45,
+      }),
+    ],
+  });
+  const signal = firstCloseWinnerSignal(report);
+  assert.ok(signal);
+  assert.equal(signal.status, "NONE");
+}
+
+// 17) Big winner >= 80% => STRONG_CLOSE
+{
+  const report = run({
+    balances: baseBalances,
+    positions: [
+      mkPos({
+        symbol: "AAPL  260417P00245000",
+        avg: 2,
+        mark: 0.4,
+        thetaExposure: 6,
+        bprUsd: 4500,
+        strategy: "short_put",
+        touchProbability: 0.2,
+      }),
+    ],
+  });
+  const signal = firstCloseWinnerSignal(report);
+  assert.ok(signal);
+  assert.equal(signal.status, "STRONG_CLOSE");
 }
 
 console.log('ruleEngine fixtures: all passed');

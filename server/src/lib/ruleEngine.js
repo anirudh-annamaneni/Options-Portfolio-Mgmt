@@ -90,6 +90,68 @@ const EARNINGS_ACT_NOW_BPR_PCT = clamp(asNumber(process.env.EARNINGS_ACT_NOW_BPR
 const EARNINGS_ACT_NOW_TOUCH_PCT = clamp(asNumber(process.env.EARNINGS_ACT_NOW_TOUCH_PCT, 0.45), 0, 1);
 const EARNINGS_ACT_NOW_DELTA_ABS = Math.max(0, asNumber(process.env.EARNINGS_ACT_NOW_DELTA_ABS, 20));
 
+const CLOSE_WINNER_PROFIT_MIN = clamp(asNumber(process.env.CLOSE_WINNER_PROFIT_MIN, 0.5), 0, 2);
+const CLOSE_WINNER_STRONG_PROFIT = clamp(asNumber(process.env.CLOSE_WINNER_STRONG_PROFIT, 0.7), 0, 2);
+const CLOSE_WINNER_THETA_ROI_SMALL = Math.max(1e-8, asNumber(process.env.CLOSE_WINNER_THETA_ROI_SMALL, 0.0006));
+const CLOSE_WINNER_THETA_PCT_CREDIT_SMALL = Math.max(1e-8, asNumber(process.env.CLOSE_WINNER_THETA_PCT_CREDIT_SMALL, 0.02));
+const CLOSE_WINNER_DTE_WINDOW_MAX = Math.max(1, Math.floor(asNumber(process.env.CLOSE_WINNER_DTE_WINDOW_MAX, 21)));
+const CLOSE_WINNER_GAMMA_ACCEL_THRESHOLD = Math.max(1e-8, asNumber(process.env.CLOSE_WINNER_GAMMA_ACCEL_THRESHOLD, 0.02));
+const CLOSE_WINNER_GAMMA_TREND_THRESHOLD = Math.max(1e-8, asNumber(process.env.CLOSE_WINNER_GAMMA_TREND_THRESHOLD, 0.03));
+const CLOSE_WINNER_GAMMA_HIGH_UNDEFINED = Math.max(1e-8, asNumber(process.env.CLOSE_WINNER_GAMMA_HIGH_UNDEFINED, 0.2));
+const CLOSE_WINNER_GAMMA_HIGH_DEFINED = Math.max(1e-8, asNumber(process.env.CLOSE_WINNER_GAMMA_HIGH_DEFINED, 0.1));
+const CLOSE_WINNER_STRESS_TOUCH_GATE = clamp(asNumber(process.env.CLOSE_WINNER_STRESS_TOUCH_GATE, 0.4), 0, 1);
+const CLOSE_WINNER_NOTIFY_SCORE_JUMP = Math.max(1, asNumber(process.env.CLOSE_WINNER_NOTIFY_SCORE_JUMP, 10));
+const CLOSE_WINNER_DISABLE_IN_AGGRESSIVE = String(process.env.CLOSE_WINNER_DISABLE_IN_AGGRESSIVE || "false").toLowerCase() === "true";
+const CLOSE_WINNER_SNOOZE_HOURS = Math.max(1, Math.floor(asNumber(process.env.CLOSE_WINNER_SNOOZE_HOURS, 24)));
+const CLOSE_WINNER_EMAIL_MIN_STATUS = String(process.env.CLOSE_WINNER_EMAIL_MIN_STATUS || "SUGGEST_CLOSE").toUpperCase();
+
+const CLOSE_WINNER_STATUS_RANK = {
+  NONE: 0,
+  INFO: 1,
+  SUGGEST_CLOSE: 2,
+  STRONG_CLOSE: 3,
+};
+
+function closeWinnerStatusRank(status) {
+  return CLOSE_WINNER_STATUS_RANK[String(status || "NONE").toUpperCase()] || 0;
+}
+
+function closeWinnerSeverity(status) {
+  const normalized = String(status || "NONE").toUpperCase();
+  if (normalized === "STRONG_CLOSE") return "HIGH";
+  if (normalized === "SUGGEST_CLOSE") return "MED";
+  if (normalized === "INFO") return "LOW";
+  return "LOW";
+}
+
+function closeWinnerGroupKey(row) {
+  const symbol = String(row?.symbol || "UNKNOWN").toUpperCase();
+  const cycle = String(row?.expiration_cycle || "UNKNOWN");
+  const strategy = String(row?.strategy || "option").toLowerCase();
+  return `${symbol}|${cycle}|${strategy}`;
+}
+
+function closeWinnerIsShortPremiumStrategy(strategy) {
+  const normalized = String(strategy || "").toLowerCase();
+  return normalized === "short_strangle" ||
+    normalized === "iron_condor" ||
+    normalized === "short_put" ||
+    normalized === "short_call" ||
+    normalized === "put_credit_spread" ||
+    normalized === "call_credit_spread" ||
+    normalized === "spread";
+}
+
+function closeWinnerGammaHighThreshold(strategy) {
+  return closeWinnerIsShortPremiumStrategy(strategy)
+    ? CLOSE_WINNER_GAMMA_HIGH_UNDEFINED
+    : CLOSE_WINNER_GAMMA_HIGH_DEFINED;
+}
+
+function closeWinnerEmailEligibleStatus(status) {
+  return closeWinnerStatusRank(status) >= closeWinnerStatusRank(CLOSE_WINNER_EMAIL_MIN_STATUS);
+}
+
 function getEngineStatePath() {
   const custom = process.env.OPM_ENGINE_STATE_PATH;
   if (custom && custom.trim()) return custom.trim();
@@ -330,6 +392,266 @@ function isShortStrikeBreached(row) {
   if (optionType === "CALL") return underlying >= strike;
   if (optionType === "PUT") return underlying <= strike;
   return false;
+}
+
+function computeCloseWinnerSignals({
+  mapped,
+  state,
+  now,
+  cycleKey,
+  riskMode = "NORMAL",
+}) {
+  const groups = new Map();
+  for (const row of mapped || []) {
+    const key = closeWinnerGroupKey(row);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
+  }
+
+  state.close_winner_memory = state.close_winner_memory && typeof state.close_winner_memory === "object"
+    ? state.close_winner_memory
+    : {};
+  state.close_winner_controls = state.close_winner_controls && typeof state.close_winner_controls === "object"
+    ? state.close_winner_controls
+    : {};
+
+  const output = new Map();
+  const summaries = [];
+  const nowIso = now.toISOString();
+  const nowMs = now.getTime();
+  const riskModeNormalized = String(riskMode || "NORMAL").toUpperCase();
+
+  for (const [positionKey, rows] of groups.entries()) {
+    if (!rows.length) continue;
+    const symbol = String(rows[0]?.symbol || "UNKNOWN").toUpperCase();
+    const strategy = String(rows[0]?.strategy || "option").toLowerCase();
+    const dte = Math.max(0, Math.floor(Math.min(...rows.map((row) => asNumber(row?.dte, 9999)))));
+    const touch = clamp(Math.max(...rows.map((row) => asNumber(row?.touch_probability, 0))), 0, 1);
+    const bpr = Math.max(0, rows.reduce((sum, row) => sum + asNumber(row?.bpr, 0), 0));
+    const maxShortDelta = Math.max(...rows.map((row) => Math.abs(asNumber(row?.short_strike_abs_delta_max, 0))), 0);
+    const sideDirectionalDelta = rows.reduce((sum, row) => sum + asNumber(row?.delta, 0), 0);
+    const thetaExposure = rows.reduce((sum, row) => sum + asNumber(row?.theta, 0), 0);
+    const gammaExposure = rows.reduce((sum, row) => sum + asNumber(row?.gamma, 0), 0);
+    const gammaAbs = Math.abs(gammaExposure);
+    const gammaAccel = gammaAbs / Math.max(dte, 1);
+
+    const shorts = rows.filter((row) => String(row?.quantity_direction || "").toUpperCase() === "SHORT");
+    const longs = rows.filter((row) => String(row?.quantity_direction || "").toUpperCase() === "LONG");
+    const hasShortPremiumStructure =
+      closeWinnerIsShortPremiumStrategy(strategy) ||
+      (shorts.length > 0 && longs.length >= 0);
+    const netCreditUsd = rows.reduce((sum, row) => {
+      const avg = asNumber(row?.average_open_price, NaN);
+      if (!Number.isFinite(avg)) return sum;
+      const contracts = Math.max(0, asNumber(row?.contracts, 0));
+      const multiplier = Math.max(1, asNumber(row?.multiplier, 100));
+      const direction = String(row?.quantity_direction || "").toUpperCase();
+      const sign = direction === "SHORT" ? 1 : direction === "LONG" ? -1 : 0;
+      if (!sign) return sum;
+      return sum + (avg * contracts * multiplier * sign);
+    }, 0);
+    const currentPnlUsd = rows.reduce((sum, row) => {
+      const avg = asNumber(row?.average_open_price, NaN);
+      const mark = asNumber(row?.mark_price, NaN);
+      if (!Number.isFinite(avg) || !Number.isFinite(mark)) return sum;
+      const contracts = Math.max(0, asNumber(row?.contracts, 0));
+      const multiplier = Math.max(1, asNumber(row?.multiplier, 100));
+      const direction = String(row?.quantity_direction || "").toUpperCase();
+      const sign = direction === "SHORT" ? 1 : direction === "LONG" ? -1 : 0;
+      if (!sign) return sum;
+      return sum + ((avg - mark) * contracts * multiplier * sign);
+    }, 0);
+    const maxProfitUsd = Math.max(0, netCreditUsd);
+    const profitPct = maxProfitUsd > 0
+      ? clamp(currentPnlUsd / Math.max(maxProfitUsd, 1), 0, 1.25)
+      : null;
+
+    const thetaPerDay = Math.abs(thetaExposure);
+    const thetaRoi = thetaPerDay / Math.max(bpr, 1);
+    const thetaAsPctCredit = thetaPerDay / Math.max(maxProfitUsd, 1);
+    const thetaSmall =
+      thetaRoi < CLOSE_WINNER_THETA_ROI_SMALL ||
+      thetaAsPctCredit < CLOSE_WINNER_THETA_PCT_CREDIT_SMALL;
+
+    const prior = state.close_winner_memory[positionKey] || {};
+    const previousGammaAbs = asNumber(prior?.gamma_abs, 0);
+    const gammaTrend = Number((gammaAbs - previousGammaAbs).toFixed(6));
+    const gammaThreshold = closeWinnerGammaHighThreshold(strategy);
+    const gammaRising =
+      (dte <= CLOSE_WINNER_DTE_WINDOW_MAX &&
+        (gammaAbs > gammaThreshold || gammaAccel > CLOSE_WINNER_GAMMA_ACCEL_THRESHOLD)) ||
+      gammaTrend > CLOSE_WINNER_GAMMA_TREND_THRESHOLD;
+
+    const hasEarningsBeforeExpiry = rows.some((row) => Boolean(row?.has_earnings_before_expiry));
+    const intentionalEarnings = rows.some((row) => Boolean(row?.is_earnings_intentional));
+    const daysToEarningsValues = rows
+      .map((row) => asNumber(row?.days_to_earnings, NaN))
+      .filter((value) => Number.isFinite(value));
+    const minDaysToEarnings = daysToEarningsValues.length ? Math.min(...daysToEarningsValues) : null;
+    const intentionalEarningsLock =
+      hasEarningsBeforeExpiry &&
+      intentionalEarnings &&
+      Number.isFinite(minDaysToEarnings) &&
+      minDaysToEarnings <= EARNINGS_ACT_NOW_MAX_DAYS;
+
+    const stressByTouch = touch >= CLOSE_WINNER_STRESS_TOUCH_GATE;
+    const stressByRiskRules = rows.some((row) =>
+      (row.items || []).some((item) => {
+        const tier = String(item?.tier || "").toUpperCase();
+        const severity = String(item?.severity_tier || "").toUpperCase();
+        return tier === "ACT_NOW" || tier === "PREPARE" || severity === "CRITICAL" || severity === "HIGH";
+      })
+    );
+    const underStress = stressByTouch || stressByRiskRules;
+
+    const profitCandidate = Number.isFinite(profitPct) && profitPct >= CLOSE_WINNER_PROFIT_MIN;
+    const confirmation = thetaSmall || gammaRising || dte <= CLOSE_WINNER_DTE_WINDOW_MAX;
+
+    let rawStatus = "NONE";
+    if (hasShortPremiumStructure && profitCandidate) {
+      if (
+        profitPct >= CLOSE_WINNER_STRONG_PROFIT ||
+        (thetaSmall && gammaRising)
+      ) rawStatus = "STRONG_CLOSE";
+      else if (confirmation) rawStatus = "SUGGEST_CLOSE";
+      else rawStatus = "INFO";
+    }
+
+    const controls = state.close_winner_controls[positionKey] || {};
+    const snoozedUntil = controls?.snoozed_until || null;
+    const snoozedUntilMs = snoozedUntil ? Date.parse(snoozedUntil) : NaN;
+    const ignoreThisCycle = String(controls?.ignore_cycle_key || "") === String(cycleKey || "");
+    const snoozedActive = Number.isFinite(snoozedUntilMs) && nowMs < snoozedUntilMs;
+
+    const reasons = [];
+    if (Number.isFinite(profitPct)) {
+      reasons.push(`+${(profitPct * 100).toFixed(1)}% max profit captured`);
+    }
+    if (thetaSmall) reasons.push("remaining theta yield is low");
+    if (gammaRising) reasons.push("gamma is accelerating");
+    if (!thetaSmall && !gammaRising && dte <= CLOSE_WINNER_DTE_WINDOW_MAX) reasons.push("inside 21 DTE management window");
+
+    const suppressedReasons = [];
+    if (intentionalEarningsLock) suppressedReasons.push("intentional earnings hold active");
+    if (underStress) suppressedReasons.push("position currently under stress");
+    if (CLOSE_WINNER_DISABLE_IN_AGGRESSIVE && riskModeNormalized === "AGGRESSIVE") {
+      suppressedReasons.push("disabled in aggressive mode");
+    }
+    if (snoozedActive) suppressedReasons.push(`snoozed until ${snoozedUntil}`);
+    if (ignoreThisCycle) suppressedReasons.push("ignored for current cycle");
+
+    let status = rawStatus;
+    if (suppressedReasons.length) status = "NONE";
+
+    const profitScore = Number.isFinite(profitPct)
+      ? clamp((profitPct - CLOSE_WINNER_PROFIT_MIN) / 0.3, 0, 1)
+      : 0;
+    const thetaScore = clamp((CLOSE_WINNER_THETA_ROI_SMALL - thetaRoi) / CLOSE_WINNER_THETA_ROI_SMALL, 0, 1);
+    const gammaScore = clamp(
+      (gammaAccel - CLOSE_WINNER_GAMMA_ACCEL_THRESHOLD) / CLOSE_WINNER_GAMMA_ACCEL_THRESHOLD,
+      0,
+      1
+    );
+    const score = Math.round(100 * ((0.55 * profitScore) + (0.25 * thetaScore) + (0.2 * gammaScore)));
+
+    const nextSteps =
+      status === "STRONG_CLOSE"
+        ? ["Close to harvest profits and free buying power", "Roll only if keeping the directional thesis"]
+        : status === "SUGGEST_CLOSE"
+          ? ["Consider closing winner to reduce tail risk", "Optional: roll to next cycle if still desired"]
+          : status === "INFO"
+            ? ["Monitor for theta decay slowdown or gamma acceleration"]
+            : [];
+
+    const signal = {
+      position_key: positionKey,
+      symbol,
+      strategy,
+      status,
+      raw_status: rawStatus,
+      severity: closeWinnerSeverity(status),
+      score,
+      dte,
+      bpr_usd: Number(bpr.toFixed(2)),
+      short_delta_abs: Number(maxShortDelta.toFixed(3)),
+      touch_probability: Number(touch.toFixed(3)),
+      position_delta: Number(sideDirectionalDelta.toFixed(2)),
+      theta_per_day: Number(thetaPerDay.toFixed(2)),
+      theta_roi: Number(thetaRoi.toFixed(6)),
+      theta_pct_credit: Number(thetaAsPctCredit.toFixed(6)),
+      gamma_abs: Number(gammaAbs.toFixed(6)),
+      gamma_accel: Number(gammaAccel.toFixed(6)),
+      gamma_trend: Number(gammaTrend.toFixed(6)),
+      max_profit_usd: Number(maxProfitUsd.toFixed(2)),
+      current_pnl_usd: Number(currentPnlUsd.toFixed(2)),
+      profit_pct: Number.isFinite(profitPct) ? Number(profitPct.toFixed(4)) : null,
+      reasons,
+      next_steps: nextSteps,
+      has_earnings_before_expiry: hasEarningsBeforeExpiry,
+      days_to_earnings: Number.isFinite(minDaysToEarnings) ? Number(minDaysToEarnings.toFixed(2)) : null,
+      intentional_earnings_hold: intentionalEarningsLock,
+      suppressed: status === "NONE" && rawStatus !== "NONE",
+      suppressed_reasons: suppressedReasons,
+      snoozed_until: snoozedUntil,
+      ignore_cycle_key: controls?.ignore_cycle_key || null,
+      email_eligible: closeWinnerEmailEligibleStatus(status),
+      notify_score_jump_threshold: CLOSE_WINNER_NOTIFY_SCORE_JUMP,
+      last_notified_at: prior?.last_notified_at || null,
+      last_evaluated_at: nowIso,
+    };
+
+    state.close_winner_memory[positionKey] = {
+      ...prior,
+      symbol,
+      strategy,
+      dte,
+      gamma_abs: signal.gamma_abs,
+      gamma_accel: signal.gamma_accel,
+      theta_roi: signal.theta_roi,
+      profit_pct: signal.profit_pct,
+      score: signal.score,
+      status: signal.status,
+      raw_status: signal.raw_status,
+      last_notified_at: prior?.last_notified_at || null,
+      last_evaluated_at: nowIso,
+      snoozed_until: snoozedUntil,
+      ignore_cycle_key: controls?.ignore_cycle_key || null,
+    };
+
+    output.set(positionKey, signal);
+    if (status !== "NONE") {
+      summaries.push({
+        position_key: positionKey,
+        symbol,
+        strategy,
+        dte,
+        status,
+        severity: signal.severity,
+        score: signal.score,
+        profit_pct: signal.profit_pct,
+        theta_roi: signal.theta_roi,
+        gamma_accel: signal.gamma_accel,
+        reasons: signal.reasons,
+        next_steps: signal.next_steps,
+      });
+    }
+  }
+
+  for (const key of Object.keys(state.close_winner_memory)) {
+    if (!output.has(key) && !groups.has(key)) {
+      delete state.close_winner_memory[key];
+    }
+  }
+
+  return {
+    by_position_key: output,
+    summaries: summaries.sort((a, b) => {
+      const sr = closeWinnerStatusRank(b.status) - closeWinnerStatusRank(a.status);
+      if (sr !== 0) return sr;
+      if (b.score !== a.score) return b.score - a.score;
+      return String(a.symbol || "").localeCompare(String(b.symbol || ""));
+    }),
+  };
 }
 
 function previousOpenPositionsRiskScore(state, todayKey) {
@@ -1097,11 +1419,27 @@ function readEngineState() {
   const engineStatePath = getEngineStatePath();
   try {
     if (!fs.existsSync(engineStatePath)) {
-      return { peak_net_liq: 0, daily: {}, alert_memory: {}, signal_memory: {}, hysteresis: {} };
+      return {
+        peak_net_liq: 0,
+        daily: {},
+        alert_memory: {},
+        signal_memory: {},
+        hysteresis: {},
+        close_winner_memory: {},
+        close_winner_controls: {},
+      };
     }
     const raw = JSON.parse(fs.readFileSync(engineStatePath, "utf-8"));
     if (!raw || typeof raw !== "object") {
-      return { peak_net_liq: 0, daily: {}, alert_memory: {}, signal_memory: {}, hysteresis: {} };
+      return {
+        peak_net_liq: 0,
+        daily: {},
+        alert_memory: {},
+        signal_memory: {},
+        hysteresis: {},
+        close_winner_memory: {},
+        close_winner_controls: {},
+      };
     }
     return {
       peak_net_liq: asNumber(raw.peak_net_liq, 0),
@@ -1109,9 +1447,25 @@ function readEngineState() {
       alert_memory: raw.alert_memory && typeof raw.alert_memory === "object" ? raw.alert_memory : {},
       signal_memory: raw.signal_memory && typeof raw.signal_memory === "object" ? raw.signal_memory : {},
       hysteresis: raw.hysteresis && typeof raw.hysteresis === "object" ? raw.hysteresis : {},
+      close_winner_memory:
+        raw.close_winner_memory && typeof raw.close_winner_memory === "object"
+          ? raw.close_winner_memory
+          : {},
+      close_winner_controls:
+        raw.close_winner_controls && typeof raw.close_winner_controls === "object"
+          ? raw.close_winner_controls
+          : {},
     };
   } catch {
-    return { peak_net_liq: 0, daily: {}, alert_memory: {}, signal_memory: {}, hysteresis: {} };
+    return {
+      peak_net_liq: 0,
+      daily: {},
+      alert_memory: {},
+      signal_memory: {},
+      hysteresis: {},
+      close_winner_memory: {},
+      close_winner_controls: {},
+    };
   }
 }
 
@@ -1763,6 +2117,9 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
       symbol,
       strategy,
       bpr,
+      average_open_price: asNumber(raw["average-open-price"] ?? raw.average_open_price, NaN),
+      mark_price: asNumber(raw["mark-price"] ?? raw.mark_price ?? raw["last-price"], NaN),
+      multiplier: asNumber(raw.multiplier, 100),
       delta: asNumber(deltaExposure, 0),
       theta: asNumber(thetaExposure, 0),
       gamma: asNumber(gammaExposure, 0),
@@ -1777,11 +2134,15 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
       option_type: contractMeta?.option_type || null,
       strike: Number.isFinite(contractMeta?.strike) ? Number(contractMeta.strike.toFixed(3)) : null,
       live_underlying_price: firstFiniteNumber(raw.live_underlying_price, raw["live-underlying-price"]),
+      days_to_earnings: asNumber(metrics.days_to_earnings, NaN),
+      has_earnings_before_expiry: Boolean(metrics.has_earnings_before_expiry),
+      is_earnings_intentional: Boolean(metrics.is_earnings_intentional),
       ivx5d_ch_pct: firstFiniteNumber(
         raw.ivx_5d_change_pct,
         raw["ivx-5d-change-pct"],
         raw["implied-volatility-index-5-day-change"]
       ),
+      touch_probability: touchProb,
       short_strike_breached: Boolean(raw.short_strike_breached ?? raw["short-strike-breached"] ?? false),
       is_undefined_risk:
         strategy === "short_strangle" ||
@@ -1791,6 +2152,7 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
       is_single_name: !["SPY", "QQQ", "IWM", "DIA", "XSP", "SPX", "NDX", "RUT", "VIX"].includes(symbol),
       tech_bucket: TECH_SYMBOLS.has(symbol),
       items: filteredItems,
+      close_winner_signal: null,
       view: {
         position_id: pid,
         structure: strategy,
@@ -1819,10 +2181,41 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
           raw["implied-volatility-index-5-day-change"]
         ),
         profit_pct_of_max_profit: metrics.profit_pct_of_max_profit === null ? null : Number(metrics.profit_pct_of_max_profit.toFixed(3)),
+        close_winner_signal: null,
         items: filteredItems,
       },
     };
   });
+
+  const totalBpr = mapped.reduce((sum, row) => sum + asNumber(row.bpr, 0), 0);
+  const bprUsed =
+    firstFiniteNumber(
+      usedDerivativeBpr,
+      Number.isFinite(buyingPowerRaw) ? Math.max(0, netLiq - buyingPowerRaw) : null,
+      totalBpr,
+      0
+    ) ?? 0;
+  const netDelta = mapped.reduce((sum, row) => sum + asNumber(row.delta, 0), 0);
+  const netTheta = mapped.reduce((sum, row) => sum + asNumber(row.theta, 0), 0);
+  const dynamicLimits = computeDynamicLimits({
+    netLiq,
+    bprUsed,
+    bprUsedPct: netLiq > 0 ? bprUsed / netLiq : 0,
+    netTheta,
+    mapped,
+  });
+  const closeWinnerSignals = computeCloseWinnerSignals({
+    mapped,
+    state,
+    now,
+    cycleKey,
+    riskMode: dynamicLimits.risk_mode,
+  });
+  for (const row of mapped) {
+    const signal = closeWinnerSignals.by_position_key.get(closeWinnerGroupKey(row)) || null;
+    row.close_winner_signal = signal;
+    row.view.close_winner_signal = signal;
+  }
 
   const tickerMap = new Map();
   for (const row of mapped) {
@@ -1956,16 +2349,6 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
     });
   }
 
-  const totalBpr = tickers.reduce((s, t) => s + t.ticker_bpr_usd, 0);
-  const bprUsed =
-    firstFiniteNumber(
-      usedDerivativeBpr,
-      Number.isFinite(buyingPowerRaw) ? Math.max(0, netLiq - buyingPowerRaw) : null,
-      totalBpr,
-      0
-    ) ?? 0;
-  const netDelta = mapped.reduce((s, r) => s + asNumber(r.delta, 0), 0);
-  const netTheta = mapped.reduce((s, r) => s + asNumber(r.theta, 0), 0);
   const techBpr = mapped.filter((r) => r.tech_bucket).reduce((s, r) => s + r.bpr, 0);
   const maxBucketBprPct = totalBpr > 0 ? Math.max(techBpr / totalBpr, 0) : 0;
   const techBprPct = totalBpr > 0 ? techBpr / totalBpr : 0;
@@ -1985,13 +2368,6 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
     delta_change_1d: deltaChangeDay,
     has_any_act_now_ticker: tickers.some((t) => t.status === "RED"),
   };
-  const dynamicLimits = computeDynamicLimits({
-    netLiq,
-    bprUsed,
-    bprUsedPct: portfolioMetrics.bpr_used_pct_netliq,
-    netTheta,
-    mapped,
-  });
 
   const portfolioRiskItems = [];
   for (const rule of rulesByScope("portfolio")) {
@@ -2040,6 +2416,11 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
     open_positions_sustained_breach: openPositionsRisk.sustained_breach,
     open_positions_top_drivers: openPositionsRisk.actionable_drivers,
     open_positions_debug: openPositionsRisk.debug,
+    close_winner_actionable_count: closeWinnerSignals.summaries.filter(
+      (row) => row.status === "SUGGEST_CLOSE" || row.status === "STRONG_CLOSE"
+    ).length,
+    close_winner_strong_count: closeWinnerSignals.summaries.filter((row) => row.status === "STRONG_CLOSE").length,
+    close_winner_info_count: closeWinnerSignals.summaries.filter((row) => row.status === "INFO").length,
   };
 
   let healthScore = healthScoreFromOpenPositionsRisk({
@@ -2238,6 +2619,24 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
   });
 
   const portfolioDriver = primaryDriver(dedupedRiskForStatus);
+  const closeWinnerSummaryRows = closeWinnerSignals.summaries;
+  const closeWinnerActionableRows = closeWinnerSummaryRows.filter(
+    (row) => row.status === "SUGGEST_CLOSE" || row.status === "STRONG_CLOSE"
+  );
+  const closeWinnerStrongRows = closeWinnerSummaryRows.filter((row) => row.status === "STRONG_CLOSE");
+  const closeWinnerInfoRows = closeWinnerSummaryRows.filter((row) => row.status === "INFO");
+  const closeWinnerSnapshot = {};
+  for (const row of closeWinnerSummaryRows) {
+    closeWinnerSnapshot[row.position_key] = {
+      symbol: row.symbol,
+      status: row.status,
+      score: row.score,
+      profit_pct: row.profit_pct,
+      theta_roi: row.theta_roi,
+      gamma_accel: row.gamma_accel,
+      dte: row.dte,
+    };
+  }
 
   state.peak_net_liq = peakNetLiq;
   state.daily = state.daily || {};
@@ -2250,6 +2649,7 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
     open_positions_state: openPositionsState,
     open_positions_action_queue_count: actionQueueCount,
     portfolio_confidence: portfolioConfidence,
+    close_winner: closeWinnerSnapshot,
   };
   state.open_positions_risk_ema = openPositionsRisk.risk_ema;
   writeEngineState(state);
@@ -2307,6 +2707,13 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
       priority_queue: priorityQueue,
       alerts: defaultAlerts.sort(compareRuleItems),
       maintenance_queue: maintenanceItemsAll,
+      close_winner: {
+        updated_at: now.toISOString(),
+        actionable_count: closeWinnerActionableRows.length,
+        strong_count: closeWinnerStrongRows.length,
+        info_count: closeWinnerInfoRows.length,
+        items: closeWinnerSummaryRows,
+      },
       watch_items: riskItemsAll.filter((i) => ["LOW", "INFO"].includes(String(i.severity_tier || "").toUpperCase())),
       metrics: {
         ...scoringMetrics,
@@ -2334,4 +2741,66 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
 
 export function getRulesetSha() {
   return RULESET_SHA;
+}
+
+export function setCloseWinnerControl({
+  positionKey,
+  action = "snooze_24h",
+  now = new Date(),
+  cycleKey = "",
+}) {
+  const key = String(positionKey || "").trim();
+  if (!key) {
+    return { ok: false, error: "positionKey is required" };
+  }
+  const state = readEngineState();
+  state.close_winner_controls = state.close_winner_controls && typeof state.close_winner_controls === "object"
+    ? state.close_winner_controls
+    : {};
+  const current = state.close_winner_controls[key] || {};
+  const actionKey = String(action || "").toLowerCase();
+  if (actionKey === "clear") {
+    delete state.close_winner_controls[key];
+  } else if (actionKey === "ignore_cycle") {
+    state.close_winner_controls[key] = {
+      ...current,
+      ignore_cycle_key: String(cycleKey || ""),
+      updated_at: now.toISOString(),
+    };
+  } else {
+    const snoozedUntil = new Date(now.getTime() + (CLOSE_WINNER_SNOOZE_HOURS * 60 * 60 * 1000)).toISOString();
+    state.close_winner_controls[key] = {
+      ...current,
+      snoozed_until: snoozedUntil,
+      updated_at: now.toISOString(),
+    };
+  }
+  writeEngineState(state);
+  return {
+    ok: true,
+    position_key: key,
+    control: state.close_winner_controls[key] || null,
+  };
+}
+
+export function markCloseWinnerNotified({
+  positionKey,
+  notifiedAt = new Date().toISOString(),
+  status = "",
+  score = null,
+}) {
+  const key = String(positionKey || "").trim();
+  if (!key) return { ok: false, error: "positionKey is required" };
+  const state = readEngineState();
+  state.close_winner_memory = state.close_winner_memory && typeof state.close_winner_memory === "object"
+    ? state.close_winner_memory
+    : {};
+  state.close_winner_memory[key] = {
+    ...(state.close_winner_memory[key] || {}),
+    last_notified_at: notifiedAt,
+    last_notified_status: String(status || "").toUpperCase(),
+    last_notified_score: Number.isFinite(Number(score)) ? Number(score) : null,
+  };
+  writeEngineState(state);
+  return { ok: true };
 }
