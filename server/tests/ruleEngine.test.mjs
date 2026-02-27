@@ -333,7 +333,7 @@ const baseBalances = { equity: 50000, 'buying-power': 35000 };
   assert.equal(row.grade, "EFFICIENT");
 }
 
-// 19) Capital efficiency: low theta/BPR + low touch + DTE 45 => DEAD_CAPITAL
+// 19) Capital efficiency: low score bucket maps to HIGH_RISK_LOW_REWARD
 {
   const report = run({
     balances: baseBalances,
@@ -351,7 +351,7 @@ const baseBalances = { equity: 50000, 'buying-power': 35000 };
   });
   const row = capitalEfficiencyForSymbol(report, "MSFT");
   assert.ok(row);
-  assert.equal(row.grade, "DEAD_CAPITAL");
+  assert.equal(row.grade, "HIGH_RISK_LOW_REWARD");
 }
 
 // 20) Capital efficiency: low theta/BPR + touch 60% + DTE 7 + high gamma => HIGH_RISK_LOW_REWARD

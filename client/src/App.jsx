@@ -360,19 +360,32 @@ function closeWinnerBadgeCopy(status) {
   return "";
 }
 
-function capitalEfficiencyGradeLabel(grade) {
-  const normalized = String(grade || "NEUTRAL").toUpperCase();
-  if (normalized === "EFFICIENT") return "Efficient";
-  if (normalized === "DEAD_CAPITAL") return "Dead capital";
-  if (normalized === "HIGH_RISK_LOW_REWARD") return "High risk / low reward";
-  return "Neutral";
+function capitalEfficiencyNormalizeTier(value, fallbackGrade = null) {
+  const explicitTier = String(value || "").toUpperCase();
+  if (["ELITE", "EFFICIENT", "OK", "DEAD_CAPITAL", "HIGH_RISK_LOW_REWARD"].includes(explicitTier)) {
+    return explicitTier;
+  }
+  const normalizedGrade = String(fallbackGrade || "").toUpperCase();
+  if (normalizedGrade === "EFFICIENT") return "EFFICIENT";
+  if (normalizedGrade === "DEAD_CAPITAL") return "DEAD_CAPITAL";
+  if (normalizedGrade === "HIGH_RISK_LOW_REWARD") return "HIGH_RISK_LOW_REWARD";
+  return "OK";
 }
 
-function capitalEfficiencyGradeTone(grade) {
-  const normalized = String(grade || "NEUTRAL").toUpperCase();
-  if (normalized === "EFFICIENT") return "good";
-  if (normalized === "DEAD_CAPITAL") return "dead";
-  if (normalized === "HIGH_RISK_LOW_REWARD") return "bad";
+function capitalEfficiencyGradeLabel(value, fallbackGrade = null) {
+  const tier = capitalEfficiencyNormalizeTier(value, fallbackGrade);
+  if (tier === "ELITE") return "Elite";
+  if (tier === "EFFICIENT") return "Efficient";
+  if (tier === "DEAD_CAPITAL") return "Dead capital";
+  if (tier === "HIGH_RISK_LOW_REWARD") return "High risk / low reward";
+  return "OK";
+}
+
+function capitalEfficiencyGradeTone(value, fallbackGrade = null) {
+  const tier = capitalEfficiencyNormalizeTier(value, fallbackGrade);
+  if (tier === "ELITE" || tier === "EFFICIENT") return "good";
+  if (tier === "DEAD_CAPITAL") return "dead";
+  if (tier === "HIGH_RISK_LOW_REWARD") return "bad";
   return "neutral";
 }
 
@@ -1397,32 +1410,33 @@ export default function App() {
     const neutral = [];
     const problems = [];
     capitalEfficiencyRows.forEach((row) => {
-      const grade = String(row?.grade || "").toUpperCase();
-      if (grade === "EFFICIENT") efficient.push(row);
-      else if (grade === "NEUTRAL") neutral.push(row);
-      else problems.push(row);
+      const tier = capitalEfficiencyNormalizeTier(row?.efficiencyTier, row?.grade);
+      if (tier === "ELITE" || tier === "EFFICIENT") efficient.push(row);
+      else if (tier === "DEAD_CAPITAL" || tier === "HIGH_RISK_LOW_REWARD") problems.push(row);
+      else neutral.push(row);
     });
     return { efficient, neutral, problems };
   }, [capitalEfficiencyRows]);
   const renderCapitalEfficiencyRow = useCallback((row) => {
     const score = toFinite(row?.efficiencyScore) ?? toFinite(row?.riskAdjThetaScore);
+    const tier = capitalEfficiencyNormalizeTier(row?.efficiencyTier, row?.grade);
     const heatMeta = capitalEfficiencyHeatMeta(score);
     const heatOpacity = capitalEfficiencyHeatOpacity(score);
     const touchValue = toFinite(row?.touchPct);
     const gammaRisk = toFinite(row?.riskBreakdown?.gammaRisk);
     const dteValue = toFinite(row?.dte);
-    const isStrongBadge = score !== null && score >= 80;
-    const isRiskBadge = score !== null && score <= 35;
-    const showGradeBadge = isStrongBadge || isRiskBadge;
-    const thetaPctDisplay = toFinite(row?.thetaROBP_display_pct) ?? toFinite(row?.thetaROBP_pct);
-    const thetaPctLabel = thetaPctDisplay === null ? "—" : `${thetaPctDisplay.toFixed(2)}%/day`;
+    const showGradeBadge = ["ELITE", "DEAD_CAPITAL", "HIGH_RISK_LOW_REWARD"].includes(tier);
+    const thetaPctRaw = toFinite(row?.thetaROBP_pct);
+    const thetaDisplayCap = toFinite(capitalEfficiencySummary?.thetaROBPDisplayCapPct) ?? 1;
+    const thetaPctDisplay = thetaPctRaw === null ? null : Math.min(thetaPctRaw, thetaDisplayCap);
+    const thetaPctLabel = thetaPctDisplay === null ? "—" : `${thetaPctRaw !== null && thetaPctRaw > thetaDisplayCap ? "~" : ""}${thetaPctDisplay.toFixed(2)}%/day`;
     const thetaTooltip = row?.inScope
       ? `Theta ${fmtSigned(row?.thetaPerDay, 2)}/day on ${fmtUsd(row?.bpr)} BPR`
       : `Excluded: BPR below $${toFinite(capitalEfficiencySummary?.minBprForRatio) ?? 50}`;
     return (
       <details
         key={`cap-eff-${row.position_key}`}
-        className={`capital-efficiency-row tone-${capitalEfficiencyGradeTone(row.grade)} heat-${heatMeta.bucket}`}
+        className={`capital-efficiency-row tone-${capitalEfficiencyGradeTone(tier)} heat-${heatMeta.bucket}`}
         style={{ "--heat-opacity": heatOpacity }}
       >
         <summary>
@@ -1431,10 +1445,12 @@ export default function App() {
             <span className="metric-helper">{formatStrategyLabel(row.strategyType)} • {dteValue === null ? "DTE N/A" : `${Math.round(dteValue)} DTE`}</span>
           </div>
           <div className="capital-efficiency-row-metrics">
+            <span title={thetaTooltip}>Theta/day {fmtSigned(row?.thetaPerDay, 1)}</span>
+            <span>BPR {toFinite(row?.bpr) !== null && toFinite(row?.bpr) >= 50 ? fmtUsd(row?.bpr) : "—"}</span>
             <span title={thetaTooltip}>Theta/BPR {thetaPctLabel}</span>
             <span>Score {score === null ? "N/A" : Math.round(score)}</span>
             {showGradeBadge ? (
-              <span className={`capital-efficiency-grade ${capitalEfficiencyGradeTone(row.grade)}`}>{capitalEfficiencyGradeLabel(row.grade)}</span>
+              <span className={`capital-efficiency-grade ${capitalEfficiencyGradeTone(tier)}`}>{capitalEfficiencyGradeLabel(tier)}</span>
             ) : null}
           </div>
         </summary>
@@ -1470,7 +1486,7 @@ export default function App() {
         </div>
       </details>
     );
-  }, [capitalEfficiencySummary?.minBprForRatio]);
+  }, [capitalEfficiencySummary?.minBprForRatio, capitalEfficiencySummary?.thetaROBPDisplayCapPct]);
   const checklistBuckets = useMemo(() => {
     const severityRank = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3, INFO: 4 };
     const rows = [
@@ -2690,9 +2706,15 @@ export default function App() {
                     : `${toFinite(capitalEfficiencySummary.thetaROBP_display_pct).toFixed(2)}%/day`}
                   {capitalEfficiencySummary?.thetaROBP_scale_warning ? " ⚠" : ""}
                 </span>
+                <span>
+                  Weighted Score: {toFinite(capitalEfficiencySummary?.weightedRiskAdjScore) === null
+                    ? "N/A"
+                    : `${toFinite(capitalEfficiencySummary.weightedRiskAdjScore).toFixed(0)}/100`}
+                </span>
                 <span>% Efficient capital: {toFinite(capitalEfficiencySummary?.efficientCapitalPct) === null ? "N/A" : fmtPct(toFinite(capitalEfficiencySummary.efficientCapitalPct), { digits: 1 })}</span>
                 <span>Dead capital: {fmtUsd(capitalEfficiencySummary?.deadCapitalBpr)}</span>
                 <span>High risk / low reward: {fmtUsd(capitalEfficiencySummary?.highRiskLowRewardBpr)}</span>
+                <span>Total BPR: {fmtUsd(capitalEfficiencySummary?.totalBpr)}</span>
               </div>
 
               {!capitalEfficiencyAllRows.length ? (
@@ -2703,7 +2725,7 @@ export default function App() {
 
               {capitalEfficiencyBuckets.efficient.length ? (
                 <div className="capital-efficiency-bucket">
-                  <h3>Efficient</h3>
+                  <h3>Efficient (Score 60+)</h3>
                   <div className="capital-efficiency-list">
                     {capitalEfficiencyBuckets.efficient.map((row) => renderCapitalEfficiencyRow(row))}
                   </div>
@@ -2712,7 +2734,7 @@ export default function App() {
 
               {(showAllEfficiencyPositions || !capitalEfficiencyHasNonNeutral) && capitalEfficiencyBuckets.neutral.length ? (
                 <div className="capital-efficiency-bucket">
-                  <h3>Neutral</h3>
+                  <h3>OK (Score 40-59)</h3>
                   <div className="capital-efficiency-list">
                     {capitalEfficiencyBuckets.neutral.map((row) => renderCapitalEfficiencyRow(row))}
                   </div>
@@ -2721,7 +2743,7 @@ export default function App() {
 
               {capitalEfficiencyBuckets.problems.length ? (
                 <div className="capital-efficiency-bucket">
-                  <h3>Dead capital + High risk / low reward</h3>
+                  <h3>Dead capital + High risk / low reward (Score &lt; 40)</h3>
                   <div className="capital-efficiency-list">
                     {capitalEfficiencyBuckets.problems.map((row) => renderCapitalEfficiencyRow(row))}
                   </div>

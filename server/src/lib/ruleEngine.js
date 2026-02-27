@@ -276,6 +276,16 @@ function capitalEfficiencyGradeRank(grade) {
   return 3;
 }
 
+function capitalEfficiencyTierFromScore(scoreRaw) {
+  const score = asNumber(scoreRaw, NaN);
+  if (!Number.isFinite(score)) return "OK";
+  if (score >= 80) return "ELITE";
+  if (score >= 60) return "EFFICIENT";
+  if (score >= 40) return "OK";
+  if (score >= 25) return "DEAD_CAPITAL";
+  return "HIGH_RISK_LOW_REWARD";
+}
+
 function createEmptyEngineState() {
   return {
     peak_net_liq: 0,
@@ -927,14 +937,6 @@ function computeCapitalEfficiency({ mapped, totalBpr }) {
       normHigh = p80;
     }
   }
-  const thetaMedian = capitalEfficiencyPercentile(
-    baseRows
-      .filter((row) => row.in_scope)
-      .map((row) => row.thetaROBP)
-      .filter((value) => Number.isFinite(value)),
-    0.5
-  ) || 0;
-
   const byPositionKey = new Map();
   const positions = [];
 
@@ -946,25 +948,10 @@ function computeCapitalEfficiency({ mapped, totalBpr }) {
     const riskAdjThetaScore = row.in_scope
       ? Math.round(carryScore * (1 - CAPITAL_EFFICIENCY_RISK_PENALTY_FACTOR * row.riskPenalty))
       : null;
-    const riskStressed = row.touch_pct >= CAPITAL_EFFICIENCY_TOUCH_STRESS_GATE_PCT;
-
-    const isEfficient =
-      row.in_scope &&
-      (row.thetaROBP >= CAPITAL_EFFICIENCY_EFFICIENT_THETA_ROBP && row.riskPenalty < CAPITAL_EFFICIENCY_DEAD_RISK_MAX) ||
-      (row.in_scope && riskAdjThetaScore >= CAPITAL_EFFICIENCY_EFFICIENT_SCORE_MIN);
-    const isHighRiskLowReward =
-      row.in_scope && (
-        (row.thetaROBP < CAPITAL_EFFICIENCY_HIGH_RISK_LOW_REWARD_THETA_ROBP && row.riskPenalty >= CAPITAL_EFFICIENCY_HIGH_RISK_MIN) ||
-        (riskAdjThetaScore <= CAPITAL_EFFICIENCY_HIGH_RISK_SCORE_MAX && row.touch_pct >= CAPITAL_EFFICIENCY_TOUCH_RISK_MIN_PCT) ||
-        (row.dte <= CAPITAL_EFFICIENCY_DTE_HIGH_RISK && row.thetaROBP < thetaMedian)
-      );
-    const isDeadCapital =
-      row.in_scope &&
-      row.thetaROBP < CAPITAL_EFFICIENCY_DEAD_THETA_ROBP &&
-      row.riskPenalty < CAPITAL_EFFICIENCY_DEAD_RISK_MAX &&
-      row.touch_pct < CAPITAL_EFFICIENCY_TOUCH_DEAD_MAX_PCT &&
-      row.dte > CAPITAL_EFFICIENCY_DTE_RISK_WINDOW &&
-      !riskStressed;
+    const efficiencyTier = row.in_scope ? capitalEfficiencyTierFromScore(riskAdjThetaScore) : "OK";
+    const isEfficient = efficiencyTier === "ELITE" || efficiencyTier === "EFFICIENT";
+    const isHighRiskLowReward = efficiencyTier === "HIGH_RISK_LOW_REWARD";
+    const isDeadCapital = efficiencyTier === "DEAD_CAPITAL";
 
     let grade = "NEUTRAL";
     if (isEfficient) grade = "EFFICIENT";
@@ -978,24 +965,24 @@ function computeCapitalEfficiency({ mapped, totalBpr }) {
     if (row.touch_pct >= CAPITAL_EFFICIENCY_TOUCH_RISK_MIN_PCT) drivers.push("HIGH_TOUCH");
     if (row.dte <= CAPITAL_EFFICIENCY_DTE_HIGH_RISK) drivers.push("LOW_DTE");
     if (row.gammaRisk >= 0.6) drivers.push("HIGH_GAMMA");
-    if (grade === "EFFICIENT") drivers.push("STRONG_CARRY");
+    if (isEfficient) drivers.push("STRONG_CARRY");
     if (row.thetaROBP_scale_warning) drivers.push("THETA_SCALING_WARNING");
 
     const explain =
       !row.in_scope
         ? `BPR below $${CAPITAL_EFFICIENCY_MIN_BPR_FOR_RATIO}; excluded from efficiency ratio rollups.`
-        : grade === "EFFICIENT"
+        : isEfficient
         ? "High theta carry relative to buying power with controlled risk."
-        : grade === "DEAD_CAPITAL"
+        : isDeadCapital
           ? "Low theta carry for deployed buying power while risk remains low."
-          : grade === "HIGH_RISK_LOW_REWARD"
+          : isHighRiskLowReward
             ? "Risk load is elevated relative to remaining carry."
             : "Carry and risk are balanced; monitor.";
 
     const nextSteps =
-      grade === "DEAD_CAPITAL"
+      isDeadCapital
         ? ["Consider redeploying capital: close or roll to higher IVR / better theta."]
-        : grade === "HIGH_RISK_LOW_REWARD"
+        : isHighRiskLowReward
           ? ["Reduce risk or take profit: gamma/touch high vs carry."]
           : [];
 
@@ -1018,6 +1005,7 @@ function computeCapitalEfficiency({ mapped, totalBpr }) {
       riskPenalty: Number(row.riskPenalty.toFixed(4)),
       riskAdjThetaScore,
       efficiencyScore: riskAdjThetaScore,
+      efficiencyTier,
       grade,
       drivers,
       explain,
@@ -1068,6 +1056,13 @@ function computeCapitalEfficiency({ mapped, totalBpr }) {
   const inScopePositions = positions.filter((row) => Boolean(row.inScope));
   const totalThetaPerDay = inScopePositions.reduce((sum, row) => sum + asNumber(row.thetaPerDay, 0), 0);
   const totalBprInScope = inScopePositions.reduce((sum, row) => sum + asNumber(row.bpr, 0), 0);
+  const weightedRiskAdjScore =
+    totalBprInScope > 0
+      ? inScopePositions.reduce(
+        (sum, row) => sum + (asNumber(row.efficiencyScore, 0) * asNumber(row.bpr, 0)),
+        0
+      ) / totalBprInScope
+      : null;
   const efficientCapitalBpr = positions
     .filter((row) => row.grade === "EFFICIENT")
     .reduce((sum, row) => sum + asNumber(row.bpr, 0), 0);
@@ -1090,6 +1085,7 @@ function computeCapitalEfficiency({ mapped, totalBpr }) {
       thetaROBP_scale_warning:
         totalBprInScope > 0 &&
         (100 * (totalThetaPerDay / totalBprInScope)) > CAPITAL_EFFICIENCY_THETA_ROBP_DISPLAY_CAP_PCT,
+      weightedRiskAdjScore: weightedRiskAdjScore === null ? null : Number(weightedRiskAdjScore.toFixed(2)),
       totalThetaPerDay: Number(totalThetaPerDay.toFixed(2)),
       totalBpr: Number(totalBprInScope.toFixed(2)),
       efficientCapitalBpr: Number(efficientCapitalBpr.toFixed(2)),
