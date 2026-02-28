@@ -1046,12 +1046,12 @@ function computeCapitalEfficiency({ mapped, totalBpr, netLiq }) {
 
     const nextSteps =
       isDeadCapital
-        ? ["Redeploy capital: close or roll this position to a higher-IV setup targeting at least 0.10% Theta/BPR per day."]
+        ? ["Redeploy capital: close or roll this position into a higher-IV setup targeting at least 0.10% Theta/BPR per day."]
         : isHighRiskLowReward
-          ? ["Reduce risk or take profit: gamma/touch high vs carry."]
+          ? ["Reduce risk or take profit: gamma/touch is high relative to remaining carry."]
           : isOkTier
             ? ["Monitor for now; if Theta/BPR stays below portfolio median for 2 sessions, roll 7–14 DTE to improve carry."]
-          : [];
+            : [];
 
     const signal = {
       position_key: row.position_key,
