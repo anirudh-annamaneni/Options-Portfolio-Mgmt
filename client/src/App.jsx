@@ -664,7 +664,6 @@ export default function App() {
   });
   const [smtpTesting, setSmtpTesting] = useState(false);
   const [harvestActionBusy, setHarvestActionBusy] = useState({});
-  const [showAllEfficiencyPositions, setShowAllEfficiencyPositions] = useState(false);
   const [capitalEfficiencySort, setCapitalEfficiencySort] = useState("best");
   const latestReportVersionRef = useRef(0);
   const latestBundleIdRef = useRef("");
@@ -1395,16 +1394,7 @@ export default function App() {
       };
     });
   }, [capitalEfficiencyData?.positions, capitalEfficiencySort]);
-  const capitalEfficiencyHasNonNeutral = useMemo(
-    () => capitalEfficiencyAllRows.some((row) => String(row?.grade || "").toUpperCase() !== "NEUTRAL"),
-    [capitalEfficiencyAllRows]
-  );
-  const capitalEfficiencyRows = useMemo(() => {
-    if (showAllEfficiencyPositions) return capitalEfficiencyAllRows;
-    const nonNeutralRows = capitalEfficiencyAllRows.filter((row) => String(row?.grade || "").toUpperCase() !== "NEUTRAL");
-    // If everything is neutral, still show rows so the module never disappears.
-    return nonNeutralRows.length ? nonNeutralRows : capitalEfficiencyAllRows;
-  }, [capitalEfficiencyAllRows, showAllEfficiencyPositions]);
+  const capitalEfficiencyRows = useMemo(() => capitalEfficiencyAllRows, [capitalEfficiencyAllRows]);
   const capitalEfficiencyBuckets = useMemo(() => {
     const efficient = [];
     const neutral = [];
@@ -2674,14 +2664,6 @@ export default function App() {
                   <p className="metric-helper">How effectively each position converts buying power into theta.</p>
                 </div>
                 <div className="capital-efficiency-controls">
-                  <label className="ideas-explain-toggle">
-                    <input
-                      type="checkbox"
-                      checked={showAllEfficiencyPositions}
-                      onChange={(event) => setShowAllEfficiencyPositions(event.target.checked)}
-                    />
-                    Show all positions
-                  </label>
                   <select
                     className="ideas-select"
                     value={capitalEfficiencySort}
@@ -2735,7 +2717,7 @@ export default function App() {
                 </div>
               ) : null}
 
-              {(showAllEfficiencyPositions || !capitalEfficiencyHasNonNeutral) && capitalEfficiencyBuckets.neutral.length ? (
+              {capitalEfficiencyBuckets.neutral.length ? (
                 <div className="capital-efficiency-bucket">
                   <h3>OK (Score 40-59)</h3>
                   <div className="capital-efficiency-list">
