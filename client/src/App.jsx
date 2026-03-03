@@ -670,7 +670,7 @@ export default function App() {
     status: "FAIL",
     last_error: "",
     last_checked_at: null,
-    recipient: null,
+    recipient: "anirudh.annamaneni1@gmail.com",
   });
   const [smtpTesting, setSmtpTesting] = useState(false);
   const [harvestActionBusy, setHarvestActionBusy] = useState({});
@@ -741,7 +741,7 @@ export default function App() {
         status: String(json?.status || "FAIL").toUpperCase(),
         last_error: String(json?.last_error || ""),
         last_checked_at: json?.last_checked_at || null,
-        recipient: json?.recipient || null,
+        recipient: json?.recipient || "anirudh.annamaneni1@gmail.com",
       });
     } catch (err) {
       setSmtpHealth((prev) => ({
@@ -758,7 +758,7 @@ export default function App() {
       const resp = await fetch(`${API_BASE}/api/alerts/email/test`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({}),
+        body: JSON.stringify({ to: "anirudh.annamaneni1@gmail.com" }),
       });
       if (!resp.ok) throw new Error(`Request failed (${resp.status})`);
       const json = await resp.json();
@@ -766,7 +766,7 @@ export default function App() {
         status: String(json?.status || "FAIL").toUpperCase(),
         last_error: String(json?.last_error || ""),
         last_checked_at: json?.last_checked_at || null,
-        recipient: json?.recipient || null,
+        recipient: json?.recipient || "anirudh.annamaneni1@gmail.com",
       });
       if (!json?.ok) {
         setError(String(json?.message || json?.last_error || "SMTP test failed"));
@@ -1825,7 +1825,7 @@ export default function App() {
           className="link-button debug-link"
           onClick={runSmtpTest}
           disabled={smtpTesting}
-          title={`Send SMTP test email to ${smtpHealth.recipient || "configured recipient"}`}
+          title={`Send SMTP test email to ${smtpHealth.recipient || "anirudh.annamaneni1@gmail.com"}`}
         >
           {smtpTesting ? "Testing SMTP..." : "Test SMTP Email"}
         </button>
