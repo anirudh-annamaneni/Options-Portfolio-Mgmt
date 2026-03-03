@@ -23,7 +23,7 @@ const sampleReport = JSON.parse(
 
 const app = express();
 const port = Number(process.env.PORT || 8787);
-const host = process.env.HOST || "127.0.0.1";
+const host = process.env.HOST || "0.0.0.0";
 
 app.use(cors());
 app.use(express.json());
@@ -50,8 +50,6 @@ const RULESET_SHA = getRulesetSha();
 const QUOTE_STALE_SEC = Number(process.env.QUOTE_STALE_SEC || 30);
 const GREEKS_STALE_MIN = Number(process.env.GREEKS_STALE_MIN || 5);
 const ORDERS_STALE_SEC = Number(process.env.ORDERS_STALE_SEC || 20);
-const DEFAULT_ALERT_EMAIL = "anirudh.annamaneni1@gmail.com";
-const DEFAULT_ALERT_EMAIL_APP_PASSWORD = "zvvi lkcr tyzj mdms";
 const RED_EMAIL_COOLDOWN_MS = Math.max(60_000, Number(process.env.ALERT_EMAIL_RED_COOLDOWN_MS || 60 * 60 * 1000));
 const smtpStatusState = {
   last_ok: null,
@@ -106,16 +104,16 @@ function resolveSmtpSettings() {
     process.env.ALERT_EMAIL_SMTP_USERNAME ||
       process.env.SMTP_USERNAME ||
       process.env.SMTP_USER ||
-      DEFAULT_ALERT_EMAIL
+      ""
   ).trim();
   const password = String(
     process.env.ALERT_EMAIL_SMTP_PASSWORD ||
       process.env.SMTP_PASSWORD ||
       process.env.SMTP_PASS ||
-      DEFAULT_ALERT_EMAIL_APP_PASSWORD
+      ""
   ).trim();
-  const from = String(process.env.ALERT_EMAIL_FROM || username || DEFAULT_ALERT_EMAIL).trim();
-  const to = String(process.env.ALERT_EMAIL_TO || DEFAULT_ALERT_EMAIL).trim();
+  const from = String(process.env.ALERT_EMAIL_FROM || username || "").trim();
+  const to = String(process.env.ALERT_EMAIL_TO || "").trim();
   const enabled = toBoolean(process.env.ALERT_EMAIL_ENABLED, true);
   const configured = Boolean(enabled && host && Number.isFinite(port) && port > 0 && username && password && to);
   return {

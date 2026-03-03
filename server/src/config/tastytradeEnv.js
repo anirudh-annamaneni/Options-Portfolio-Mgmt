@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import dotenv from "dotenv";
 
-const LEGACY_SHARED_ENV_PATH = "/Users/poojanarayanan/Documents/TastyTrade/.env";
+const LEGACY_SHARED_ENV_PATH = String(process.env.TT_LEGACY_SHARED_ENV_PATH || "").trim();
 
 const envState = {
   loaded: false,
@@ -74,7 +74,8 @@ export function loadTastytradeEnv({ silent = false } = {}) {
   const configuredPathRaw = String(process.env.TT_SOURCE_ENV_FILE || "").trim();
   const configuredPath = configuredPathRaw ? path.resolve(configuredPathRaw) : "";
   const defaultPath = path.resolve(process.cwd(), ".env");
-  const candidates = [configuredPath, defaultPath, LEGACY_SHARED_ENV_PATH].filter(Boolean);
+  const legacyPath = LEGACY_SHARED_ENV_PATH ? path.resolve(LEGACY_SHARED_ENV_PATH) : "";
+  const candidates = [configuredPath, defaultPath, legacyPath].filter(Boolean);
 
   const found = candidates.find((p) => fs.existsSync(p)) || null;
   if (found) {

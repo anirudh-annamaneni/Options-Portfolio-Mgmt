@@ -1,7 +1,14 @@
 node_modules
 .DS_Store
 .env
+.env.*
 server/.env
 client/dist
 server/tests/tmp_engine_state_*.json
 server/data/evaluations/
+server/data/*.json
+*.pem
+*.key
+*.crt
+*.p12
+!*.env.example

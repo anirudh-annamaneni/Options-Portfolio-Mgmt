@@ -15,21 +15,23 @@ React + Node dashboard for 45-DTE portfolio monitoring with your rule engine.
 - Adds watchlist/quote-alert workflow endpoints for monitor-set sync and alert promotion.
 
 ## Credentials
-The backend reads credentials from your existing repo file by default:
-- `/Users/poojanarayanan/Documents/TastyTrade/.env`
+Use environment variables or `.env` files that are **not committed** to Git.
 
-No credentials are printed in logs or hard-coded in this project.
+- Local: `server/.env` (see `server/.env.example`)
+- Frontend: `client/.env` (see `client/.env.example`)
+
+No secrets should be hard-coded in source.
 
 ## Run
 1. Backend:
    ```bash
-   cd /Users/poojanarayanan/Documents/GitHub/Options-Portfolio-Mgmt/server
+   cd server
    npm install
    npm run dev
    ```
 2. Frontend:
    ```bash
-   cd /Users/poojanarayanan/Documents/GitHub/Options-Portfolio-Mgmt/client
+   cd client
    npm install
    npm run dev
    ```
@@ -62,5 +64,8 @@ If you see fallback data, check these:
 
 The server now validates Tastytrade hosts at boot and fails fast if `TT_BASE_URL`/`TT_OAUTH_TOKEN_URL` are not API hosts.
 
+## Deployment
+- AWS Amplify + App Runner guide: `DEPLOY_AWS.md`
+
 ## Architecture diagram
-- PNG: `/Users/poojanarayanan/Documents/GitHub/Options-Portfolio-Mgmt/docs/architecture.png`
+- PNG: `docs/architecture.png`
