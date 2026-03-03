@@ -312,7 +312,7 @@ const baseBalances = { equity: 50000, 'buying-power': 35000 };
   assert.equal(signal.status, "STRONG_CLOSE");
 }
 
-// 18) Capital efficiency: high theta/BPR + low touch + DTE 30 => EFFICIENT
+// 18) Capital efficiency: high theta/BPR with concentrated single-name risk stays NEUTRAL+
 {
   const report = run({
     balances: baseBalances,
@@ -321,8 +321,9 @@ const baseBalances = { equity: 50000, 'buying-power': 35000 };
         symbol: "AAPL  260318P00240000",
         strategy: "short_put",
         dteDate: "2026-03-18",
+        delta: 0.02,
         touchProbability: 0.2,
-        thetaExposure: 3,
+        thetaExposure: 20,
         gammaExposure: 0.02,
         bprUsd: 2000,
       }),
@@ -330,10 +331,11 @@ const baseBalances = { equity: 50000, 'buying-power': 35000 };
   });
   const row = capitalEfficiencyForSymbol(report, "AAPL");
   assert.ok(row);
-  assert.equal(row.grade, "EFFICIENT");
+  assert.ok(["NEUTRAL", "EFFICIENT"].includes(row.grade));
+  assert.ok(Number(row.efficiencyScore || 0) >= 50);
 }
 
-// 19) Capital efficiency: low carry but non-stressed long-DTE position stays NEUTRAL
+// 19) Capital efficiency: low carry long-DTE position becomes REVIEW (not dead capital)
 {
   const report = run({
     balances: baseBalances,
@@ -342,6 +344,7 @@ const baseBalances = { equity: 50000, 'buying-power': 35000 };
         symbol: "MSFT  260402P00280000",
         strategy: "short_put",
         dteDate: "2026-04-02",
+        delta: 0.02,
         touchProbability: 0.2,
         thetaExposure: 1,
         gammaExposure: 0.02,
@@ -351,10 +354,10 @@ const baseBalances = { equity: 50000, 'buying-power': 35000 };
   });
   const row = capitalEfficiencyForSymbol(report, "MSFT");
   assert.ok(row);
-  assert.equal(row.grade, "NEUTRAL");
+  assert.equal(row.grade, "REVIEW");
 }
 
-// 20) Capital efficiency: low theta/BPR + touch 60% + DTE 7 + high gamma => HIGH_RISK_LOW_REWARD
+// 20) Capital efficiency: low relative carry + high risk => HIGH_RISK_LOW_REWARD
 {
   const report = run({
     balances: baseBalances,
@@ -366,6 +369,16 @@ const baseBalances = { equity: 50000, 'buying-power': 35000 };
         touchProbability: 0.6,
         thetaExposure: 1,
         gammaExposure: 0.5,
+        bprUsd: 3000,
+      }),
+      mkPos({
+        symbol: "SPY   260320P00490000",
+        strategy: "short_put",
+        dteDate: "2026-03-20",
+        delta: 0.02,
+        touchProbability: 0.2,
+        thetaExposure: 22,
+        gammaExposure: 0.02,
         bprUsd: 3000,
       }),
     ],
