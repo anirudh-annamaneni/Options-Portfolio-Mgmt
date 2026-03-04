@@ -1,7 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import StatusBadge from "./components/StatusBadge.jsx";
-
 const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:8787";
 const DEMO_MODE_STORAGE_KEY = "portfolioHealth_demoMode";
 const SIGNAL_MODULES_STORAGE_KEY = "portfolioHealth_signalModulesVisible";
@@ -426,20 +424,6 @@ function median(values = []) {
   return (nums[mid - 1] + nums[mid]) / 2;
 }
 
-function expectedMoveCoverageTone(coverageMin) {
-  const n = toFinite(coverageMin);
-  if (n === null) return "na";
-  if (n < 1.05) return "red";
-  if (n < 1.3) return "amber";
-  return "green";
-}
-
-function expectedMoveCoverageLabel(position = {}) {
-  const coverageMin = toFinite(position?.expected_move_coverage_min);
-  if (coverageMin === null) return "";
-  return `EM Cov ${coverageMin.toFixed(2)}x`;
-}
-
 function normalizeIvForExpectedMove(raw) {
   const n = toFinite(raw);
   if (n === null || n <= 0) return null;
@@ -666,21 +650,6 @@ function selectTickerDisplayPosition(positions = []) {
   return combined[0] || null;
 }
 
-function hasPrepareOrAdjustSignal(position = {}) {
-  const items = Array.isArray(position?.items) ? position.items : [];
-  return items.some((item) => {
-    const tier = String(item?.tier || "").toUpperCase();
-    const severity = String(item?.severity_tier || item?.severity || "").toUpperCase();
-    return (
-      tier === "ACT_NOW" ||
-      tier === "PREPARE" ||
-      severity === "CRITICAL" ||
-      severity === "HIGH" ||
-      severity === "MEDIUM"
-    );
-  });
-}
-
 function confidenceCopy(value) {
   const normalized = String(value || "").trim().toLowerCase();
   if (normalized === "high") return "Confidence: High";
@@ -775,6 +744,7 @@ export default function App() {
   const [expandedIdeaId, setExpandedIdeaId] = useState("");
   const [showIdeasExplain, setShowIdeasExplain] = useState(false);
   const [showRiskContextDetails, setShowRiskContextDetails] = useState(false);
+  const [showPortfolioStatusDetails, setShowPortfolioStatusDetails] = useState(false);
   const [openGuardrailId, setOpenGuardrailId] = useState("");
   const [showGuardrailBreakdown, setShowGuardrailBreakdown] = useState(false);
   const [showGuardrailsSection, setShowGuardrailsSection] = useState(false);
@@ -1262,32 +1232,6 @@ export default function App() {
     () => new Map(guardrails.map((row) => [row.id, row])),
     [guardrails]
   );
-  const deltaGuardrail = guardrailMap.get("portfolio_delta");
-  const deltaState = deltaGuardrail?.status || "na";
-
-  const riskPills = [
-    {
-      label: "Direction",
-      value:
-        deltaState === "fail"
-          ? "Outside Limits"
-          : deltaState === "watch"
-            ? "Approaching Limit"
-            : deltaState === "pass"
-              ? "Balanced"
-              : "Unavailable",
-      tone: toneFromStatus(
-        deltaState === "fail" ? "RED" : deltaState === "watch" ? "YELLOW" : deltaState === "pass" ? "GREEN" : "RED"
-      ),
-      icon: deltaState === "pass" ? "✔" : "⚠",
-    },
-    {
-      label: "Execution",
-      value: fetchState === "OK" ? "Within Plan" : fetchState === "PARTIAL" ? "Partial Data" : "Unavailable",
-      tone: toneFromStatus(fetchState === "FAILED" ? "RED" : fetchState === "PARTIAL" ? "YELLOW" : "GREEN"),
-      icon: fetchState === "OK" ? "✔" : "⚠",
-    },
-  ];
 
   const refreshPendingOrders = useCallback(async () => {
     setPendingRefreshing(true);
@@ -1351,28 +1295,6 @@ export default function App() {
     portfolioStatus === "YELLOW" &&
     regimeMisaligned &&
     materialDirectionalExposure;
-  const fallbackOpenPositionWarningCount = useMemo(
-    () =>
-      (tickers || []).reduce((count, ticker) => {
-        const combinedPositions = combineTickerPositionsByExpiry(ticker?.positions || []);
-        const tickerCount = combinedPositions.reduce(
-          (acc, position) => acc + (hasPrepareOrAdjustSignal(position) ? 1 : 0),
-          0
-        );
-        return count + tickerCount;
-      }, 0),
-    [tickers]
-  );
-  const openPositionsStatusFromReport = String(
-    portfolio.metrics?.open_positions_state || portfolio.metrics?.open_positions_risk_state || ""
-  ).toUpperCase();
-  const openPositionsStatus = ["GREEN", "YELLOW", "RED"].includes(openPositionsStatusFromReport)
-    ? openPositionsStatusFromReport
-    : fallbackOpenPositionWarningCount > 5
-      ? "RED"
-      : fallbackOpenPositionWarningCount > 2
-        ? "YELLOW"
-        : "GREEN";
   const showFullRiskContextLayer =
     !isFailedFetch &&
     portfolioStatus === "RED" &&
@@ -1457,7 +1379,6 @@ export default function App() {
         deltaExposureAbs,
         hasEarningsSoon,
         coverageMin,
-        emTone: expectedMoveCoverageTone(coverageMin),
         closeWinnerStatus,
         positionGroup,
       });
@@ -2020,170 +1941,240 @@ export default function App() {
     if (!Number.isFinite(delta) || !Number.isFinite(deltaLimitAbs) || deltaLimitAbs <= 0) return null;
     return Math.abs(delta) / deltaLimitAbs;
   }, [delta, deltaLimitAbs]);
-  const bprUtilization = useMemo(() => {
-    if (!Number.isFinite(bprPct) || !Number.isFinite(bprCapPct) || bprCapPct <= 0) return null;
-    return bprPct / bprCapPct;
-  }, [bprPct, bprCapPct]);
-  const portfolioRiskFlags = useMemo(() => {
-    const flags = [];
-    if (deltaUtilization !== null) {
-      if (deltaUtilization > 1) {
-        flags.push({ label: "Delta envelope breached", severity: "bad" });
-      } else if (deltaUtilization > 0.8) {
-        flags.push({ label: "Delta approaching envelope", severity: "warn" });
-      }
+  const weakCoverageCount = Math.round(toFinite(strategyHealth?.weakExpectedMoveCoverageCount) ?? 0);
+  const weakCoverageRatio = positionCards.length > 0 ? weakCoverageCount / positionCards.length : 0;
+  const topConcentrationShare = toFinite(concentrationSummary?.topByBpr?.bprShare);
+  const highGammaNearExpiryCount = useMemo(
+    () => positionCards.filter((row) => row.dte < 7 && gammaLevel(row.position) === "High").length,
+    [positionCards]
+  );
+  const highTouchCount = useMemo(
+    () => positionCards.filter((row) => (toFinite(row?.position?.touch_probability) ?? 0) > 0.65).length,
+    [positionCards]
+  );
+  const portfolioHealthState = useMemo(() => {
+    const redConditions = [];
+    const amberConditions = [];
+    if (bprPct !== null && bprPct > 1) {
+      redConditions.push(`BPR usage ${fmtPct(bprPct, { digits: 1 })} is above 100%`);
+    } else if (bprPct !== null && bprPct > 0.85) {
+      amberConditions.push(`BPR usage ${fmtPct(bprPct, { digits: 1 })} is above 85%`);
     }
-    if (bprUtilization !== null) {
-      if (bprUtilization > 1) {
-        flags.push({ label: "BPR cap breached", severity: "bad" });
-      } else if (bprUtilization >= 0.85) {
-        flags.push({ label: "BPR cap near limit", severity: "warn" });
-      }
+    if (deltaUtilization !== null && deltaUtilization > 1) {
+      redConditions.push(`Delta envelope breached at ${(deltaUtilization * 100).toFixed(0)}% utilization`);
+    } else if (deltaUtilization !== null && deltaUtilization > 0.8) {
+      amberConditions.push(`Delta utilization is ${(deltaUtilization * 100).toFixed(0)}% of envelope`);
     }
-    if ((toFinite(strategyHealth?.positionsHighGammaRiskCount) ?? 0) > 0) {
-      flags.push({
-        label: `Gamma elevated (${Math.round(toFinite(strategyHealth?.positionsHighGammaRiskCount) ?? 0)} positions)`,
-        severity: "warn",
-      });
+    if (highGammaNearExpiryCount > 0) {
+      redConditions.push(`${highGammaNearExpiryCount} position${highGammaNearExpiryCount === 1 ? "" : "s"} with DTE < 7 and high gamma risk`);
     }
-    if ((toFinite(strategyHealth?.redExpectedMoveCoverageCount) ?? 0) > 0) {
-      flags.push({
-        label: `Strike coverage critical (${Math.round(toFinite(strategyHealth?.redExpectedMoveCoverageCount) ?? 0)} positions)`,
-        severity: "bad",
-      });
+    if (highTouchCount > 0) {
+      redConditions.push(`${highTouchCount} position${highTouchCount === 1 ? "" : "s"} have touch probability above 65%`);
     }
-    return flags;
-  }, [bprUtilization, deltaUtilization, strategyHealth?.positionsHighGammaRiskCount, strategyHealth?.redExpectedMoveCoverageCount]);
-  const portfolioPostureStatus = useMemo(() => {
-    if (openPositionsStatus === "RED") return "RED";
-    if (openPositionsStatus === "YELLOW" && !portfolioRiskFlags.some((flag) => flag.severity === "bad")) {
-      return "YELLOW";
+    if (weakCoverageRatio > 0.3) {
+      amberConditions.push(`Weak strike coverage in ${weakCoverageCount}/${positionCards.length} positions`);
     }
-    const hasRedFlag = portfolioRiskFlags.some((flag) => flag.severity === "bad");
-    if (hasRedFlag) return "RED";
-    if (portfolioRiskFlags.length > 0) return "YELLOW";
-    return "GREEN";
-  }, [openPositionsStatus, portfolioRiskFlags]);
-  const scrollToSection = useCallback((ref) => {
-    const node = ref?.current;
-    if (!node) return;
-    node.scrollIntoView({ behavior: "smooth", block: "start" });
-  }, []);
-  const focusOpenPositions = useCallback((filter = "all") => {
-    setOpenPositionFilter(filter);
-    requestAnimationFrame(() => scrollToSection(openPositionsSectionRef));
-  }, [scrollToSection]);
-  const focusCapitalEfficiency = useCallback((filter = "all") => {
-    setCapitalEfficiencyFilter(filter);
-    requestAnimationFrame(() => scrollToSection(capitalEfficiencySectionRef));
-  }, [scrollToSection]);
-  const portfolioSummaryChips = useMemo(() => {
-    const weightedEfficiency = toFinite(capitalEfficiencySummary?.weightedRiskAdjScore);
-    const weakCoverageCount = Math.round(toFinite(strategyHealth?.weakExpectedMoveCoverageCount) ?? 0);
-    const deltaUtilPct = deltaUtilization === null ? null : deltaUtilization * 100;
-    const deltaPosture = deltaUtilization === null
-      ? "Unavailable"
-      : deltaUtilization > 1
-        ? "Breached"
-        : deltaUtilization > 0.8
-          ? "Near limit"
-          : deltaUtilization >= 0.6
-            ? "Building"
-            : "Within limit";
-    const deltaTone = deltaUtilization === null
-      ? "neutral"
-      : deltaUtilization > 0.8
-        ? "bad"
-        : deltaUtilization >= 0.6
-          ? "warn"
-          : "good";
-    const riskFlagsTone = portfolioRiskFlags.some((flag) => flag.severity === "bad")
-      ? "bad"
-      : portfolioRiskFlags.length > 0
-        ? "warn"
-        : "good";
-    const riskFlagsTitle = portfolioRiskFlags.length
-      ? portfolioRiskFlags.map((flag) => `• ${flag.label}`).join("\n")
-      : "No active portfolio risk flags.";
-    const topByBpr = concentrationSummary?.topByBpr;
-    const concentrationLabel = topByBpr?.symbol
-      ? `Concentration: ${topByBpr.symbol} ${fmtPct(topByBpr.bprShare, { digits: 1 })}`
-      : "Concentration: N/A";
-    const concentrationTitle = topByBpr?.symbol
-      ? [
-          `Top BPR exposure`,
-          `${topByBpr.symbol}: ${fmtPct(topByBpr.bprShare, { digits: 1 })}`,
-          ...(concentrationSummary?.topByTheta?.symbol
-            ? [`Top theta: ${concentrationSummary.topByTheta.symbol} ${fmtPct(concentrationSummary.topByTheta.thetaShare, { digits: 1 })}`]
-            : []),
-        ].join("\n")
-      : "No open-position concentration data.";
-    const strikeCoverageState = weakCoverageCount > 5 ? "Weak" : weakCoverageCount >= 3 ? "Monitor" : "Strong";
-    const strikeCoverageTone = weakCoverageCount > 5 ? "bad" : weakCoverageCount >= 3 ? "warn" : "good";
+    if (topConcentrationShare !== null && topConcentrationShare > 0.15) {
+      amberConditions.push(`Top concentration ${fmtPct(topConcentrationShare, { digits: 1 })} exceeds 15%`);
+    }
+
+    let key = "HEALTHY";
+    if (redConditions.length > 0) {
+      key = "ACTION_NEEDED";
+    } else if (amberConditions.length > 1) {
+      key = "MONITOR";
+    }
+
+    const label = key === "ACTION_NEEDED" ? "Action Needed" : key === "MONITOR" ? "Monitor" : "Healthy";
+    const tone = key === "ACTION_NEEDED" ? "bad" : key === "MONITOR" ? "warn" : "good";
+    const description =
+      key === "ACTION_NEEDED"
+        ? "Immediate adjustment required to bring portfolio risk back within plan."
+        : key === "MONITOR"
+          ? "Portfolio operating within limits but approaching risk boundaries."
+          : "Portfolio fully within plan.";
+    const reasons = [...redConditions, ...amberConditions];
+    let suggestedAction = "Continue current plan and monitor daily.";
+    if (redConditions.some((item) => item.toLowerCase().includes("delta"))) {
+      suggestedAction = "Reduce directional exposure before adding new directional trades.";
+    } else if (redConditions.some((item) => item.toLowerCase().includes("bpr"))) {
+      suggestedAction = "Reduce exposure and avoid opening new risk until buying power normalizes.";
+    } else if (highGammaNearExpiryCount > 0) {
+      suggestedAction = "Roll or close near-expiry high-gamma positions to reduce tail risk.";
+    } else if (highTouchCount > 0) {
+      suggestedAction = "Defend tested positions by reducing size or rolling the tested side.";
+    } else if (amberConditions.some((item) => item.toLowerCase().includes("delta"))) {
+      suggestedAction = "Avoid adding additional bullish or bearish delta until utilization drops.";
+    }
+    return { key, label, tone, description, reasons, suggestedAction, redConditions, amberConditions };
+  }, [
+    bprPct,
+    deltaUtilization,
+    highGammaNearExpiryCount,
+    highTouchCount,
+    positionCards.length,
+    topConcentrationShare,
+    weakCoverageCount,
+    weakCoverageRatio,
+  ]);
+  const isHealthyPortfolio = portfolioHealthState.key === "HEALTHY" && fetchState === "OK";
+  const nearGammaWindowCount = useMemo(
+    () => positionCards.filter((row) => {
+      const dte = toFinite(row?.position?.dte);
+      return dte !== null && dte <= 21;
+    }).length,
+    [positionCards]
+  );
+  const portfolioRiskRadarAxes = useMemo(() => {
+    const totalPositions = positionCards.length;
+    const axisTone = (score) => {
+      if (score >= 85) return "bad";
+      if (score >= 60) return "warn";
+      return "good";
+    };
+
+    const deltaScoreRaw = deltaUtilization === null ? null : clamp(deltaUtilization, 0, 1.25) * 100;
+    const gammaRatio = totalPositions > 0 ? (toFinite(strategyHealth?.positionsHighGammaRiskCount) ?? 0) / totalPositions : 0;
+    const nearWindowRatio = totalPositions > 0 ? nearGammaWindowCount / totalPositions : 0;
+    const gammaScoreRaw = clamp((gammaRatio * 0.7) + (nearWindowRatio * 0.3), 0, 1.25) * 100;
+    const bprUtilizationRatio = bprPct === null
+      ? null
+      : (bprCapPct !== null && bprCapPct > 0 ? bprPct / bprCapPct : bprPct);
+    const bprScoreRaw = bprUtilizationRatio === null ? null : clamp(bprUtilizationRatio, 0, 1.25) * 100;
+    const concentrationScoreRaw = topConcentrationShare === null ? null : clamp(topConcentrationShare / 0.2, 0, 1.25) * 100;
+    const coverageScoreRaw = clamp(weakCoverageRatio, 0, 1.25) * 100;
+    const dteRiskScoreRaw = clamp(totalPositions > 0 ? nearGammaWindowCount / totalPositions : 0, 0, 1.25) * 100;
+    const topSymbol = concentrationSummary?.topByBpr?.symbol || "N/A";
+    const toAxis = (key, label, shortLabel, rawScore, helper) => {
+      const score = rawScore === null ? 0 : Math.round(clamp(rawScore, 0, 100));
+      return {
+        key,
+        label,
+        shortLabel,
+        score,
+        rawScore,
+        displayValue: rawScore === null ? "N/A" : `${Math.round(rawScore)}%`,
+        helper,
+        tone: axisTone(score),
+      };
+    };
     return [
-      {
-        id: "open_positions",
-        label: `Open positions: ${positionCards.length}`,
-        tone: "neutral",
-        onClick: () => focusOpenPositions("all"),
-      },
-      {
-        id: "delta_posture",
-        label: `Delta posture: ${deltaPosture}`,
-        tone: deltaTone,
-        title: deltaUtilization === null
-          ? "Net delta envelope unavailable."
-          : [
-              `Net delta: ${delta === null ? "N/A" : fmtSigned(delta, 1)}`,
-              `Envelope: ${deltaLimitAbs === null ? "N/A" : `±${deltaLimitAbs.toFixed(1)}`}`,
-              `Utilization: ${deltaUtilPct === null ? "N/A" : `${deltaUtilPct.toFixed(0)}%`}`,
-            ].join("\n"),
-      },
-      {
-        id: "risk_flags",
-        label: `Risk flags: ${portfolioRiskFlags.length}`,
-        tone: riskFlagsTone,
-        title: riskFlagsTitle,
-        onClick: () => focusOpenPositions("all"),
-      },
-      {
-        id: "efficiency_score",
-        label: `Efficiency: ${weightedEfficiency === null ? "N/A" : Math.round(weightedEfficiency)}`,
-        tone: weightedEfficiency !== null && weightedEfficiency < 40 ? "bad" : weightedEfficiency !== null && weightedEfficiency < 65 ? "warn" : "good",
-        title: "Weighted portfolio capital efficiency score. 65+ efficient, 40-64 acceptable, <40 review.",
-        onClick: () => focusCapitalEfficiency("all"),
-      },
-      {
-        id: "concentration",
-        label: concentrationLabel,
-        tone: concentrationSummary?.topTone || "neutral",
-        title: concentrationTitle,
-      },
-      {
-        id: "strike_coverage",
-        label: `Strike coverage: ${strikeCoverageState}`,
-        tone: strikeCoverageTone,
-        title: [
-          `Positions below expected move coverage: ${weakCoverageCount}`,
-          "Coverage threshold: 1.1x",
-        ].join("\n"),
-        onClick: () => focusOpenPositions("weak_em"),
-      },
+      toAxis(
+        "delta",
+        "Delta Utilization",
+        "Delta Utilization",
+        deltaScoreRaw,
+        delta === null || deltaLimitAbs === null
+          ? "Net delta envelope unavailable"
+          : `Net Δ ${fmtSigned(delta, 1)} vs ±${deltaLimitAbs.toFixed(1)}`
+      ),
+      toAxis(
+        "gamma",
+        "Gamma Risk",
+        "Gamma Risk",
+        gammaScoreRaw,
+        totalPositions
+          ? `${toFinite(strategyHealth?.positionsHighGammaRiskCount) ?? 0}/${totalPositions} high gamma`
+          : "No open positions"
+      ),
+      toAxis(
+        "bpr",
+        "BPR Usage",
+        "BPR Usage",
+        bprScoreRaw,
+        bprPct === null
+          ? "BPR usage unavailable"
+          : `${fmtPct(bprPct)} used${bprCapPct === null ? "" : ` of ${fmtPct(bprCapPct)} cap`}`
+      ),
+      toAxis(
+        "concentration",
+        "Concentration",
+        "Concentration",
+        concentrationScoreRaw,
+        topConcentrationShare === null
+          ? "No concentration data"
+          : `${topSymbol} at ${fmtPct(topConcentrationShare, { digits: 1 })} BPR share`
+      ),
+      toAxis(
+        "coverage",
+        "Strike Coverage",
+        "Strike Coverage",
+        coverageScoreRaw,
+        totalPositions
+          ? `${weakCoverageCount}/${totalPositions} positions below 1.3x expected move`
+          : "No open positions"
+      ),
+      toAxis(
+        "dte",
+        "Time (DTE) Risk",
+        "DTE Risk",
+        dteRiskScoreRaw,
+        totalPositions
+          ? `${nearGammaWindowCount}/${totalPositions} positions at or inside 21 DTE`
+          : "No open positions"
+      ),
     ];
   }, [
-    capitalEfficiencySummary?.weightedRiskAdjScore,
-    concentrationSummary?.topByBpr,
-    concentrationSummary?.topByTheta,
-    concentrationSummary?.topTone,
+    bprCapPct,
+    bprPct,
+    concentrationSummary?.topByBpr?.symbol,
     delta,
     deltaLimitAbs,
     deltaUtilization,
-    focusCapitalEfficiency,
-    focusOpenPositions,
+    nearGammaWindowCount,
     positionCards.length,
-    strategyHealth?.weakExpectedMoveCoverageCount,
-    portfolioRiskFlags,
+    strategyHealth?.positionsHighGammaRiskCount,
+    topConcentrationShare,
+    weakCoverageCount,
+    weakCoverageRatio,
   ]);
+  const portfolioRiskRadarGeometry = useMemo(() => {
+    const size = 340;
+    const center = size / 2;
+    const radius = 116;
+    const axisCount = Math.max(1, portfolioRiskRadarAxes.length);
+    const angleStep = (Math.PI * 2) / axisCount;
+    const pointAt = (angle, scorePct) => {
+      const distance = (clamp(scorePct, 0, 100) / 100) * radius;
+      return {
+        x: center + Math.cos(angle) * distance,
+        y: center + Math.sin(angle) * distance,
+      };
+    };
+    const axisVectors = portfolioRiskRadarAxes.map((axis, index) => {
+      const angle = (-Math.PI / 2) + (index * angleStep);
+      const outerPoint = pointAt(angle, 100);
+      const labelPoint = pointAt(angle, 117);
+      const cosine = Math.cos(angle);
+      const anchor = cosine > 0.3 ? "start" : cosine < -0.3 ? "end" : "middle";
+      return {
+        ...axis,
+        angle,
+        outerPoint,
+        labelPoint,
+        anchor,
+      };
+    });
+    const polygonFor = (scorePct) =>
+      axisVectors.map((axis) => {
+        const point = pointAt(axis.angle, scorePct);
+        return `${point.x},${point.y}`;
+      }).join(" ");
+    const dataPoints = axisVectors.map((axis) => pointAt(axis.angle, axis.score));
+    return {
+      size,
+      center,
+      radius,
+      axisVectors,
+      dataPoints,
+      ringPolygons: {
+        inner: polygonFor(33),
+        middle: polygonFor(66),
+        outer: polygonFor(100),
+      },
+      dataPolygon: dataPoints.map((point) => `${point.x},${point.y}`).join(" "),
+    };
+  }, [portfolioRiskRadarAxes]);
   const netLiqDisplay = isFailedFetch ? "N/A" : showNetLiquidity ? fmtUsd(netLiq) : "$$$";
   const bprDisplay = isFailedFetch ? "N/A" : fmtUsd(account.bpr_used_usd);
   const deltaDisplay = isFailedFetch ? "N/A" : hasOpenPositions ? fmtSigned(delta, 1) : "Neutral (Flat)";
@@ -2297,29 +2288,39 @@ export default function App() {
         </section>
       ) : null}
 
-      <section className={`hero-card ${isGreenPortfolio ? "hero-green" : ""}`}>
+      <section className={`hero-card ${isHealthyPortfolio ? "hero-green" : ""}`}>
         <div className="hero-left">
           <p className="eyebrow">Daily Review Summary</p>
           <h1>Portfolio Health</h1>
           <p className="meta-line">
             Last updated: {fmtClock(lastUpdatedAt)}
           </p>
-          <div className="hero-status-row">
-            {showGuardrailsSection ? <StatusBadge status={portfolioStatus} label="Portfolio rules" /> : null}
-            <StatusBadge status={portfolioPostureStatus} label="Portfolio status" />
-            {demoMode ? <span className="demo-badge">DEMO MODE</span> : null}
-          </div>
-          {!isGreenPortfolio ? (
-            <>
-              <div className="micro-grid">
-                {riskPills.map((pill) => (
-                  <span key={pill.label} className={`micro ${pill.tone}`}>
-                    {pill.icon} {pill.label} {pill.value}
-                  </span>
-                ))}
-              </div>
-            </>
+          <button
+            type="button"
+            className={`portfolio-status-indicator tone-${portfolioHealthState.tone}`}
+            onClick={() => setShowPortfolioStatusDetails((value) => !value)}
+            aria-expanded={showPortfolioStatusDetails}
+          >
+            <span className="status-dot" aria-hidden="true" />
+            <span>{portfolioHealthState.label}</span>
+          </button>
+          {showPortfolioStatusDetails ? (
+            <div className="portfolio-status-details">
+              <p className="metric-helper"><strong>Portfolio Status:</strong> {portfolioHealthState.label}</p>
+              {portfolioHealthState.reasons.length ? (
+                <>
+                  <p className="metric-helper"><strong>Reasons</strong></p>
+                  <ul className="risk-checklist-bullets">
+                    {portfolioHealthState.reasons.map((reason) => (
+                      <li key={`status-reason-${reason}`}>{reason}</li>
+                    ))}
+                  </ul>
+                </>
+              ) : null}
+              <p className="metric-helper"><strong>Suggested action:</strong> {portfolioHealthState.suggestedAction}</p>
+            </div>
           ) : null}
+          {demoMode ? <span className="demo-badge">DEMO MODE</span> : null}
         </div>
         <div className="hero-right">
           <button type="button" className="refresh-button" onClick={handleForceRefresh} disabled={refreshing}>
@@ -2328,30 +2329,78 @@ export default function App() {
         </div>
       </section>
 
-      <section className="panel portfolio-summary-bar" aria-label="Portfolio summary">
-        <div className="portfolio-summary-chip-row">
-          {portfolioSummaryChips.map((chip) => {
-            const isButton = typeof chip.onClick === "function";
-            const className = `portfolio-summary-chip tone-${chip.tone || "neutral"}${isButton ? " interactive" : ""}`;
-            if (isButton) {
-              return (
-                <button
-                  key={chip.id}
-                  type="button"
-                  className={className}
-                  onClick={chip.onClick}
-                  title={chip.title || ""}
-                >
-                  {chip.label}
-                </button>
-              );
-            }
-            return (
-              <span key={chip.id} className={className} title={chip.title || ""}>
-                {chip.label}
-              </span>
-            );
-          })}
+      <section className="panel portfolio-risk-radar-panel">
+        <div className="portfolio-risk-radar-head">
+          <h2>Portfolio Risk Radar</h2>
+          <p className="metric-helper">Center = safe · outer ring = risk zone</p>
+        </div>
+        <div className="portfolio-risk-radar-layout">
+          <div className="portfolio-risk-radar-chart-wrap">
+            <svg
+              className="portfolio-risk-radar-chart"
+              viewBox={`0 0 ${portfolioRiskRadarGeometry.size} ${portfolioRiskRadarGeometry.size}`}
+              role="img"
+              aria-label="Portfolio risk radar"
+            >
+              <polygon className="risk-radar-ring ring-red" points={portfolioRiskRadarGeometry.ringPolygons.outer} />
+              <polygon className="risk-radar-ring ring-amber" points={portfolioRiskRadarGeometry.ringPolygons.middle} />
+              <polygon className="risk-radar-ring ring-green" points={portfolioRiskRadarGeometry.ringPolygons.inner} />
+              {portfolioRiskRadarGeometry.axisVectors.map((axis) => (
+                <line
+                  key={`radar-axis-line-${axis.key}`}
+                  x1={portfolioRiskRadarGeometry.center}
+                  y1={portfolioRiskRadarGeometry.center}
+                  x2={axis.outerPoint.x}
+                  y2={axis.outerPoint.y}
+                  className="risk-radar-axis-line"
+                />
+              ))}
+              {portfolioRiskRadarGeometry.axisVectors.map((axis) => {
+                const words = String(axis.shortLabel || axis.label).split(" ");
+                const firstLine = words[0];
+                const secondLine = words.length > 1 ? words.slice(1).join(" ") : "";
+                return (
+                  <text
+                    key={`radar-axis-label-${axis.key}`}
+                    x={axis.labelPoint.x}
+                    y={axis.labelPoint.y}
+                    textAnchor={axis.anchor}
+                    className="risk-radar-axis-label"
+                  >
+                    <tspan x={axis.labelPoint.x}>{firstLine}</tspan>
+                    {secondLine ? <tspan x={axis.labelPoint.x} dy="1.05em">{secondLine}</tspan> : null}
+                  </text>
+                );
+              })}
+              <polygon className="risk-radar-shape" points={portfolioRiskRadarGeometry.dataPolygon} />
+              {portfolioRiskRadarGeometry.dataPoints.map((point, index) => (
+                <circle
+                  key={`radar-point-${portfolioRiskRadarAxes[index]?.key || index}`}
+                  cx={point.x}
+                  cy={point.y}
+                  r="4"
+                  className={`risk-radar-point tone-${portfolioRiskRadarAxes[index]?.tone || "good"}`}
+                />
+              ))}
+              <circle
+                cx={portfolioRiskRadarGeometry.center}
+                cy={portfolioRiskRadarGeometry.center}
+                r="10"
+                className="risk-radar-core"
+              />
+            </svg>
+          </div>
+          <div className="portfolio-risk-radar-metrics">
+            {portfolioRiskRadarAxes.map((axis) => (
+              <article key={`radar-axis-${axis.key}`} className={`risk-radar-metric tone-${axis.tone}`}>
+                <div className="risk-radar-metric-top">
+                  <span>{axis.label}</span>
+                  <strong>{axis.displayValue}</strong>
+                </div>
+                <p className="metric-helper">{axis.helper}</p>
+              </article>
+            ))}
+          </div>
         </div>
       </section>
 
