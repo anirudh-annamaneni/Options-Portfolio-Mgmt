@@ -415,6 +415,69 @@ function capitalEfficiencyHeatOpacity(scoreRaw) {
   return 0.08 + (0.18 * (safeScore / 100));
 }
 
+function median(values = []) {
+  const nums = values
+    .map((value) => toFinite(value))
+    .filter((value) => value !== null)
+    .sort((a, b) => a - b);
+  if (!nums.length) return null;
+  const mid = Math.floor(nums.length / 2);
+  if (nums.length % 2 === 1) return nums[mid];
+  return (nums[mid - 1] + nums[mid]) / 2;
+}
+
+function expectedMoveCoverageTone(coverageMin) {
+  const n = toFinite(coverageMin);
+  if (n === null) return "na";
+  if (n < 1.05) return "red";
+  if (n < 1.3) return "amber";
+  return "green";
+}
+
+function expectedMoveCoverageLabel(position = {}) {
+  const coverageMin = toFinite(position?.expected_move_coverage_min);
+  if (coverageMin === null) return "";
+  return `EM Cov ${coverageMin.toFixed(2)}x`;
+}
+
+function normalizeIvForExpectedMove(raw) {
+  const n = toFinite(raw);
+  if (n === null || n <= 0) return null;
+  if (n > 2) return n / 100;
+  return n;
+}
+
+function hasActionableRiskItems(items = []) {
+  return (Array.isArray(items) ? items : []).some((item) => {
+    const tier = String(item?.tier || "").toUpperCase();
+    const severity = String(item?.severity_tier || item?.severity || "").toUpperCase();
+    return tier === "ACT_NOW" || tier === "PREPARE" || severity === "CRITICAL" || severity === "HIGH" || severity === "MEDIUM";
+  });
+}
+
+function hasTimeSensitivePositionTrigger(position = {}, options = {}) {
+  const dte = toFinite(position?.dte);
+  const touch = toFinite(position?.touch_probability);
+  const shortDelta = toFinite(position?.short_strike_abs_delta_max);
+  const coverageMin = toFinite(position?.expected_move_coverage_min);
+  const hasEarningsSoon = Boolean(options?.hasEarningsSoon);
+  return (
+    (dte !== null && dte <= 21) ||
+    (touch !== null && touch >= 0.5) ||
+    (shortDelta !== null && shortDelta >= 0.35) ||
+    (coverageMin !== null && coverageMin < 1.05) ||
+    hasEarningsSoon
+  );
+}
+
+function enforceActionableTier(rawTier, position = {}, options = {}) {
+  const tier = String(rawTier || "GREEN").toUpperCase();
+  if (tier !== "RED") return tier;
+  const actionable = hasActionableRiskItems(position?.items);
+  const timeSensitive = hasTimeSensitivePositionTrigger(position, options);
+  return actionable && timeSensitive ? "RED" : "YELLOW";
+}
+
 function mergeCloseWinnerSignals(legs = []) {
   const signals = legs
     .map((leg) => leg?.close_winner_signal)
@@ -503,12 +566,52 @@ function combineTickerPositionsByExpiry(positions = []) {
       .filter((v) => v !== null)
       .sort((a, b) => a - b);
     const strikeParts = [];
+    const shortPutStrike = shortPutStrikes.length ? shortPutStrikes[shortPutStrikes.length - 1] : null;
+    const shortCallStrike = shortCallStrikes.length ? shortCallStrikes[0] : null;
     if (shortPutStrikes.length) {
-      const putStrike = shortPutStrikes[shortPutStrikes.length - 1];
-      strikeParts.push(`$${putStrike.toFixed(putStrike >= 100 ? 0 : 2)}P`);
+      strikeParts.push(`$${shortPutStrike.toFixed(shortPutStrike >= 100 ? 0 : 2)}P`);
     }
-    if (shortCallStrikes.length) strikeParts.push(`$${shortCallStrikes[0].toFixed(shortCallStrikes[0] >= 100 ? 0 : 2)}C`);
+    if (shortCallStrikes.length) strikeParts.push(`$${shortCallStrike.toFixed(shortCallStrike >= 100 ? 0 : 2)}C`);
     const strategyStrikeLabel = strikeParts.join(" / ");
+
+    const underlyingValues = legs
+      .map((l) => toFinite(l.live_underlying_price))
+      .filter((v) => v !== null && v > 0);
+    const expectedMoveValues = legs
+      .map((l) => toFinite(l.expected_move))
+      .filter((v) => v !== null && v > 0);
+    const dteForExpectedMove = finiteDtes.length ? Math.min(...finiteDtes) : null;
+    const ivCandidates = legs
+      .map((l) => normalizeIvForExpectedMove(
+        l.implied_volatility
+        ?? l.iv_current
+        ?? l.ivx
+        ?? l.implied_volatility_index
+        ?? l.iv
+        ?? l.atm_iv
+      ))
+      .filter((v) => v !== null && v > 0);
+    const underlyingPrice = underlyingValues.length ? underlyingValues[0] : null;
+    const expectedMoveAbs = expectedMoveValues.length
+      ? Math.max(...expectedMoveValues)
+      : (underlyingPrice !== null && dteForExpectedMove !== null && ivCandidates.length
+        ? underlyingPrice * ivCandidates[0] * Math.sqrt(Math.max(dteForExpectedMove, 1) / 365)
+        : null);
+    const expectedMovePct = underlyingPrice && expectedMoveAbs ? expectedMoveAbs / underlyingPrice : null;
+    const putDistancePct = underlyingPrice && shortPutStrike !== null
+      ? Math.max(0, (underlyingPrice - shortPutStrike) / underlyingPrice)
+      : null;
+    const callDistancePct = underlyingPrice && shortCallStrike !== null
+      ? Math.max(0, (shortCallStrike - underlyingPrice) / underlyingPrice)
+      : null;
+    const coveragePut = expectedMovePct && putDistancePct !== null
+      ? putDistancePct / expectedMovePct
+      : null;
+    const coverageCall = expectedMovePct && callDistancePct !== null
+      ? callDistancePct / expectedMovePct
+      : null;
+    const coverageCandidates = [coveragePut, coverageCall].filter((v) => v !== null && Number.isFinite(v));
+    const coverageMin = coverageCandidates.length ? Math.min(...coverageCandidates) : null;
 
     const greekSources = new Set(legs.map((l) => String(l.greeks_source || "").trim()).filter(Boolean));
     const dxlinkPresent = [...greekSources].some((value) => value.toLowerCase().includes("dxlink"));
@@ -528,6 +631,16 @@ function combineTickerPositionsByExpiry(positions = []) {
       delta_exposure: legs.reduce((sum, leg) => sum + (toFinite(leg.delta_exposure ?? leg.delta) ?? 0), 0),
       theta_exposure: legs.reduce((sum, leg) => sum + (toFinite(leg.theta_exposure ?? leg.theta) ?? 0), 0),
       gamma_exposure: legs.reduce((sum, leg) => sum + (toFinite(leg.gamma_exposure ?? leg.gamma) ?? 0), 0),
+      short_put_strike: shortPutStrike,
+      short_call_strike: shortCallStrike,
+      live_underlying_price: underlyingPrice,
+      expected_move_abs: expectedMoveAbs,
+      expected_move_pct: expectedMovePct,
+      put_distance_pct: putDistancePct,
+      call_distance_pct: callDistancePct,
+      expected_move_coverage_put: coveragePut,
+      expected_move_coverage_call: coverageCall,
+      expected_move_coverage_min: coverageMin,
       greeks_source: dxlinkPresent ? "dxlink_greeks" : [...greekSources][0] || "",
       leg_count: legs.length,
       contract_symbol: `${legs.length} leg${legs.length === 1 ? "" : "s"}`,
@@ -630,10 +743,10 @@ export default function App() {
   const [showNetLiquidity, setShowNetLiquidity] = useState(() => {
     try {
       const raw = window.localStorage.getItem(NET_LIQ_VISIBILITY_STORAGE_KEY);
-      if (raw === null) return false;
+      if (raw === null) return true;
       return raw === "true";
     } catch {
-      return false;
+      return true;
     }
   });
   const [error, setError] = useState("");
@@ -677,8 +790,12 @@ export default function App() {
   const [capitalEfficiencySort, setCapitalEfficiencySort] = useState("best");
   const [hideNeutralEfficiency, setHideNeutralEfficiency] = useState(false);
   const [hideReviewEfficiency, setHideReviewEfficiency] = useState(false);
+  const [openPositionFilter, setOpenPositionFilter] = useState("all");
+  const [capitalEfficiencyFilter, setCapitalEfficiencyFilter] = useState("all");
   const latestReportVersionRef = useRef(0);
   const latestBundleIdRef = useRef("");
+  const openPositionsSectionRef = useRef(null);
+  const capitalEfficiencySectionRef = useRef(null);
 
   const modeParam = demoMode ? "demo" : "live";
 
@@ -1304,67 +1421,187 @@ export default function App() {
     Date.now() - marketTapeAsOfMs > marketTapeTtlSeconds * 3 * 1000;
   const showTapeSkeleton = marketTapeLoading && !(marketTape?.items?.length);
   const positionCards = useMemo(() => {
-    const rows = [];
+    const baseRows = [];
     for (const ticker of tickers || []) {
       const position = selectTickerDisplayPosition(ticker.positions || []);
       if (!position) continue;
-      const tier = tierFromTickerStatus(ticker.status);
       const dte = Number(position?.dte ?? Number.POSITIVE_INFINITY);
       const shock = toFinite(position?.ivx_5d_change_pct);
-      rows.push({
+      const positionBpr = toFinite(position?.bpr_usd ?? ticker?.ticker_bpr_usd);
+      const thetaExposure = Math.abs(toFinite(position?.theta_exposure ?? position?.theta) ?? 0);
+      const deltaExposureAbs = Math.abs(toFinite(position?.delta_exposure ?? position?.delta) ?? 0);
+      const daysToEarnings = toFinite(position?.days_to_earnings);
+      const hasEarningsSoon = Boolean(position?.has_earnings_before_expiry) &&
+        daysToEarnings !== null &&
+        daysToEarnings <= 7;
+      const coverageMin = toFinite(position?.expected_move_coverage_min);
+      const closeWinnerStatus = String(position?.close_winner_signal?.status || "NONE").toUpperCase();
+      const rawTier = tierFromTickerStatus(ticker.status);
+      const tier = enforceActionableTier(rawTier, position, { hasEarningsSoon });
+      const positionGroup = String(
+        ticker?.universe_group
+        || ticker?.group
+        || position?.universe_group
+        || position?.group
+        || position?.sector
+        || ""
+      ).trim();
+      baseRows.push({
         ticker,
         position,
         tier,
         dte: Number.isFinite(dte) ? dte : Number.POSITIVE_INFINITY,
         shockAbs: Math.abs(shock ?? 0),
+        positionBpr,
+        thetaExposure,
+        deltaExposureAbs,
+        hasEarningsSoon,
+        coverageMin,
+        emTone: expectedMoveCoverageTone(coverageMin),
+        closeWinnerStatus,
+        positionGroup,
       });
     }
+    const totalBpr = baseRows.reduce((sum, row) => sum + Math.max(0, row.positionBpr ?? 0), 0);
+    const totalTheta = baseRows.reduce((sum, row) => sum + Math.max(0, row.thetaExposure ?? 0), 0);
+    const totalAbsDelta = baseRows.reduce((sum, row) => sum + Math.max(0, row.deltaExposureAbs ?? 0), 0);
     const tierRank = { RED: 0, YELLOW: 1, GREEN: 2 };
-    return rows.sort((a, b) => {
-      const tr = (tierRank[a.tier] ?? 3) - (tierRank[b.tier] ?? 3);
-      if (tr !== 0) return tr;
-      if (a.dte !== b.dte) return a.dte - b.dte;
-      if (b.shockAbs !== a.shockAbs) return b.shockAbs - a.shockAbs;
-      return String(a.ticker.symbol || "").localeCompare(String(b.ticker.symbol || ""));
-    });
-  }, [tickers]);
-  const harvestRows = useMemo(() => {
-    const rows = positionCards
+    return baseRows
       .map((row) => {
-        const signal = row?.position?.close_winner_signal;
-        if (!signal || typeof signal !== "object") return null;
-        const status = String(signal?.status || "NONE").toUpperCase();
-        if (closeWinnerRank(status) <= 0) return null;
-        return { ...row, signal, closeStatus: status };
+        const bprShare = totalBpr > 0 && row.positionBpr !== null ? row.positionBpr / totalBpr : null;
+        const thetaShare = totalTheta > 0 ? row.thetaExposure / totalTheta : null;
+        const deltaAbsShare = totalAbsDelta > 0 ? row.deltaExposureAbs / totalAbsDelta : null;
+        return {
+          ...row,
+          bprShare,
+          thetaShare,
+          deltaAbsShare,
+        };
       })
-      .filter(Boolean)
       .sort((a, b) => {
-        const statusDiff = closeWinnerRank(b.closeStatus) - closeWinnerRank(a.closeStatus);
-        if (statusDiff !== 0) return statusDiff;
-        const scoreDiff = (toFinite(b.signal?.score) ?? 0) - (toFinite(a.signal?.score) ?? 0);
-        if (scoreDiff !== 0) return scoreDiff;
-        return String(a.ticker?.symbol || "").localeCompare(String(b.ticker?.symbol || ""));
+        const tr = (tierRank[a.tier] ?? 3) - (tierRank[b.tier] ?? 3);
+        if (tr !== 0) return tr;
+        if (a.dte !== b.dte) return a.dte - b.dte;
+        if (b.shockAbs !== a.shockAbs) return b.shockAbs - a.shockAbs;
+        return String(a.ticker.symbol || "").localeCompare(String(b.ticker.symbol || ""));
       });
-    return rows;
-  }, [positionCards]);
-  const harvestActionableCount = useMemo(
-    () => harvestRows.filter((row) => row.closeStatus === "SUGGEST_CLOSE" || row.closeStatus === "STRONG_CLOSE").length,
-    [harvestRows]
-  );
+  }, [tickers]);
+  const filteredPositionCards = useMemo(() => {
+    if (openPositionFilter === "earnings") return positionCards.filter((row) => row.hasEarningsSoon);
+    if (openPositionFilter === "weak_em") return positionCards.filter((row) => row.coverageMin !== null && row.coverageMin < 1.3);
+    if (openPositionFilter === "close_winners") {
+      return positionCards.filter((row) => {
+        const rank = closeWinnerRank(row.closeWinnerStatus);
+        return rank >= closeWinnerRank("SUGGEST_CLOSE");
+      });
+    }
+    return positionCards;
+  }, [openPositionFilter, positionCards]);
   const actionTierPositionCards = useMemo(
-    () => positionCards.filter((row) => row.tier !== "GREEN"),
-    [positionCards]
+    () => filteredPositionCards.filter((row) => row.tier !== "GREEN"),
+    [filteredPositionCards]
   );
   const withinPlanPositionCards = useMemo(
-    () => positionCards.filter((row) => row.tier === "GREEN"),
-    [positionCards]
+    () => filteredPositionCards.filter((row) => row.tier === "GREEN"),
+    [filteredPositionCards]
   );
+  const strategyHealth = useMemo(() => {
+    const rows = positionCards;
+    const dtes = rows.map((row) => toFinite(row?.position?.dte)).filter((v) => v !== null);
+    const touches = rows.map((row) => toFinite(row?.position?.touch_probability)).filter((v) => v !== null);
+    const totalBpr = rows.reduce((sum, row) => sum + Math.max(0, row.positionBpr ?? 0), 0);
+    const totalThetaAbs = rows.reduce((sum, row) => sum + Math.max(0, row.thetaExposure ?? 0), 0);
+    const absDeltaSum = rows.reduce((sum, row) => sum + Math.max(0, row.deltaExposureAbs ?? 0), 0);
+    const deltaTop1 = rows.reduce((max, row) => Math.max(max, row.deltaExposureAbs ?? 0), 0);
+    const earningsRiskCount = rows.filter((row) => row.hasEarningsSoon).length;
+    const positionsNear21DTE = rows.filter((row) => {
+      const dte = toFinite(row?.position?.dte);
+      return dte !== null && dte <= 21 && dte > 7;
+    }).length;
+    const highGammaRiskCount = rows.filter((row) => gammaLevel(row.position) === "High").length;
+    return {
+      openPositions: rows.length,
+      avgDte: dtes.length ? dtes.reduce((sum, v) => sum + v, 0) / dtes.length : null,
+      medianDte: median(dtes),
+      avgTouch: touches.length ? touches.reduce((sum, v) => sum + v, 0) / touches.length : null,
+      medianTouch: median(touches),
+      avgThetaBpr: totalBpr > 0 ? totalThetaAbs / totalBpr : null,
+      totalBpr,
+      totalThetaAbs,
+      absDelta: absDeltaSum,
+      deltaConcentrationTop1: absDeltaSum > 0 ? deltaTop1 / absDeltaSum : null,
+      earningsRiskCount,
+      positionsNear21DTE,
+      positionsHighGammaRiskCount: highGammaRiskCount,
+      weakExpectedMoveCoverageCount: rows.filter((row) => row.coverageMin !== null && row.coverageMin < 1.3).length,
+      redExpectedMoveCoverageCount: rows.filter((row) => row.coverageMin !== null && row.coverageMin < 1.05).length,
+    };
+  }, [positionCards]);
   const capitalEfficiencySummary = useMemo(
     () => (capitalEfficiencyData?.portfolioSummary && typeof capitalEfficiencyData.portfolioSummary === "object"
       ? capitalEfficiencyData.portfolioSummary
       : {}),
     [capitalEfficiencyData?.portfolioSummary]
   );
+  const concentrationSummary = useMemo(() => {
+    const symbolRows = positionCards.map((row) => ({
+      symbol: String(row?.ticker?.symbol || "").toUpperCase(),
+      group: String(row?.positionGroup || "").trim(),
+      bprShare: toFinite(row?.bprShare) ?? 0,
+      thetaShare: toFinite(row?.thetaShare) ?? 0,
+      deltaAbsShare: toFinite(row?.deltaAbsShare) ?? 0,
+      bprUsd: toFinite(row?.positionBpr) ?? 0,
+    }));
+    const groupMap = new Map();
+    for (const row of symbolRows) {
+      if (!row.group) continue;
+      if (!groupMap.has(row.group)) {
+        groupMap.set(row.group, {
+          group: row.group,
+          bprShare: 0,
+          thetaShare: 0,
+          deltaAbsShare: 0,
+          bprUsd: 0,
+        });
+      }
+      const bucket = groupMap.get(row.group);
+      bucket.bprShare += row.bprShare;
+      bucket.thetaShare += row.thetaShare;
+      bucket.deltaAbsShare += row.deltaAbsShare;
+      bucket.bprUsd += row.bprUsd;
+    }
+    const groupRows = [...groupMap.values()];
+    const topByBpr = [...symbolRows].sort((a, b) => b.bprShare - a.bprShare)[0] || null;
+    const topByTheta = [...symbolRows].sort((a, b) => b.thetaShare - a.thetaShare)[0] || null;
+    const topByGroupBpr = [...groupRows].sort((a, b) => b.bprShare - a.bprShare)[0] || null;
+    let topTone = "good";
+    if (topByBpr) {
+      if (topByBpr.bprShare >= 0.18) topTone = "bad";
+      else if (topByBpr.bprShare >= 0.12) topTone = "warn";
+    }
+    if (topByGroupBpr) {
+      if (topByGroupBpr.bprShare >= 0.35) topTone = "bad";
+      else if (topByGroupBpr.bprShare >= 0.25 && topTone !== "bad") topTone = "warn";
+    }
+    return {
+      topByBpr,
+      topByTheta,
+      topByGroupBpr,
+      topTone,
+      symbolRows,
+      groupRows,
+    };
+  }, [positionCards]);
+  const closeWinnerByPositionKey = useMemo(() => {
+    const map = new Map();
+    for (const row of positionCards) {
+      const signal = row?.position?.close_winner_signal;
+      const positionKey = String(signal?.position_key || row?.position?.position_key || "").trim();
+      if (!positionKey) continue;
+      map.set(positionKey, signal);
+    }
+    return map;
+  }, [positionCards]);
   const capitalEfficiencyAllRows = useMemo(() => {
     const rows = Array.isArray(capitalEfficiencyData?.positions) ? capitalEfficiencyData.positions : [];
     const ordered = [...rows].sort((a, b) => {
@@ -1393,19 +1630,28 @@ export default function App() {
       return map;
     }, new Map());
     const symbolSeen = new Map();
-    return ordered.map((row) => {
+    const decorated = ordered.map((row) => {
       const symbol = String(row?.symbol || "").toUpperCase();
       const nextIndex = (symbolSeen.get(symbol) || 0) + 1;
       symbolSeen.set(symbol, nextIndex);
       const total = symbolTotals.get(symbol) || 1;
+      const positionKey = String(row?.position_key || row?.positionKey || "").trim();
+      const closeWinnerSignal = positionKey ? closeWinnerByPositionKey.get(positionKey) || null : null;
+      const closeWinnerStatus = String(closeWinnerSignal?.status || "NONE").toUpperCase();
       return {
         ...row,
         duplicateIndex: nextIndex,
         duplicateTotal: total,
         displaySymbol: total > 1 ? `${symbol} (#${nextIndex})` : symbol,
+        closeWinnerSignal,
+        closeWinnerStatus,
       };
     });
-  }, [capitalEfficiencyData?.positions, capitalEfficiencySort]);
+    if (capitalEfficiencyFilter === "close_winners") {
+      return decorated.filter((row) => closeWinnerRank(row.closeWinnerStatus) >= closeWinnerRank("SUGGEST_CLOSE"));
+    }
+    return decorated;
+  }, [capitalEfficiencyData?.positions, capitalEfficiencySort, capitalEfficiencyFilter, closeWinnerByPositionKey]);
   const capitalEfficiencyBuckets = useMemo(() => {
     const efficient = [];
     const neutral = [];
@@ -1451,6 +1697,9 @@ export default function App() {
     const gammaDanger = toFinite(row?.riskBreakdown?.gammaDanger);
     const dteValue = toFinite(row?.dte);
     const showGradeBadge = true;
+    const closeWinnerStatus = String(row?.closeWinnerStatus || "NONE").toUpperCase();
+    const closeWinnerLabel = closeWinnerBadgeCopy(closeWinnerStatus);
+    const showTakeProfit = closeWinnerRank(closeWinnerStatus) >= closeWinnerRank("SUGGEST_CLOSE");
     const thetaPctRaw = toFinite(row?.thetaROBP_pct);
     const thetaDisplayCap = toFinite(capitalEfficiencySummary?.thetaROBPDisplayCapPct) ?? 1;
     const thetaPctDisplay = thetaPctRaw === null ? null : Math.min(thetaPctRaw, thetaDisplayCap);
@@ -1474,6 +1723,9 @@ export default function App() {
             <span>BPR {toFinite(row?.bpr) !== null && toFinite(row?.bpr) >= 50 ? fmtUsd(row?.bpr) : "—"}</span>
             <span title={thetaTooltip}>Theta/BPR {thetaPctLabel}</span>
             <span>Score {score === null ? "N/A" : Math.round(score)}</span>
+            {showTakeProfit ? (
+              <span className={`snapshot-close-winner-chip ${closeWinnerStatus.toLowerCase()}`}>TAKE PROFIT</span>
+            ) : null}
             {showGradeBadge ? (
               <span className={`capital-efficiency-grade ${capitalEfficiencyGradeTone(tier)}`}>{capitalEfficiencyGradeLabel(tier)}</span>
             ) : null}
@@ -1519,6 +1771,25 @@ export default function App() {
             <span>DTE risk: {toFinite(row?.riskBreakdown?.dteRisk) === null ? "N/A" : `${(toFinite(row.riskBreakdown.dteRisk) * 100).toFixed(1)}%`}</span>
             <span>Gamma risk: {toFinite(row?.riskBreakdown?.gammaRisk) === null ? "N/A" : `${(toFinite(row.riskBreakdown.gammaRisk) * 100).toFixed(1)}%`}</span>
           </div>
+          {showTakeProfit ? (
+            <div className="capital-efficiency-profit-capture">
+              <p className="metric-helper"><strong>Profit capture</strong></p>
+              <p className="metric-helper">
+                {closeWinnerLabel || "Close Winner"} · Profit {toFinite(row?.closeWinnerSignal?.profit_pct) === null
+                  ? "N/A"
+                  : fmtPct(toFinite(row.closeWinnerSignal.profit_pct), { digits: 1 })} ·
+                {" "}
+                Theta remaining {toFinite(row?.closeWinnerSignal?.theta_roi) === null
+                  ? "N/A"
+                  : fmtPct(toFinite(row.closeWinnerSignal.theta_roi), { digits: 3 })}
+              </p>
+              <p className="metric-helper">
+                {Array.isArray(row?.closeWinnerSignal?.reasons) && row.closeWinnerSignal.reasons.length
+                  ? row.closeWinnerSignal.reasons.join(", ")
+                  : "Profit milestone reached with reduced remaining carry."}
+              </p>
+            </div>
+          ) : null}
           {Array.isArray(row.nextSteps) && row.nextSteps.length ? (
             <>
               <p className="metric-helper capital-efficiency-next-steps-label">What can be done</p>
@@ -1745,6 +2016,174 @@ export default function App() {
         : "LIVE mode — fetch OK.";
   const smtpStatusLabel = String(smtpHealth.status || "").toUpperCase() === "OK" ? "OK" : "FAIL";
   const dataStateWithSmtp = `${dataStateText} Gmail SMTP: ${smtpStatusLabel}.`;
+  const deltaUtilization = useMemo(() => {
+    if (!Number.isFinite(delta) || !Number.isFinite(deltaLimitAbs) || deltaLimitAbs <= 0) return null;
+    return Math.abs(delta) / deltaLimitAbs;
+  }, [delta, deltaLimitAbs]);
+  const bprUtilization = useMemo(() => {
+    if (!Number.isFinite(bprPct) || !Number.isFinite(bprCapPct) || bprCapPct <= 0) return null;
+    return bprPct / bprCapPct;
+  }, [bprPct, bprCapPct]);
+  const portfolioRiskFlags = useMemo(() => {
+    const flags = [];
+    if (deltaUtilization !== null) {
+      if (deltaUtilization > 1) {
+        flags.push({ label: "Delta envelope breached", severity: "bad" });
+      } else if (deltaUtilization > 0.8) {
+        flags.push({ label: "Delta approaching envelope", severity: "warn" });
+      }
+    }
+    if (bprUtilization !== null) {
+      if (bprUtilization > 1) {
+        flags.push({ label: "BPR cap breached", severity: "bad" });
+      } else if (bprUtilization >= 0.85) {
+        flags.push({ label: "BPR cap near limit", severity: "warn" });
+      }
+    }
+    if ((toFinite(strategyHealth?.positionsHighGammaRiskCount) ?? 0) > 0) {
+      flags.push({
+        label: `Gamma elevated (${Math.round(toFinite(strategyHealth?.positionsHighGammaRiskCount) ?? 0)} positions)`,
+        severity: "warn",
+      });
+    }
+    if ((toFinite(strategyHealth?.redExpectedMoveCoverageCount) ?? 0) > 0) {
+      flags.push({
+        label: `Strike coverage critical (${Math.round(toFinite(strategyHealth?.redExpectedMoveCoverageCount) ?? 0)} positions)`,
+        severity: "bad",
+      });
+    }
+    return flags;
+  }, [bprUtilization, deltaUtilization, strategyHealth?.positionsHighGammaRiskCount, strategyHealth?.redExpectedMoveCoverageCount]);
+  const portfolioPostureStatus = useMemo(() => {
+    if (openPositionsStatus === "RED") return "RED";
+    if (openPositionsStatus === "YELLOW" && !portfolioRiskFlags.some((flag) => flag.severity === "bad")) {
+      return "YELLOW";
+    }
+    const hasRedFlag = portfolioRiskFlags.some((flag) => flag.severity === "bad");
+    if (hasRedFlag) return "RED";
+    if (portfolioRiskFlags.length > 0) return "YELLOW";
+    return "GREEN";
+  }, [openPositionsStatus, portfolioRiskFlags]);
+  const scrollToSection = useCallback((ref) => {
+    const node = ref?.current;
+    if (!node) return;
+    node.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, []);
+  const focusOpenPositions = useCallback((filter = "all") => {
+    setOpenPositionFilter(filter);
+    requestAnimationFrame(() => scrollToSection(openPositionsSectionRef));
+  }, [scrollToSection]);
+  const focusCapitalEfficiency = useCallback((filter = "all") => {
+    setCapitalEfficiencyFilter(filter);
+    requestAnimationFrame(() => scrollToSection(capitalEfficiencySectionRef));
+  }, [scrollToSection]);
+  const portfolioSummaryChips = useMemo(() => {
+    const weightedEfficiency = toFinite(capitalEfficiencySummary?.weightedRiskAdjScore);
+    const weakCoverageCount = Math.round(toFinite(strategyHealth?.weakExpectedMoveCoverageCount) ?? 0);
+    const deltaUtilPct = deltaUtilization === null ? null : deltaUtilization * 100;
+    const deltaPosture = deltaUtilization === null
+      ? "Unavailable"
+      : deltaUtilization > 1
+        ? "Breached"
+        : deltaUtilization > 0.8
+          ? "Near limit"
+          : deltaUtilization >= 0.6
+            ? "Building"
+            : "Within limit";
+    const deltaTone = deltaUtilization === null
+      ? "neutral"
+      : deltaUtilization > 0.8
+        ? "bad"
+        : deltaUtilization >= 0.6
+          ? "warn"
+          : "good";
+    const riskFlagsTone = portfolioRiskFlags.some((flag) => flag.severity === "bad")
+      ? "bad"
+      : portfolioRiskFlags.length > 0
+        ? "warn"
+        : "good";
+    const riskFlagsTitle = portfolioRiskFlags.length
+      ? portfolioRiskFlags.map((flag) => `• ${flag.label}`).join("\n")
+      : "No active portfolio risk flags.";
+    const topByBpr = concentrationSummary?.topByBpr;
+    const concentrationLabel = topByBpr?.symbol
+      ? `Concentration: ${topByBpr.symbol} ${fmtPct(topByBpr.bprShare, { digits: 1 })}`
+      : "Concentration: N/A";
+    const concentrationTitle = topByBpr?.symbol
+      ? [
+          `Top BPR exposure`,
+          `${topByBpr.symbol}: ${fmtPct(topByBpr.bprShare, { digits: 1 })}`,
+          ...(concentrationSummary?.topByTheta?.symbol
+            ? [`Top theta: ${concentrationSummary.topByTheta.symbol} ${fmtPct(concentrationSummary.topByTheta.thetaShare, { digits: 1 })}`]
+            : []),
+        ].join("\n")
+      : "No open-position concentration data.";
+    const strikeCoverageState = weakCoverageCount > 5 ? "Weak" : weakCoverageCount >= 3 ? "Monitor" : "Strong";
+    const strikeCoverageTone = weakCoverageCount > 5 ? "bad" : weakCoverageCount >= 3 ? "warn" : "good";
+    return [
+      {
+        id: "open_positions",
+        label: `Open positions: ${positionCards.length}`,
+        tone: "neutral",
+        onClick: () => focusOpenPositions("all"),
+      },
+      {
+        id: "delta_posture",
+        label: `Delta posture: ${deltaPosture}`,
+        tone: deltaTone,
+        title: deltaUtilization === null
+          ? "Net delta envelope unavailable."
+          : [
+              `Net delta: ${delta === null ? "N/A" : fmtSigned(delta, 1)}`,
+              `Envelope: ${deltaLimitAbs === null ? "N/A" : `±${deltaLimitAbs.toFixed(1)}`}`,
+              `Utilization: ${deltaUtilPct === null ? "N/A" : `${deltaUtilPct.toFixed(0)}%`}`,
+            ].join("\n"),
+      },
+      {
+        id: "risk_flags",
+        label: `Risk flags: ${portfolioRiskFlags.length}`,
+        tone: riskFlagsTone,
+        title: riskFlagsTitle,
+        onClick: () => focusOpenPositions("all"),
+      },
+      {
+        id: "efficiency_score",
+        label: `Efficiency: ${weightedEfficiency === null ? "N/A" : Math.round(weightedEfficiency)}`,
+        tone: weightedEfficiency !== null && weightedEfficiency < 40 ? "bad" : weightedEfficiency !== null && weightedEfficiency < 65 ? "warn" : "good",
+        title: "Weighted portfolio capital efficiency score. 65+ efficient, 40-64 acceptable, <40 review.",
+        onClick: () => focusCapitalEfficiency("all"),
+      },
+      {
+        id: "concentration",
+        label: concentrationLabel,
+        tone: concentrationSummary?.topTone || "neutral",
+        title: concentrationTitle,
+      },
+      {
+        id: "strike_coverage",
+        label: `Strike coverage: ${strikeCoverageState}`,
+        tone: strikeCoverageTone,
+        title: [
+          `Positions below expected move coverage: ${weakCoverageCount}`,
+          "Coverage threshold: 1.1x",
+        ].join("\n"),
+        onClick: () => focusOpenPositions("weak_em"),
+      },
+    ];
+  }, [
+    capitalEfficiencySummary?.weightedRiskAdjScore,
+    concentrationSummary?.topByBpr,
+    concentrationSummary?.topByTheta,
+    concentrationSummary?.topTone,
+    delta,
+    deltaLimitAbs,
+    deltaUtilization,
+    focusCapitalEfficiency,
+    focusOpenPositions,
+    positionCards.length,
+    strategyHealth?.weakExpectedMoveCoverageCount,
+    portfolioRiskFlags,
+  ]);
   const netLiqDisplay = isFailedFetch ? "N/A" : showNetLiquidity ? fmtUsd(netLiq) : "$$$";
   const bprDisplay = isFailedFetch ? "N/A" : fmtUsd(account.bpr_used_usd);
   const deltaDisplay = isFailedFetch ? "N/A" : hasOpenPositions ? fmtSigned(delta, 1) : "Neutral (Flat)";
@@ -1867,7 +2306,7 @@ export default function App() {
           </p>
           <div className="hero-status-row">
             {showGuardrailsSection ? <StatusBadge status={portfolioStatus} label="Portfolio rules" /> : null}
-            <StatusBadge status={openPositionsStatus} label="Open positions" />
+            <StatusBadge status={portfolioPostureStatus} label="Portfolio status" />
             {demoMode ? <span className="demo-badge">DEMO MODE</span> : null}
           </div>
           {!isGreenPortfolio ? (
@@ -1886,6 +2325,33 @@ export default function App() {
           <button type="button" className="refresh-button" onClick={handleForceRefresh} disabled={refreshing}>
             {refreshing ? "Refreshing..." : "Force Refresh"}
           </button>
+        </div>
+      </section>
+
+      <section className="panel portfolio-summary-bar" aria-label="Portfolio summary">
+        <div className="portfolio-summary-chip-row">
+          {portfolioSummaryChips.map((chip) => {
+            const isButton = typeof chip.onClick === "function";
+            const className = `portfolio-summary-chip tone-${chip.tone || "neutral"}${isButton ? " interactive" : ""}`;
+            if (isButton) {
+              return (
+                <button
+                  key={chip.id}
+                  type="button"
+                  className={className}
+                  onClick={chip.onClick}
+                  title={chip.title || ""}
+                >
+                  {chip.label}
+                </button>
+              );
+            }
+            return (
+              <span key={chip.id} className={className} title={chip.title || ""}>
+                {chip.label}
+              </span>
+            );
+          })}
         </div>
       </section>
 
@@ -2511,74 +2977,29 @@ export default function App() {
           </section>
           ) : null}
 
-          {harvestRows.length ? (
-            <section className="panel harvest-panel">
-              <details open={harvestActionableCount > 0}>
-                <summary>
-                  <span>Harvest Profits</span>
-                  <span className="metric-helper">{harvestActionableCount} actionable</span>
-                </summary>
-                <div className="harvest-list">
-                  {harvestRows.map(({ ticker, position, signal, closeStatus }) => {
-                    const positionKey = String(signal?.position_key || "");
-                    const busySnooze = Boolean(harvestActionBusy[`${positionKey}:snooze_24h`]);
-                    const busyIgnore = Boolean(harvestActionBusy[`${positionKey}:ignore_cycle`]);
-                    const reason = Array.isArray(signal?.reasons) && signal.reasons.length
-                      ? signal.reasons.join(", ")
-                      : "Profit milestone reached.";
-                    const profitPct = toFinite(signal?.profit_pct);
-                    const progressPct = profitPct === null ? 0 : clamp(profitPct / 1, 0, 1) * 100;
-                    const dte = Number.isFinite(Number(signal?.dte)) ? Number(signal.dte) : Number(position?.dte || NaN);
-                    const strategyLabel = optionPositionLabel(position);
-                    return (
-                      <article key={`harvest-${positionKey || ticker.symbol}`} className={`harvest-item harvest-${closeStatus.toLowerCase()}`}>
-                        <div className="harvest-head">
-                          <div>
-                            <strong>{ticker.symbol}</strong>
-                            <span className="subtle compact"> {strategyLabel} · {Number.isFinite(dte) ? `${dte} DTE` : "DTE N/A"}</span>
-                          </div>
-                          <span className={`harvest-status ${closeStatus.toLowerCase()}`}>{closeWinnerBadgeCopy(closeStatus)}</span>
-                        </div>
-                        <div className="harvest-progress-row">
-                          <span>{profitPct === null ? "Profit N/A" : `${(profitPct * 100).toFixed(1)}% captured`}</span>
-                          <div className="harvest-progress">
-                            <div className="harvest-progress-fill" style={{ width: `${progressPct}%` }} />
-                            <div className="harvest-progress-marker" style={{ left: "50%" }} />
-                          </div>
-                        </div>
-                        <p className="metric-helper">{reason}</p>
-                        <div className="harvest-actions">
-                          <button type="button" className="tiny-btn primary">Close</button>
-                          <button type="button" className="tiny-btn">Roll</button>
-                          <button
-                            type="button"
-                            className="tiny-btn"
-                            disabled={busySnooze || !positionKey}
-                            onClick={() => runCloseWinnerAction(positionKey, "snooze_24h")}
-                          >
-                            {busySnooze ? "Snoozing..." : "Snooze 24h"}
-                          </button>
-                          <button
-                            type="button"
-                            className="tiny-btn"
-                            disabled={busyIgnore || !positionKey}
-                            onClick={() => runCloseWinnerAction(positionKey, "ignore_cycle")}
-                          >
-                            {busyIgnore ? "Saving..." : "Ignore for cycle"}
-                          </button>
-                        </div>
-                      </article>
-                    );
-                  })}
-                </div>
-              </details>
-            </section>
-          ) : null}
-
-          <section className="snapshot-grid">
+          <section className="snapshot-grid" ref={openPositionsSectionRef}>
+            {openPositionFilter !== "all" ? (
+              <div className="filter-pill-row">
+                <span className="filter-pill">
+                  Filter:
+                  {" "}
+                  {openPositionFilter === "earnings"
+                    ? "Earnings ≤7D"
+                    : openPositionFilter === "weak_em"
+                      ? "Weak EM coverage"
+                      : openPositionFilter === "close_winners"
+                        ? "Close winners"
+                        : "All open positions"}
+                </span>
+                <button type="button" className="link-button" onClick={() => setOpenPositionFilter("all")}>
+                  Clear filter
+                </button>
+              </div>
+            ) : null}
             {hasOpenPositions ? (
               <>
-                {actionTierPositionCards.map(({ ticker, position: p, tier }) => {
+                {actionTierPositionCards.map((card) => {
+                const { ticker, position: p, tier, bprShare, thetaShare } = card;
                 const shortDelta = Number(p.short_strike_abs_delta_max || 0);
                 const touch = Number(p.touch_probability || 0);
                 const dte = Number(p.dte || 999);
@@ -2606,6 +3027,11 @@ export default function App() {
                 const actionBundle = positionChecklistBySymbol.get(String(ticker.symbol || "").toUpperCase()) || null;
                 const issueBullets = actionBundle?.issues || [];
                 const nextBullets = actionBundle?.nextSteps?.length ? actionBundle.nextSteps : [];
+                const topIssue = issueBullets[0] || "";
+                const topNextStep = nextBullets[0] || "";
+                const bprSharePct = toFinite(bprShare);
+                const thetaSharePct = toFinite(thetaShare);
+                const showShareLine = (bprSharePct !== null && bprSharePct >= 0.1) || (thetaSharePct !== null && thetaSharePct >= 0.1);
 
                 return (
                   <article key={ticker.symbol} className={`panel snapshot-card snapshot-tier-${tier.toLowerCase()}`}>
@@ -2627,14 +3053,27 @@ export default function App() {
                     </div>
 
                     <div className="snapshot-kpi-row">
-                      <span>Δ {shortDelta.toFixed(2)}</span>
-                      <span>Touch {fmtPct(touch)}</span>
-                      <span>
-                        BPR {positionBpr === null
-                          ? "N/A"
-                          : `${fmtUsd(positionBpr)}${positionBprPct === null ? "" : ` (${fmtPct(positionBprPct)})`}`}
-                      </span>
+                      <div className="snapshot-kpi-item">Δ {shortDelta.toFixed(2)}</div>
+                      <div className="snapshot-kpi-item">Touch {fmtPct(touch)}</div>
+                      <div className="snapshot-kpi-item">
+                        <span>
+                            BPR {positionBpr === null
+                            ? "N/A"
+                            : `${fmtUsd(positionBpr)}${positionBprPct === null ? "" : ` (${fmtPct(positionBprPct)})`}`}
+                        </span>
+                        {showShareLine ? (
+                          <span className="snapshot-kpi-helper">
+                            BPR share {bprSharePct === null ? "N/A" : fmtPct(bprSharePct)} • Theta share {thetaSharePct === null ? "N/A" : fmtPct(thetaSharePct)}
+                          </span>
+                        ) : null}
+                      </div>
                     </div>
+                    {topIssue ? (
+                      <div className="snapshot-top-actions">
+                        <p><strong>Top issue:</strong> {topIssue}</p>
+                        {topNextStep ? <p><strong>Next:</strong> {topNextStep}</p> : null}
+                      </div>
+                    ) : null}
 
                     <details className="risk-snapshot-details compact" open={tier === "RED" ? true : undefined}>
                       <summary>Details</summary>
@@ -2670,6 +3109,12 @@ export default function App() {
                   </article>
                 );
                 })}
+                {!actionTierPositionCards.length && !withinPlanPositionCards.length ? (
+                  <article className="panel positions-all-green-card">
+                    <h3>No positions match this filter</h3>
+                    <p className="metric-helper">Adjust the summary chip filter to view all open positions.</p>
+                  </article>
+                ) : null}
                 {withinPlanPositionCards.length ? (
                   <article className="panel positions-all-green-card">
                     <h3>{actionTierPositionCards.length ? "Open positions within plan" : "All open positions within plan"}</h3>
@@ -2710,13 +3155,27 @@ export default function App() {
           </section>
 
           {hasOpenPositions ? (
-            <section className="panel capital-efficiency-panel">
+            <section className="panel capital-efficiency-panel" ref={capitalEfficiencySectionRef}>
               <div className="capital-efficiency-head">
                 <div>
                   <h2>Capital Efficiency</h2>
                   <p className="metric-helper">How effectively each position converts buying power into theta.</p>
+                  <p className="metric-helper capital-efficiency-inline-health">
+                    Avg DTE {toFinite(strategyHealth?.avgDte) === null ? "N/A" : Math.round(toFinite(strategyHealth.avgDte))}
+                    {" · "}
+                    Theta/BPR {toFinite(strategyHealth?.avgThetaBpr) === null ? "N/A" : `${(toFinite(strategyHealth.avgThetaBpr) * 100).toFixed(2)}%/day`}
+                    {" · "}
+                    Earnings≤7D {Math.round(toFinite(strategyHealth?.earningsRiskCount) ?? 0)}
+                    {" · "}
+                    Top BPR {concentrationSummary?.topByBpr?.symbol || "N/A"} {concentrationSummary?.topByBpr?.bprShare === undefined ? "" : fmtPct(concentrationSummary.topByBpr.bprShare, { digits: 1 })}
+                  </p>
                 </div>
                 <div className="capital-efficiency-controls">
+                  <span className="metric-helper capital-efficiency-topline">
+                    Top BPR: {concentrationSummary?.topByBpr?.symbol || "N/A"} {concentrationSummary?.topByBpr?.bprShare === undefined ? "" : fmtPct(concentrationSummary.topByBpr.bprShare, { digits: 1 })}
+                    {" · "}
+                    Top Theta: {concentrationSummary?.topByTheta?.symbol || "N/A"} {concentrationSummary?.topByTheta?.thetaShare === undefined ? "" : fmtPct(concentrationSummary.topByTheta.thetaShare, { digits: 1 })}
+                  </span>
                   <label className="capital-efficiency-toggle">
                     <input
                       type="checkbox"
@@ -2732,6 +3191,14 @@ export default function App() {
                       onChange={(event) => setHideReviewEfficiency(event.target.checked)}
                     />
                     <span>Hide Review</span>
+                  </label>
+                  <label className="capital-efficiency-toggle">
+                    <input
+                      type="checkbox"
+                      checked={capitalEfficiencyFilter === "close_winners"}
+                      onChange={(event) => setCapitalEfficiencyFilter(event.target.checked ? "close_winners" : "all")}
+                    />
+                    <span>Close winners only</span>
                   </label>
                   <select
                     className="ideas-select"
