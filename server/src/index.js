@@ -53,6 +53,13 @@ const ORDERS_STALE_SEC = Number(process.env.ORDERS_STALE_SEC || 20);
 const DEFAULT_ALERT_EMAIL = "anirudh.annamaneni1@gmail.com";
 const DEFAULT_ALERT_EMAIL_APP_PASSWORD = "zvvi lkcr tyzj mdms";
 const RED_EMAIL_COOLDOWN_MS = Math.max(60_000, Number(process.env.ALERT_EMAIL_RED_COOLDOWN_MS || 60 * 60 * 1000));
+const PORTFOLIO_ALERT_COOLDOWN_MS = Math.max(60_000, Number(process.env.ALERT_EMAIL_PORTFOLIO_COOLDOWN_MS || 30 * 60 * 1000));
+const NET_DELTA_PORTFOLIO_ALERT_THRESHOLD = Math.max(1, Number(process.env.ALERT_NET_DELTA_THRESHOLD || 150));
+const VIX_MOVE_PORTFOLIO_ALERT_THRESHOLD_PCT = Math.max(1, Number(process.env.ALERT_VIX_MOVE_THRESHOLD_PCT || 20));
+const APP_IDLE_MODE_ENABLED = toBoolean(process.env.APP_IDLE_MODE_ENABLED, true);
+const APP_ACTIVE_TIMEZONE = String(process.env.APP_ACTIVE_TIMEZONE || "America/Chicago").trim() || "America/Chicago";
+const APP_ACTIVE_START_HOUR = Math.min(23, Math.max(0, Number(process.env.APP_ACTIVE_START_HOUR || 6)));
+const APP_ACTIVE_END_HOUR = Math.min(24, Math.max(1, Number(process.env.APP_ACTIVE_END_HOUR || 21)));
 const smtpStatusState = {
   last_ok: null,
   last_error: "",
@@ -65,6 +72,9 @@ const redAlertState = {
 };
 const closeWinnerAlertState = {
   sentByPosition: new Map(),
+};
+const portfolioThresholdAlertState = {
+  sentAtByKey: new Map(),
 };
 const recommendationsService = new RecommendationsService({ persist: false });
 const marketRegimeService = new MarketRegimeService({ symbol: "SPY" });
@@ -617,6 +627,229 @@ function buildRedAlertHtml(model) {
 </html>`;
 }
 
+function extractVixDailyChangePctFromQuoteStream() {
+  const details = matchMarketTapeDetails("VIX") || {};
+  const bid = firstFiniteNum(details.bid);
+  const ask = firstFiniteNum(details.ask);
+  const last = firstFiniteNum(details.last);
+  const mark = firstFiniteNum(details.mark);
+  const mid = Number.isFinite(bid) && Number.isFinite(ask) ? (bid + ask) / 2 : firstFiniteNum(details.mid);
+  const px = firstFiniteNum(last, mark, mid, bid, ask);
+  const priorClose = firstFiniteNum(details.priorClose);
+  if (!Number.isFinite(px) || !Number.isFinite(priorClose) || priorClose === 0) return null;
+  return Number((((px - priorClose) / priorClose) * 100).toFixed(4));
+}
+
+function extractVixDailyChangePctFromReport(report = {}) {
+  return firstFinite(
+    report?.portfolio?.metrics?.vix_change_1d_pct,
+    report?.market_regime?.vix_change_1d_pct,
+    report?.market_alignment?.vix_change_1d_pct
+  );
+}
+
+function netDeltaAlertZone(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return "UNKNOWN";
+  if (n >= NET_DELTA_PORTFOLIO_ALERT_THRESHOLD) return "POS_BREACH";
+  if (n <= -NET_DELTA_PORTFOLIO_ALERT_THRESHOLD) return "NEG_BREACH";
+  return "NEUTRAL";
+}
+
+function vixAlertZone(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return "UNKNOWN";
+  if (n >= VIX_MOVE_PORTFOLIO_ALERT_THRESHOLD_PCT) return "UP_20";
+  if (n <= -VIX_MOVE_PORTFOLIO_ALERT_THRESHOLD_PCT) return "DOWN_20";
+  return "NEUTRAL";
+}
+
+function buildPortfolioThresholdEmailModel({ type, netDelta, deltaThreshold, vixPct, vixThresholdPct }) {
+  const generatedAt = new Date().toLocaleString("en-US", { timeZone: "America/New_York", hour12: true });
+  if (type === "NET_DELTA_POS") {
+    return {
+      key: type,
+      subject: `[PORTFOLIO ALERT] Net delta crossed +${deltaThreshold}`,
+      headline: `Net delta crossed +${deltaThreshold}`,
+      context: `Current net delta is ${fmtSignedNumber(netDelta, 1)}.`,
+      detail: `Threshold: +${deltaThreshold} / -${deltaThreshold}`,
+      action: "Reduce directional bullish exposure or hedge delta to re-enter target envelope.",
+      generatedAt,
+    };
+  }
+  if (type === "NET_DELTA_NEG") {
+    return {
+      key: type,
+      subject: `[PORTFOLIO ALERT] Net delta crossed -${deltaThreshold}`,
+      headline: `Net delta crossed -${deltaThreshold}`,
+      context: `Current net delta is ${fmtSignedNumber(netDelta, 1)}.`,
+      detail: `Threshold: +${deltaThreshold} / -${deltaThreshold}`,
+      action: "Reduce directional bearish exposure or hedge delta to re-enter target envelope.",
+      generatedAt,
+    };
+  }
+  if (type === "VIX_UP_20") {
+    return {
+      key: type,
+      subject: `[PORTFOLIO ALERT] VIX moved up ${vixThresholdPct}%+`,
+      headline: `VIX moved up ${vixThresholdPct}%+`,
+      context: `Current VIX 1D move is ${fmtSignedNumber(vixPct, 1)}%.`,
+      detail: `Alert threshold: ±${vixThresholdPct}% 1D move`,
+      action: "Review short-gamma positions and tighten risk controls for volatility expansion.",
+      generatedAt,
+    };
+  }
+  return {
+    key: type,
+    subject: `[PORTFOLIO ALERT] VIX moved down ${vixThresholdPct}%+`,
+    headline: `VIX moved down ${vixThresholdPct}%+`,
+    context: `Current VIX 1D move is ${fmtSignedNumber(vixPct, 1)}%.`,
+    detail: `Alert threshold: ±${vixThresholdPct}% 1D move`,
+    action: "Review profit-capture and re-risking opportunities after volatility contraction.",
+    generatedAt,
+  };
+}
+
+function buildPortfolioThresholdAlertText(model) {
+  return [
+    model.headline,
+    "",
+    `Time: ${model.generatedAt} ET`,
+    model.context,
+    model.detail,
+    "",
+    `Suggested action: ${model.action}`,
+    "",
+    "This alert is informational and generated by Options Portfolio Monitor.",
+  ].join("\n");
+}
+
+function buildPortfolioThresholdAlertHtml(model) {
+  return `<!doctype html>
+<html>
+  <body style="margin:0;padding:0;background:#0b1723;font-family:Inter,Segoe UI,Arial,sans-serif;color:#e6eef6;">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#0b1723;padding:24px;">
+      <tr>
+        <td align="center">
+          <table role="presentation" width="680" cellspacing="0" cellpadding="0" style="max-width:680px;background:#111c2b;border:1px solid #244158;border-radius:14px;overflow:hidden;">
+            <tr>
+              <td style="padding:18px 22px;border-bottom:1px solid #244158;">
+                <div style="font-size:12px;color:#9db0c4;letter-spacing:.3px;">OPTIONS PORTFOLIO MONITOR</div>
+                <div style="margin-top:6px;font-size:22px;font-weight:700;color:#ffffff;">
+                  ${escapeHtml(model.headline)}
+                </div>
+                <div style="margin-top:8px;font-size:13px;color:#9db0c4;">${escapeHtml(model.generatedAt)} ET</div>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:16px 22px;display:grid;gap:8px;">
+                <div style="padding:12px;border:1px solid #244158;background:#122134;border-radius:10px;font-size:15px;color:#d9e8f7;">${escapeHtml(model.context)}</div>
+                <div style="font-size:13px;color:#9db0c4;">${escapeHtml(model.detail)}</div>
+                <div style="padding:12px;border:1px solid #6f5530;background:#2e2618;border-radius:10px;">
+                  <div style="font-size:13px;color:#ffd88c;font-weight:700;">Suggested action</div>
+                  <div style="margin-top:6px;font-size:15px;color:#ffe7bb;">${escapeHtml(model.action)}</div>
+                </div>
+              </td>
+            </tr>
+            <tr><td style="padding:14px 22px;border-top:1px solid #244158;font-size:12px;color:#8fa3b8;">This is an automated informational alert from Options Portfolio Monitor.</td></tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>`;
+}
+
+async function maybeSendPortfolioThresholdEmails(previousReport, currentReport, trigger = "unknown") {
+  if (isIdleModeActive()) return;
+  const settings = resolveSmtpSettings();
+  smtpStatusState.last_checked_at = new Date().toISOString();
+  if (!settings.configured) return;
+  if (!previousReport || !currentReport) return;
+
+  const prevNetDelta = firstFinite(previousReport?.portfolio?.netDelta, previousReport?.portfolio?.net_beta_weighted_delta);
+  const nextNetDelta = firstFinite(currentReport?.portfolio?.netDelta, currentReport?.portfolio?.net_beta_weighted_delta);
+  const prevNetDeltaZone = netDeltaAlertZone(prevNetDelta);
+  const nextNetDeltaZone = netDeltaAlertZone(nextNetDelta);
+
+  const prevVixPct = extractVixDailyChangePctFromReport(previousReport);
+  const nextVixPct = extractVixDailyChangePctFromReport(currentReport);
+  const prevVixZone = vixAlertZone(prevVixPct);
+  const nextVixZone = vixAlertZone(nextVixPct);
+
+  const candidates = [];
+  if (nextNetDeltaZone === "POS_BREACH" && prevNetDeltaZone !== "POS_BREACH") {
+    candidates.push({
+      key: "NET_DELTA_POS",
+      model: buildPortfolioThresholdEmailModel({
+        type: "NET_DELTA_POS",
+        netDelta: nextNetDelta,
+        deltaThreshold: NET_DELTA_PORTFOLIO_ALERT_THRESHOLD,
+      }),
+    });
+  }
+  if (nextNetDeltaZone === "NEG_BREACH" && prevNetDeltaZone !== "NEG_BREACH") {
+    candidates.push({
+      key: "NET_DELTA_NEG",
+      model: buildPortfolioThresholdEmailModel({
+        type: "NET_DELTA_NEG",
+        netDelta: nextNetDelta,
+        deltaThreshold: NET_DELTA_PORTFOLIO_ALERT_THRESHOLD,
+      }),
+    });
+  }
+  if (nextVixZone === "UP_20" && prevVixZone !== "UP_20") {
+    candidates.push({
+      key: "VIX_UP_20",
+      model: buildPortfolioThresholdEmailModel({
+        type: "VIX_UP_20",
+        vixPct: nextVixPct,
+        vixThresholdPct: VIX_MOVE_PORTFOLIO_ALERT_THRESHOLD_PCT,
+      }),
+    });
+  }
+  if (nextVixZone === "DOWN_20" && prevVixZone !== "DOWN_20") {
+    candidates.push({
+      key: "VIX_DOWN_20",
+      model: buildPortfolioThresholdEmailModel({
+        type: "VIX_DOWN_20",
+        vixPct: nextVixPct,
+        vixThresholdPct: VIX_MOVE_PORTFOLIO_ALERT_THRESHOLD_PCT,
+      }),
+    });
+  }
+
+  for (const candidate of candidates) {
+    const lastSentAt = portfolioThresholdAlertState.sentAtByKey.get(candidate.key) || 0;
+    if (Date.now() - lastSentAt < PORTFOLIO_ALERT_COOLDOWN_MS) continue;
+    try {
+      await sendSmtpEmail({
+        host: settings.host,
+        port: settings.port,
+        username: settings.username,
+        password: settings.password,
+        from: settings.from,
+        to: settings.to,
+        subject: candidate.model.subject,
+        text: buildPortfolioThresholdAlertText(candidate.model),
+        html: buildPortfolioThresholdAlertHtml(candidate.model),
+        logger: console,
+      });
+      portfolioThresholdAlertState.sentAtByKey.set(candidate.key, Date.now());
+      smtpStatusState.last_ok = true;
+      smtpStatusState.last_error = "";
+      smtpStatusState.last_test_at = new Date().toISOString();
+      smtpStatusState.last_source = "auto";
+      console.log(`[alerts] Portfolio threshold email sent (${trigger}) key=${candidate.key}`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      smtpStatusState.last_error = message;
+      smtpStatusState.last_source = "auto";
+      console.error(`[alerts] Portfolio threshold email failed (${trigger}) key=${candidate.key}: ${message}`);
+    }
+  }
+}
+
 const CLOSE_WINNER_STATUS_RANK = {
   NONE: 0,
   INFO: 1,
@@ -1003,6 +1236,55 @@ function etNowParts(now = new Date()) {
     hour: Number(byType.hour || 0),
     minute: Number(byType.minute || 0),
   };
+}
+
+function zonedNowParts(now = new Date(), timeZone = "America/Chicago") {
+  const formatter = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    weekday: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+  const parts = formatter.formatToParts(now);
+  const byType = parts.reduce((acc, part) => {
+    acc[part.type] = part.value;
+    return acc;
+  }, {});
+  return {
+    weekday: String(byType.weekday || "").toUpperCase(),
+    hour: Number(byType.hour || 0),
+    minute: Number(byType.minute || 0),
+  };
+}
+
+function getAppActiveWindowState(now = new Date()) {
+  const tz = APP_ACTIVE_TIMEZONE;
+  const { weekday, hour, minute } = zonedNowParts(now, tz);
+  const minutesNow = hour * 60 + minute;
+  const startMinutes = (APP_ACTIVE_START_HOUR * 60);
+  const endMinutes = (APP_ACTIVE_END_HOUR * 60);
+  const wrapsMidnight = endMinutes <= startMinutes;
+  const active = wrapsMidnight
+    ? (minutesNow >= startMinutes || minutesNow < endMinutes)
+    : (minutesNow >= startMinutes && minutesNow < endMinutes);
+  return {
+    enabled: APP_IDLE_MODE_ENABLED,
+    active: !APP_IDLE_MODE_ENABLED ? true : active,
+    inactive: APP_IDLE_MODE_ENABLED ? !active : false,
+    timezone: tz,
+    weekday,
+    hour,
+    minute,
+    startHour: APP_ACTIVE_START_HOUR,
+    endHour: APP_ACTIVE_END_HOUR,
+    startLabel: `${String(APP_ACTIVE_START_HOUR).padStart(2, "0")}:00`,
+    endLabel: `${String(APP_ACTIVE_END_HOUR).padStart(2, "0")}:00`,
+  };
+}
+
+function isIdleModeActive(now = new Date()) {
+  return getAppActiveWindowState(now).inactive;
 }
 
 function isUsRegularSessionOpen(now = new Date()) {
@@ -1688,6 +1970,31 @@ function withDashboardContract(baseReport, { mode, fetchState, errors = [] } = {
   return report;
 }
 
+function buildIdleModeReport(baseReport = null, reason = "") {
+  const source = baseReport || lastGoodLiveReport || makeUnknownBaseReport("live", reason || "Idle mode active.");
+  const contract = withDashboardContract(source, {
+    mode: "live",
+    fetchState: "IDLE",
+    errors: [],
+  });
+  const windowState = getAppActiveWindowState();
+  contract.meta = {
+    ...(contract.meta || {}),
+    idle_mode: {
+      enabled: windowState.enabled,
+      active: false,
+      timezone: windowState.timezone,
+      start: windowState.startLabel,
+      end: windowState.endLabel,
+      reason: reason || `Outside active window ${windowState.startLabel}-${windowState.endLabel} ${windowState.timezone}`,
+    },
+  };
+  contract.errors = [];
+  contract.partial = false;
+  contract.source = "idle";
+  return contract;
+}
+
 function buildDemoReport() {
   const cloned = JSON.parse(JSON.stringify(sampleReport));
   const report = withDashboardContract(cloned, {
@@ -1821,6 +2128,13 @@ async function resolveReportForMode(mode) {
     }
     return lastDemoReport;
   }
+  if (isIdleModeActive()) {
+    const state = getAppActiveWindowState();
+    return buildIdleModeReport(
+      lastGoodLiveReport,
+      `Idle mode active outside ${state.startLabel}-${state.endLabel} ${state.timezone}.`
+    );
+  }
   if (lastGoodLiveReport) return lastGoodLiveReport;
   const { report, meta } = await computeLiveReport();
   const sectionErrors = Object.values(meta?.section_errors || {}).filter(Boolean);
@@ -1836,6 +2150,16 @@ async function generateRecommendationsForMode(mode, filters = {}, options = {}) 
   const force = options.force === true;
   if (mode === "demo") {
     return recommendationsService.generate({ mode: "demo", filters, force });
+  }
+  if (isIdleModeActive()) {
+    const state = getAppActiveWindowState();
+    return buildRecommendationFailure({
+      mode: "live",
+      filters,
+      reason: `Idle mode active outside ${state.startLabel}-${state.endLabel} ${state.timezone}.`,
+      fetchState: "IDLE",
+      errors: [],
+    });
   }
   const report = await resolveReportForMode("live");
   const fetchState = String(report?.meta?.fetchState || "FAILED").toUpperCase();
@@ -2169,6 +2493,14 @@ app.get("/api/report", async (req, res) => {
     lastDemoReport = demoReport;
     return res.json(demoReport);
   }
+  if (isIdleModeActive()) {
+    const state = getAppActiveWindowState();
+    const idleReport = buildIdleModeReport(
+      lastGoodLiveReport,
+      `Idle mode active outside ${state.startLabel}-${state.endLabel} ${state.timezone}.`
+    );
+    return res.status(200).json(idleReport);
+  }
 
   try {
     const { report, meta } = await computeLiveReport();
@@ -2185,6 +2517,7 @@ app.get("/api/report", async (req, res) => {
     } else {
       void maybeSendRedTransitionEmails(previousLiveReport, contract, "api-report");
       void maybeSendCloseWinnerEmails(previousLiveReport, contract, "api-report");
+      void maybeSendPortfolioThresholdEmails(previousLiveReport, contract, "api-report");
       lastGoodLiveReport = contract;
       lastError = "";
     }
@@ -2206,6 +2539,32 @@ app.get("/api/market/daily-changes", async (req, res) => {
   const mode = normalizeMode(req.query.mode);
   const symbols = parseMarketTapeSymbols(req.query.symbols);
   const now = new Date();
+  if (mode === "live" && isIdleModeActive(now)) {
+    const state = getAppActiveWindowState(now);
+    const idlePayload = {
+      asOf: now.toISOString(),
+      source: "idle",
+      ttlSeconds: 60,
+      window: {
+        timezone: state.timezone,
+        start: state.startLabel,
+        end: state.endLabel,
+      },
+      items: symbols.map((symbol) => ({
+        symbol,
+        label: marketTapeLabel(symbol),
+        name: marketTapeName(symbol),
+        last: null,
+        priorClose: null,
+        pctChange: null,
+        source: "idle",
+        status: "idle",
+        stale: true,
+        updatedAt: now.toISOString(),
+      })),
+    };
+    return res.status(200).json(idlePayload);
+  }
   const ttlSeconds = marketTapeTtlSeconds(now);
   const cacheKey = `${mode}:${symbols.join(",")}`;
   if (
@@ -2293,6 +2652,38 @@ app.get("/api/market/signals", async (req, res) => {
 app.get("/api/volatility-breadth", async (req, res) => {
   const mode = normalizeMode(req.query.mode);
   const filters = parseVolatilityBreadthFilters(req);
+  if (mode === "live" && isIdleModeActive()) {
+    const state = getAppActiveWindowState();
+    return res.status(200).json({
+      generated_at: new Date().toISOString(),
+      data_source: "IDLE",
+      metadata: {
+        universe: "monitored",
+        tier: filters.tier,
+        include_c_tier: filters.include_c_tier,
+        hide_earnings: filters.hide_earnings,
+        group_filter: filters.group,
+        order_mode: filters.order_mode,
+        count: 0,
+      },
+      summary: {
+        regime: "IDLE",
+        event_state: "NONE",
+        expansion_pct: 0,
+        contraction_pct: 0,
+        neutral_pct: 1,
+        expansion_count: 0,
+        contraction_count: 0,
+        intensity: 0,
+        vix_change_1d_pct: null,
+        spy_change_1d_pct: null,
+      },
+      group_summaries: [],
+      tiles: [],
+      footer: `Idle mode active outside ${state.startLabel}-${state.endLabel} ${state.timezone}.`,
+      errors: [],
+    });
+  }
   try {
     if (mode === "demo") {
       const payload = await recommendationsService.generateVolatilityBreadth({
@@ -2553,6 +2944,7 @@ app.post("/api/quote-alerts/promote", async (req, res) => {
 
 app.get("/api/stream/report", async (req, res) => {
   const mode = normalizeMode(req.query.mode);
+  const idleState = getAppActiveWindowState();
   res.setHeader("Content-Type", "text/event-stream");
   res.setHeader("Cache-Control", "no-cache");
   res.setHeader("Connection", "keep-alive");
@@ -2566,7 +2958,9 @@ app.get("/api/stream/report", async (req, res) => {
   const initialReport =
     mode === "demo"
       ? lastDemoReport || buildDemoReport()
-      : lastGoodLiveReport || makeUnknownBaseReport("live", lastError || "Live data not loaded yet.");
+      : isIdleModeActive()
+        ? buildIdleModeReport(lastGoodLiveReport, `Idle mode active outside ${idleState.startLabel}-${idleState.endLabel} ${idleState.timezone}.`)
+        : lastGoodLiveReport || makeUnknownBaseReport("live", lastError || "Live data not loaded yet.");
   if (initialReport) {
     send(
       {
@@ -2595,6 +2989,17 @@ app.post("/api/pending-orders/refresh", async (req, res) => {
       pending_count: demo?.pendingOrdersReview?.pendingCount || 0,
       last_pulled: demo?.pendingOrdersReview?.lastPulled || null,
       mode: "demo",
+    });
+  }
+  if (isIdleModeActive()) {
+    const state = getAppActiveWindowState();
+    return res.json({
+      ok: true,
+      updated: false,
+      pending_count: lastGoodLiveReport?.pendingOrdersReview?.pendingCount || 0,
+      last_pulled: lastGoodLiveReport?.pendingOrdersReview?.lastPulled || null,
+      mode: "idle",
+      message: `Idle mode active outside ${state.startLabel}-${state.endLabel} ${state.timezone}.`,
     });
   }
   try {
@@ -3486,7 +3891,7 @@ async function bootstrapQuoteStream(client, positions, metricsRows) {
       positions.flatMap((p) => [
         String(p["underlying-symbol"] || p.underlying_symbol || "").toUpperCase().trim(),
         String(p["streamer-symbol"] || p.streamer_symbol || "").toUpperCase().trim(),
-      ]).concat(["SPY"]).filter(Boolean)
+      ]).concat(["SPY", "VIX", ".VIX"]).filter(Boolean)
     ),
   ];
   const metricsBySymbol = new Map(
@@ -3797,6 +4202,11 @@ async function computeLiveReport() {
   });
   report.market_regime = marketRegime.market_regime;
   report.market_alignment = marketRegime.market_alignment;
+  report.portfolio = report.portfolio || {};
+  report.portfolio.metrics = {
+    ...(report.portfolio.metrics || {}),
+    vix_change_1d_pct: extractVixDailyChangePctFromQuoteStream(),
+  };
   const pendingOrdersReview = await safeFetch(
     "pending_orders",
     `/accounts/${resolvedAccount}/orders/live`,
@@ -3993,6 +4403,7 @@ liveQuoteStream.on("status", ({ connected }) => {
 });
 
 liveQuoteStream.on("tick", (tick) => {
+  if (isIdleModeActive()) return;
   streamLastTickAt = new Date().toISOString();
   if (!lastSnapshot) return;
   const symbol = String(tick.symbol || "").toUpperCase();
@@ -4070,6 +4481,11 @@ liveQuoteStream.on("tick", (tick) => {
   };
   report.market_regime = lastGoodLiveReport?.market_regime || report.market_regime;
   report.market_alignment = lastGoodLiveReport?.market_alignment || report.market_alignment;
+  report.portfolio = report.portfolio || {};
+  report.portfolio.metrics = {
+    ...(report.portfolio.metrics || {}),
+    vix_change_1d_pct: extractVixDailyChangePctFromQuoteStream(),
+  };
   const previousLiveReport = lastGoodLiveReport;
   const nextLiveReport = withDashboardContract(report, {
     mode: "live",
@@ -4079,10 +4495,12 @@ liveQuoteStream.on("tick", (tick) => {
   lastGoodLiveReport = nextLiveReport;
   void maybeSendRedTransitionEmails(previousLiveReport, nextLiveReport, "stream-tick");
   void maybeSendCloseWinnerEmails(previousLiveReport, nextLiveReport, "stream-tick");
+  void maybeSendPortfolioThresholdEmails(previousLiveReport, nextLiveReport, "stream-tick");
   emitSseReport(nextLiveReport, "live");
 });
 
 const pendingOrdersWatcher = setInterval(() => {
+  if (isIdleModeActive()) return;
   refreshPendingOrdersOnly().catch(() => {
     // best effort background refresh
   });

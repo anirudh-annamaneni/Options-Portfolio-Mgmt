@@ -1083,6 +1083,7 @@ export default function App() {
 
   const meta = data?.meta || {};
   const fetchState = String(meta.fetchState || "FAILED").toUpperCase();
+  const isIdleFetch = fetchState === "IDLE";
   const isPartialFetch = fetchState === "PARTIAL";
   const isFailedFetch = fetchState === "FAILED";
   const lastUpdatedAt = meta.lastUpdatedAt || data?.timestamp || null;
@@ -1923,13 +1924,22 @@ export default function App() {
   }, [loadMarketTape, loadRecommendations, loadReport, loadVolatilityBreadth, showSignalModules]);
   const dataStateTone = demoMode
     ? "demo"
+    : isIdleFetch
+      ? "idle"
     : isFailedFetch
       ? "failed"
       : isPartialFetch
         ? "partial"
         : "ok";
+  const idleWindow = meta?.idle_mode || {};
+  const idleWindowLabel =
+    idleWindow?.start && idleWindow?.end && idleWindow?.timezone
+      ? `${idleWindow.start}-${idleWindow.end} ${idleWindow.timezone}`
+      : "06:00-21:00 America/Chicago";
   const dataStateText = demoMode
     ? "DEMO mode active — deterministic sample data."
+    : isIdleFetch
+      ? `LIVE mode — idle outside active window (${idleWindowLabel}).`
     : isFailedFetch
       ? "LIVE mode — fetch failed. Data unavailable."
       : isPartialFetch
