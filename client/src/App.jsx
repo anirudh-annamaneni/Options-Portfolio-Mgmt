@@ -323,6 +323,24 @@ function optionPositionLabel(position = {}) {
   return formatStrategyLabel(structure || "option").toUpperCase();
 }
 
+function isOptionPosition(position = {}) {
+  const structure = String(position?.structure || "").trim().toLowerCase();
+  if (!structure || structure === "equity") return false;
+  if (
+    structure.includes("strangle") ||
+    structure.includes("condor") ||
+    structure.includes("spread") ||
+    structure.includes("put") ||
+    structure.includes("call") ||
+    structure === "option"
+  ) {
+    return true;
+  }
+  const optionType = String(position?.option_type || "").trim().toUpperCase();
+  if (optionType === "PUT" || optionType === "CALL") return true;
+  return toFinite(position?.strike) !== null;
+}
+
 function earningsIndicatorLabel(position = {}) {
   if (!position || !position.has_earnings_before_expiry) return "";
   const days = toFinite(position.days_to_earnings);
@@ -761,6 +779,7 @@ export default function App() {
   const [hideNeutralEfficiency, setHideNeutralEfficiency] = useState(false);
   const [hideReviewEfficiency, setHideReviewEfficiency] = useState(false);
   const [openPositionFilter, setOpenPositionFilter] = useState("all");
+  const [expandedOpenPositionRows, setExpandedOpenPositionRows] = useState({});
   const [capitalEfficiencyFilter, setCapitalEfficiencyFilter] = useState("all");
   const latestReportVersionRef = useRef(0);
   const latestBundleIdRef = useRef("");
@@ -1348,6 +1367,7 @@ export default function App() {
     for (const ticker of tickers || []) {
       const position = selectTickerDisplayPosition(ticker.positions || []);
       if (!position) continue;
+      if (!isOptionPosition(position)) continue;
       const dte = Number(position?.dte ?? Number.POSITIVE_INFINITY);
       const shock = toFinite(position?.ivx_5d_change_pct);
       const positionBpr = toFinite(position?.bpr_usd ?? ticker?.ticker_bpr_usd);
@@ -1359,6 +1379,9 @@ export default function App() {
         daysToEarnings <= 7;
       const coverageMin = toFinite(position?.expected_move_coverage_min);
       const closeWinnerStatus = String(position?.close_winner_signal?.status || "NONE").toUpperCase();
+      const premiumCollectedUsd = toFinite(
+        ticker?.premium_collected_usd ?? position?.premium_collected_usd
+      );
       const rawTier = tierFromTickerStatus(ticker.status);
       const tier = enforceActionableTier(rawTier, position, { hasEarningsSoon });
       const positionGroup = String(
@@ -1381,6 +1404,7 @@ export default function App() {
         hasEarningsSoon,
         coverageMin,
         closeWinnerStatus,
+        premiumCollectedUsd,
         positionGroup,
       });
     }
@@ -1401,6 +1425,8 @@ export default function App() {
         };
       })
       .sort((a, b) => {
+        const premiumDiff = (b.premiumCollectedUsd ?? Number.NEGATIVE_INFINITY) - (a.premiumCollectedUsd ?? Number.NEGATIVE_INFINITY);
+        if (premiumDiff !== 0) return premiumDiff;
         const tr = (tierRank[a.tier] ?? 3) - (tierRank[b.tier] ?? 3);
         if (tr !== 0) return tr;
         if (a.dte !== b.dte) return a.dte - b.dte;
@@ -1423,10 +1449,7 @@ export default function App() {
     () => filteredPositionCards.filter((row) => row.tier !== "GREEN"),
     [filteredPositionCards]
   );
-  const withinPlanPositionCards = useMemo(
-    () => filteredPositionCards.filter((row) => row.tier === "GREEN"),
-    [filteredPositionCards]
-  );
+  const hasOptionPositionCards = positionCards.length > 0;
   const strategyHealth = useMemo(() => {
     const rows = positionCards;
     const dtes = rows.map((row) => toFinite(row?.position?.dte)).filter((v) => v !== null);
@@ -3055,155 +3078,157 @@ export default function App() {
                 </button>
               </div>
             ) : null}
-            {hasOpenPositions ? (
+            {hasOptionPositionCards ? (
               <>
-                {actionTierPositionCards.map((card) => {
-                const { ticker, position: p, tier, bprShare, thetaShare } = card;
-                const shortDelta = Number(p.short_strike_abs_delta_max || 0);
-                const touch = Number(p.touch_probability || 0);
-                const dte = Number(p.dte || 999);
-                const deltaExposure = toFinite(p.delta_exposure ?? p.delta);
-                const thetaExposure = toFinite(p.theta_exposure ?? p.theta);
-                const gammaExposure = toFinite(p.gamma_exposure ?? p.gamma);
-                const strategyLabel = optionPositionLabel(p);
-                const strikeLabel = String(p.strategy_strike_label || "").trim()
-                  || (toFinite(p.strike) === null ? "" : `$${toFinite(p.strike).toFixed(toFinite(p.strike) >= 100 ? 0 : 2)}`);
-                const statusText = tier === "RED" ? "ADJUST NOW" : tier === "YELLOW" ? "MONITOR" : "ON PLAN";
-                const positionBprRaw = toFinite(p.bpr_usd);
-                const tickerBprRaw = toFinite(ticker.ticker_bpr_usd);
-                const positionBpr =
-                  positionBprRaw !== null && positionBprRaw > 0
-                    ? positionBprRaw
-                    : tickerBprRaw;
-                const positionBprPct = toFinite(p.bpr_pct_of_option_bp_used ?? ticker.ticker_bpr_pct_of_option_bp_used);
-                const contractSymbol = String(p.contract_symbol || "").trim();
-                const contractLabel = contractSymbol
-                  ? contractSymbol.replace(/\s+/g, " ").replace(/(\d+)legs\b/gi, "$1 legs").trim()
-                  : "";
-                const dteBadge = Number.isFinite(dte) ? `${dte} DTE` : "DTE N/A";
-                const closeWinnerStatus = String(p?.close_winner_signal?.status || "NONE").toUpperCase();
-                const closeWinnerLabel = closeWinnerBadgeCopy(closeWinnerStatus);
-                const actionBundle = positionChecklistBySymbol.get(String(ticker.symbol || "").toUpperCase()) || null;
-                const issueBullets = actionBundle?.issues || [];
-                const nextBullets = actionBundle?.nextSteps?.length ? actionBundle.nextSteps : [];
-                const topIssue = issueBullets[0] || "";
-                const topNextStep = nextBullets[0] || "";
-                const bprSharePct = toFinite(bprShare);
-                const thetaSharePct = toFinite(thetaShare);
-                const showShareLine = (bprSharePct !== null && bprSharePct >= 0.1) || (thetaSharePct !== null && thetaSharePct >= 0.1);
-
-                return (
-                  <article key={ticker.symbol} className={`panel snapshot-card snapshot-tier-${tier.toLowerCase()}`}>
-                    <div className="snapshot-head compact">
-                      <div className="snapshot-title-stack">
-                        <div className="snapshot-symbol-line">
-                          <h3>{ticker.symbol}</h3>
-                          {earningsIndicatorLabel(p) ? <span className="snapshot-earnings-indicator">{earningsIndicatorLabel(p)}</span> : null}
-                        </div>
-                        <span className="subtle compact">{[strategyLabel, strikeLabel].filter(Boolean).join(" · ")}</span>
-                      </div>
-                      <div className="snapshot-top-right">
-                        <span className="snapshot-dte-badge">{dteBadge}</span>
-                        {closeWinnerLabel ? (
-                          <span className={`snapshot-close-winner-chip ${closeWinnerStatus.toLowerCase()}`}>{closeWinnerLabel}</span>
-                        ) : null}
-                        <span className={`snapshot-status-chip ${tier.toLowerCase()}`}>{statusText}</span>
-                      </div>
-                    </div>
-
-                    <div className="snapshot-kpi-row">
-                      <div className="snapshot-kpi-item">Δ {shortDelta.toFixed(2)}</div>
-                      <div className="snapshot-kpi-item">Touch {fmtPct(touch)}</div>
-                      <div className="snapshot-kpi-item">
-                        <span>
-                            BPR {positionBpr === null
-                            ? "N/A"
-                            : `${fmtUsd(positionBpr)}${positionBprPct === null ? "" : ` (${fmtPct(positionBprPct)})`}`}
-                        </span>
-                        {showShareLine ? (
-                          <span className="snapshot-kpi-helper">
-                            BPR share {bprSharePct === null ? "N/A" : fmtPct(bprSharePct)} • Theta share {thetaSharePct === null ? "N/A" : fmtPct(thetaSharePct)}
-                          </span>
-                        ) : null}
-                      </div>
-                    </div>
-                    {topIssue ? (
-                      <div className="snapshot-top-actions">
-                        <p><strong>Top issue:</strong> {topIssue}</p>
-                        {topNextStep ? <p><strong>Next:</strong> {topNextStep}</p> : null}
-                      </div>
-                    ) : null}
-
-                    <details className="risk-snapshot-details compact" open={tier === "RED" ? true : undefined}>
-                      <summary>Details</summary>
-                      <div className="risk-snapshot-grid">
-                        <span>Position Δ: {deltaExposure === null ? "N/A" : fmtSigned(deltaExposure, 1)}</span>
-                        <span>Theta/day: {thetaExposure === null ? "N/A" : fmtSigned(thetaExposure, 1)}</span>
-                        <span>Gamma: {gammaExposure === null ? "N/A" : fmtSigned(gammaExposure, 3)}</span>
-                        <span>Gamma Risk: {gammaLevel(p)}</span>
-                        <span>DTE: {Number.isFinite(dte) ? dte : "N/A"}</span>
-                        {contractLabel ? <span>Contract: {contractLabel}</span> : null}
-                      </div>
-                      {issueBullets.length ? (
-                        <div className="position-actions-block">
-                          <p className="metric-helper"><strong>Actions</strong></p>
-                          <ul className="risk-checklist-bullets">
-                            {issueBullets.map((issue) => (
-                              <li key={`${ticker.symbol}-issue-${issue}`}>{issue}</li>
-                            ))}
-                          </ul>
-                          {nextBullets.length ? (
-                            <>
-                              <p className="metric-helper">Next steps</p>
-                              <ul className="risk-checklist-bullets">
-                                {nextBullets.map((step) => (
-                                  <li key={`${ticker.symbol}-next-${step}`}>{step}</li>
-                                ))}
-                              </ul>
-                            </>
-                          ) : null}
-                        </div>
-                      ) : null}
-                    </details>
-                  </article>
-                );
-                })}
-                {!actionTierPositionCards.length && !withinPlanPositionCards.length ? (
+                {!filteredPositionCards.length ? (
                   <article className="panel positions-all-green-card">
                     <h3>No positions match this filter</h3>
                     <p className="metric-helper">Adjust the summary chip filter to view all open positions.</p>
                   </article>
-                ) : null}
-                {withinPlanPositionCards.length ? (
-                  <article className="panel positions-all-green-card">
-                    <h3>{actionTierPositionCards.length ? "Open positions within plan" : "All open positions within plan"}</h3>
+                ) : (
+                  <article className="panel open-positions-list-card">
+                    <h3>{actionTierPositionCards.length ? "Open positions" : "All open positions within plan"}</h3>
                     <p className="metric-helper">
                       {actionTierPositionCards.length
-                        ? "These positions are currently within plan."
+                        ? "Action-required and within-plan positions are shown in one list."
                         : "All criteria are currently met."}
                     </p>
-                    <ul className="positions-all-green-list">
-                      {withinPlanPositionCards.map(({ ticker, position: p }) => (
-                        <li key={`all-green-${ticker.symbol}`}>
-                          <span className="ok-mark">✔</span>
-                          <span className="symbol">{ticker.symbol}</span>
-                          <span className="positions-all-green-meta">
-                            <span className="metric-helper">
-                              {optionPositionLabel(p)} • {Number.isFinite(Number(p?.dte)) ? `${Number(p.dte)} DTE` : "DTE N/A"}
-                            </span>
-                            {earningsIndicatorLabel(p) ? <span className="snapshot-earnings-indicator">{earningsIndicatorLabel(p)}</span> : null}
-                          </span>
-                        </li>
-                      ))}
+                    <ul className="open-positions-list">
+                      {filteredPositionCards.map((card) => {
+                        const { ticker, position: p, tier, bprShare, thetaShare } = card;
+                        const dte = Number(p.dte || 999);
+                        const strategyLabel = optionPositionLabel(p);
+                        const positionBprRaw = toFinite(p.bpr_usd);
+                        const tickerBprRaw = toFinite(ticker.ticker_bpr_usd);
+                        const premiumCollectedUsd = toFinite(
+                          ticker.premium_collected_usd ?? p.premium_collected_usd
+                        );
+                        const contractSymbol = String(p.contract_symbol || "").trim();
+                        const contractLabel = contractSymbol
+                          ? contractSymbol.replace(/\s+/g, " ").replace(/(\d+)legs\b/gi, "$1 legs").trim()
+                          : "";
+                        const dteBadge = Number.isFinite(dte) ? `${dte} DTE` : "DTE N/A";
+                        const closeWinnerStatus = String(p?.close_winner_signal?.status || "NONE").toUpperCase();
+                        const closeWinnerLabel = closeWinnerBadgeCopy(closeWinnerStatus);
+                        const actionBundle = positionChecklistBySymbol.get(String(ticker.symbol || "").toUpperCase()) || null;
+                        const issueBullets = actionBundle?.issues || [];
+                        const nextBullets = actionBundle?.nextSteps?.length ? actionBundle.nextSteps : [];
+                        const topIssue = issueBullets[0] || "";
+                        const topNextStep = nextBullets[0] || "";
+                        const bprSharePct = toFinite(bprShare);
+                        const thetaSharePct = toFinite(thetaShare);
+                        const showShareLine = (bprSharePct !== null && bprSharePct >= 0.1) || (thetaSharePct !== null && thetaSharePct >= 0.1);
+                        const canReview = tier !== "GREEN";
+                        const rowKey = `open-row-${String(ticker.symbol || "").toUpperCase()}-${String(p.expiration_cycle || p.expiration_date || "NA")}`;
+                        const isExpanded = Boolean(expandedOpenPositionRows[rowKey]);
+                        const positionBpr =
+                          positionBprRaw !== null && positionBprRaw > 0
+                            ? positionBprRaw
+                            : tickerBprRaw;
+                        const positionBprPct = toFinite(p.bpr_pct_of_option_bp_used ?? ticker.ticker_bpr_pct_of_option_bp_used);
+                        const shortDelta = Number(p.short_strike_abs_delta_max || 0);
+                        const touch = Number(p.touch_probability || 0);
+                        const deltaExposure = toFinite(p.delta_exposure ?? p.delta);
+                        const thetaExposure = toFinite(p.theta_exposure ?? p.theta);
+                        const gammaExposure = toFinite(p.gamma_exposure ?? p.gamma);
+
+                        return (
+                          <li key={rowKey} className={`open-position-row positions-tier-${tier.toLowerCase()}`}>
+                            <div className="open-position-compact-line">
+                              <div className="open-position-compact-left">
+                                <span className={`open-position-check tone-${tier.toLowerCase()}`}>✓</span>
+                                <span className="open-position-symbol">{ticker.symbol}</span>
+                                <span className="metric-helper">
+                                  {[strategyLabel, dteBadge, premiumCollectedUsd === null ? null : `Premium ${fmtUsd(premiumCollectedUsd)}`]
+                                    .filter(Boolean)
+                                    .join(" • ")}
+                                </span>
+                                {earningsIndicatorLabel(p) ? <span className="snapshot-earnings-indicator">{earningsIndicatorLabel(p)}</span> : null}
+                              </div>
+                              <div className="open-position-compact-right">
+                                {closeWinnerLabel ? (
+                                  <span className={`snapshot-close-winner-chip ${closeWinnerStatus.toLowerCase()}`}>{closeWinnerLabel}</span>
+                                ) : null}
+                                {canReview ? (
+                                  <button
+                                    type="button"
+                                    className="link-button open-position-review-btn"
+                                    onClick={() => setExpandedOpenPositionRows((prev) => ({ ...prev, [rowKey]: !prev[rowKey] }))}
+                                    aria-expanded={isExpanded}
+                                  >
+                                    {isExpanded ? "Hide" : "Review"}
+                                  </button>
+                                ) : null}
+                              </div>
+                            </div>
+
+                            {canReview && isExpanded ? (
+                              <div className="open-position-review-panel">
+                                <div className="open-position-inline-metrics">
+                                  <span>Δ {shortDelta.toFixed(2)}</span>
+                                  <span>Touch {fmtPct(touch)}</span>
+                                  <span>
+                                    BPR {positionBpr === null
+                                      ? "N/A"
+                                      : `${fmtUsd(positionBpr)}${positionBprPct === null ? "" : ` (${fmtPct(positionBprPct)})`}`}
+                                  </span>
+                                </div>
+
+                                {showShareLine ? (
+                                  <div className="metric-helper open-position-share-line">
+                                    BPR share {bprSharePct === null ? "N/A" : fmtPct(bprSharePct)} • Theta share {thetaSharePct === null ? "N/A" : fmtPct(thetaSharePct)}
+                                  </div>
+                                ) : null}
+
+                                {topIssue ? (
+                                  <div className="open-position-top-actions">
+                                    <p><strong>Top issue:</strong> {topIssue}</p>
+                                    {topNextStep ? <p><strong>Next:</strong> {topNextStep}</p> : null}
+                                  </div>
+                                ) : null}
+
+                                <div className="risk-snapshot-grid">
+                                  <span>Position Δ: {deltaExposure === null ? "N/A" : fmtSigned(deltaExposure, 1)}</span>
+                                  <span>Theta/day: {thetaExposure === null ? "N/A" : fmtSigned(thetaExposure, 1)}</span>
+                                  <span>Gamma: {gammaExposure === null ? "N/A" : fmtSigned(gammaExposure, 3)}</span>
+                                  <span>Gamma Risk: {gammaLevel(p)}</span>
+                                  <span>DTE: {Number.isFinite(dte) ? dte : "N/A"}</span>
+                                  {contractLabel ? <span>Contract: {contractLabel}</span> : null}
+                                </div>
+                                {issueBullets.length ? (
+                                  <div className="position-actions-block">
+                                    <p className="metric-helper"><strong>Actions</strong></p>
+                                    <ul className="risk-checklist-bullets">
+                                      {issueBullets.map((issue) => (
+                                        <li key={`${ticker.symbol}-issue-${issue}`}>{issue}</li>
+                                      ))}
+                                    </ul>
+                                    {nextBullets.length ? (
+                                      <>
+                                        <p className="metric-helper">Next steps</p>
+                                        <ul className="risk-checklist-bullets">
+                                          {nextBullets.map((step) => (
+                                            <li key={`${ticker.symbol}-next-${step}`}>{step}</li>
+                                          ))}
+                                        </ul>
+                                      </>
+                                    ) : null}
+                                  </div>
+                                ) : null}
+                              </div>
+                            ) : null}
+                          </li>
+                        );
+                      })}
                     </ul>
                   </article>
-                ) : null}
+                )}
               </>
             ) : (
               <article className={`panel empty-positions-card ${noPositionsCleanState ? "clean-slate" : ""}`}>
                 <div className="empty-positions-icon">🛡</div>
-                <h3>No open positions</h3>
-                <p>Portfolio flat. Capital available for high-IV deployment.</p>
+                <h3>No option positions</h3>
+                <p>No option positions available to review in this section.</p>
                 <div className="empty-positions-metrics">
                   <span>Net Delta: {delta === null ? "N/A" : fmtSigned(delta, 1)}</span>
                   <span>BPR Used: {bprPct === null ? "N/A" : fmtPct(bprPct)}</span>

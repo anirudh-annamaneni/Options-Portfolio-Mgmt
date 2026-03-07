@@ -2871,6 +2871,16 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
   const tickerRules = rulesByScope("ticker");
   for (const [symbol, rows] of tickerMap.entries()) {
     const tickerBpr = rows.reduce((s, r) => s + r.bpr, 0);
+    const tickerPremiumCollected = rows.reduce((sum, row) => {
+      const avg = asNumber(row?.average_open_price, NaN);
+      if (!Number.isFinite(avg)) return sum;
+      const contracts = Math.max(0, asNumber(row?.contracts, 0));
+      const multiplier = Math.max(1, asNumber(row?.multiplier, 100));
+      const direction = String(row?.quantity_direction || "").toUpperCase();
+      const sign = direction === "SHORT" ? 1 : direction === "LONG" ? -1 : 0;
+      if (!sign) return sum;
+      return sum + (avg * contracts * multiplier * sign);
+    }, 0);
     const tickerMetrics = { ticker_bpr_usd: tickerBpr };
     const tickerItems = [];
 
@@ -2879,7 +2889,11 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
 
     const positionsView = rows.map((row) => {
       const mergedItems = [...row.view.items, ...tickerItems.map((i) => ({ ...i, position_id: row.view.position_id }))];
-      return { ...row.view, items: mergedItems };
+      return {
+        ...row.view,
+        premium_collected_usd: Number(tickerPremiumCollected.toFixed(2)),
+        items: mergedItems,
+      };
     });
 
     const status = tickerStatusFromItems([...tickerItems, ...positionsView.flatMap((p) => p.items)]);
@@ -2887,6 +2901,7 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
       symbol,
       status,
       ticker_bpr_usd: Number(tickerBpr.toFixed(2)),
+      premium_collected_usd: Number(tickerPremiumCollected.toFixed(2)),
       positions: positionsView,
     });
   }
@@ -3282,6 +3297,7 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
         symbol: t.symbol,
         status: t.status,
         ticker_bpr_usd: t.ticker_bpr_usd,
+        premium_collected_usd: t.premium_collected_usd,
         positions: t.positions,
         primary_driver: t.primary_driver,
         other_signals_count: t.other_signals_count,
