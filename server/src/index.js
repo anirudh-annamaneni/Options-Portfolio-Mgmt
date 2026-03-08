@@ -114,6 +114,12 @@ const premiumCollectionAlertState = {
 const premiumExpansionAlertState = {
   sentByPosition: new Map(),
 };
+const strangleAdjustmentAlertState = {
+  sentByPosition: new Map(),
+};
+const strangleAdjustmentMemoryState = {
+  byKey: new Map(),
+};
 const recommendationsService = new RecommendationsService({ persist: false });
 const marketRegimeService = new MarketRegimeService({ symbol: "SPY" });
 const MARKET_TAPE_DEFAULT_SYMBOLS = ["SPX", "NDX", "VIX", "GLD", "IBIT"];
@@ -1715,6 +1721,12 @@ async function maybeSendPremiumExpansionRiskEmails(previousReport, currentReport
   const nowMs = Date.now();
 
   for (const row of nextRows) {
+    const structure = String(row?.position?.structure || row?.position?.strategy || "").toLowerCase();
+    const hasUnifiedStrangleSignal =
+      structure === "short_strangle" &&
+      row?.position?.strangle_adjustment &&
+      typeof row.position.strangle_adjustment === "object";
+    if (hasUnifiedStrangleSignal) continue;
     const prev = prevByKey.get(row.positionKey);
     const crossed = !prev;
     if (!crossed) continue;
@@ -1747,6 +1759,826 @@ async function maybeSendPremiumExpansionRiskEmails(previousReport, currentReport
       smtpStatusState.last_error = message;
       smtpStatusState.last_source = "auto";
       console.error(`[alerts] Premium expansion email failed (${trigger}) key=${row.positionKey}: ${message}`);
+    }
+  }
+}
+
+const STRANGLE_ADJUSTMENT_STATE_RANK = {
+  NO_DATA_AVAILABLE: 0,
+  GREEN_ON_PLAN: 0,
+  AMBER_MONITOR: 1,
+  RED_ADJUST: 2,
+};
+
+function strangleStateRank(value) {
+  return STRANGLE_ADJUSTMENT_STATE_RANK[String(value || "GREEN_ON_PLAN").toUpperCase()] || 0;
+}
+
+function clampScore(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 0;
+  return Math.max(0, Math.min(100, n));
+}
+
+function strangleShortReasonFromDriver(driver, side = "") {
+  const s = String(side || "").toLowerCase();
+  if (driver === "profit_capture") return "Take profit";
+  if (driver === "break_even") return "Near break-even";
+  if (driver === "premium") return "Premium expanding";
+  if (driver === "gamma") return "Gamma pressure";
+  if (driver === "proximity") return s === "put" ? "Put side tightening" : "Call side tightening";
+  if (driver === "symmetry") return s === "put" ? "Put side tightening" : "Call side tightening";
+  if (driver === "touch") return "Touch pressure";
+  if (driver === "earnings") return "Earnings risk";
+  return "Monitor";
+}
+
+function strangleRecoveryLine(driver = "") {
+  if (driver === "premium") return "Green again when premium expansion drops below 12% or structure is rolled wider.";
+  if (driver === "proximity") return "Green again when tighter short-side distance is above 8% and break-even distance is above 5%.";
+  if (driver === "break_even") return "Green again when break-even distance improves above 5%.";
+  if (driver === "symmetry") return "Green again when side balance improves and symmetry returns above 0.65.";
+  if (driver === "gamma") return "Green again after roll/size reduction reduces gamma pressure.";
+  if (driver === "profit_capture") return "Green again after closing the winner or after leaving the profit-capture zone.";
+  if (driver === "earnings") return "Green again after earnings passes or when the position is intentionally managed through event risk.";
+  return "Green again when distance, premium expansion, and touch return within plan.";
+}
+
+function buildUnifiedStrangleInputs(group) {
+  const rows = Array.isArray(group?.rows) ? group.rows : [];
+  const symbol = String(group?.symbol || "").toUpperCase();
+  const expiryKey = String(group?.expiryKey || "UNKNOWN");
+  const shortPutRows = rows.filter(
+    (row) =>
+      String(row?.quantity_direction || "").toUpperCase() === "SHORT" &&
+      String(row?.option_type || parseOptionTypeFromSymbol(row?.contract_symbol || row?.symbol || "") || "").toUpperCase() === "PUT"
+  );
+  const shortCallRows = rows.filter(
+    (row) =>
+      String(row?.quantity_direction || "").toUpperCase() === "SHORT" &&
+      String(row?.option_type || parseOptionTypeFromSymbol(row?.contract_symbol || row?.symbol || "") || "").toUpperCase() === "CALL"
+  );
+  const hasLongOption = rows.some((row) => {
+    const direction = String(row?.quantity_direction || "").toUpperCase();
+    const optionType = String(row?.option_type || parseOptionTypeFromSymbol(row?.contract_symbol || row?.symbol || "") || "").toUpperCase();
+    return direction === "LONG" && (optionType === "PUT" || optionType === "CALL");
+  });
+  if (hasLongOption || !shortPutRows.length || !shortCallRows.length) return null;
+
+  const shortPutStrike = Math.max(
+    ...shortPutRows
+      .map((row) => firstFinite(row?.strike, row?.strike_price, row?.["strike-price"]))
+      .filter((v) => Number.isFinite(v))
+  );
+  const shortCallStrike = Math.min(
+    ...shortCallRows
+      .map((row) => firstFinite(row?.strike, row?.strike_price, row?.["strike-price"]))
+      .filter((v) => Number.isFinite(v))
+  );
+  if (!Number.isFinite(shortPutStrike) || !Number.isFinite(shortCallStrike)) return null;
+
+  const putContracts = shortPutRows.reduce((sum, row) => sum + Math.max(0, Math.abs(firstFinite(row?.quantity) || 0)), 0);
+  const callContracts = shortCallRows.reduce((sum, row) => sum + Math.max(0, Math.abs(firstFinite(row?.quantity) || 0)), 0);
+  const contracts = Math.max(1, putContracts, callContracts);
+
+  const originalPremiumCollectedTotal = rows.reduce((sum, row) => {
+    const avg = firstFinite(row?.average_open_price);
+    const qty = Math.max(0, Math.abs(firstFinite(row?.quantity) || 0));
+    const mult = Math.max(1, firstFinite(row?.multiplier, 100) || 100);
+    const direction = String(row?.quantity_direction || "").toUpperCase();
+    if (!Number.isFinite(avg) || qty <= 0) return sum;
+    if (direction === "SHORT") return sum + avg * qty * mult;
+    if (direction === "LONG") return sum - avg * qty * mult;
+    return sum;
+  }, 0);
+
+  const currentPremiumToCloseTotal = rows.reduce((sum, row) => {
+    const mark = firstFinite(row?.mark_price, row?.close_price, row?.close);
+    const qty = Math.max(0, Math.abs(firstFinite(row?.quantity) || 0));
+    const mult = Math.max(1, firstFinite(row?.multiplier, 100) || 100);
+    const direction = String(row?.quantity_direction || "").toUpperCase();
+    if (!Number.isFinite(mark) || qty <= 0) return sum;
+    if (direction === "SHORT") return sum + mark * qty * mult;
+    if (direction === "LONG") return sum - mark * qty * mult;
+    return sum;
+  }, 0);
+
+  const underlyingPrice = firstFinite(...rows.map((row) => row?.live_underlying_price));
+  const dte = firstFinite(...rows.map((row) => row?.dte));
+  const touchProbability = toFractionPercent(firstFinite(...rows.map((row) => row?.touch_probability)));
+  const shortDeltaAbs = Math.abs(firstFinite(...rows.map((row) => row?.short_strike_abs_delta_max)) || 0);
+  const positionDelta = rows.reduce((sum, row) => sum + (firstFinite(row?.delta_exposure, row?.delta) || 0), 0);
+  const positionGamma = rows.reduce((sum, row) => sum + (firstFinite(row?.gamma_exposure, row?.gamma) || 0), 0);
+  const thetaPerDay = rows.reduce((sum, row) => sum + (firstFinite(row?.theta_exposure, row?.theta, row?.theta_per_day) || 0), 0);
+  const expectedMovePct = toFractionPercent(firstFinite(...rows.map((row) => row?.expected_move_pct)));
+  const earningsInDays = firstFinite(...rows.map((row) => row?.days_to_earnings));
+  const earningsIntentional = rows.some((row) => Boolean(row?.is_earnings_intentional));
+  const closeWinnerSignal = rows.find((row) => row?.close_winner_signal)?.close_winner_signal || null;
+  const profitPctOfMax = toFractionPercent(firstFinite(
+    closeWinnerSignal?.profit_pct,
+    ...rows.map((row) => row?.profit_pct_of_max_profit)
+  ));
+  const greeksSources = rows
+    .map((row) => String(row?.greeks_source || "").trim().toLowerCase())
+    .filter(Boolean);
+  const allCoreGreekMetricsZero = [
+    shortDeltaAbs,
+    positionDelta,
+    positionGamma,
+    thetaPerDay,
+    touchProbability,
+  ].every((value) => !Number.isFinite(value) || Math.abs(value) <= 0.0001);
+  const noDataAvailable = Boolean(allCoreGreekMetricsZero);
+
+  const creditPerShare =
+    Number.isFinite(originalPremiumCollectedTotal) && originalPremiumCollectedTotal > 0
+      ? originalPremiumCollectedTotal / Math.max(1, contracts * 100)
+      : null;
+  const breakEvenLower =
+    Number.isFinite(creditPerShare) && Number.isFinite(shortPutStrike)
+      ? shortPutStrike - creditPerShare
+      : null;
+  const breakEvenUpper =
+    Number.isFinite(creditPerShare) && Number.isFinite(shortCallStrike)
+      ? shortCallStrike + creditPerShare
+      : null;
+
+  return {
+    key: `${symbol}|${expiryKey}|short_strangle`,
+    symbol,
+    expiryKey,
+    rows,
+    contracts,
+    underlyingPrice,
+    shortPutStrike,
+    shortCallStrike,
+    breakEvenLower,
+    breakEvenUpper,
+    dte,
+    originalPremiumCollectedTotal: Number.isFinite(originalPremiumCollectedTotal)
+      ? originalPremiumCollectedTotal
+      : null,
+    currentPremiumToCloseTotal: Number.isFinite(currentPremiumToCloseTotal)
+      ? currentPremiumToCloseTotal
+      : null,
+    positionDelta,
+    positionGamma,
+    thetaPerDay,
+    touchProbability,
+    expectedMovePct,
+    profitPctOfMax,
+    earningsInDays,
+    earningsIntentional,
+    shortDeltaAbs,
+    noDataAvailable,
+    greeksSources,
+  };
+}
+
+function computeUnifiedStrangleAdjustment(input, vixChangeTodayPct = null) {
+  if (input?.noDataAvailable) {
+    return {
+      raw_state: "NO_DATA_AVAILABLE",
+      score: null,
+      hard_red: false,
+      hard_triggers: {},
+      reason_short: "No data available",
+      why_lines: ["Required greeks/risk stats are unavailable for this position right now."],
+      recovery_line: "State will return to normal automatically once live greeks and risk metrics are available.",
+      next_action: "No action. Refresh after data feed recovers.",
+      metrics: {
+        no_data_available: true,
+      },
+    };
+  }
+  const u = firstFinite(input?.underlyingPrice);
+  const putK = firstFinite(input?.shortPutStrike);
+  const callK = firstFinite(input?.shortCallStrike);
+  const dte = firstFinite(input?.dte);
+  const touch = toFractionPercent(firstFinite(input?.touchProbability));
+  const expectedMovePct = toFractionPercent(firstFinite(input?.expectedMovePct));
+  const vixChange = toFractionPercent(firstFinite(vixChangeTodayPct));
+  const originalPremium = firstFinite(input?.originalPremiumCollectedTotal);
+  const currentPremium = firstFinite(input?.currentPremiumToCloseTotal);
+  const profitPct = toFractionPercent(firstFinite(input?.profitPctOfMax));
+  const shortDeltaAbs = Math.abs(firstFinite(input?.shortDeltaAbs) || 0);
+  const gammaPressure =
+    Number.isFinite(input?.positionGamma) && Number.isFinite(dte)
+      ? Math.abs(input.positionGamma) / Math.max(dte, 1)
+      : null;
+
+  const putDistancePct =
+    Number.isFinite(u) && u > 0 && Number.isFinite(putK)
+      ? (u - putK) / u
+      : null;
+  const callDistancePct =
+    Number.isFinite(u) && u > 0 && Number.isFinite(callK)
+      ? (callK - u) / u
+      : null;
+  const minShortDistancePct =
+    Number.isFinite(putDistancePct) && Number.isFinite(callDistancePct)
+      ? Math.min(putDistancePct, callDistancePct)
+      : null;
+
+  const beLower = firstFinite(input?.breakEvenLower);
+  const beUpper = firstFinite(input?.breakEvenUpper);
+  const distanceToLowerBE =
+    Number.isFinite(u) && u > 0 && Number.isFinite(beLower)
+      ? (u - beLower) / u
+      : null;
+  const distanceToUpperBE =
+    Number.isFinite(u) && u > 0 && Number.isFinite(beUpper)
+      ? (beUpper - u) / u
+      : null;
+  const minBEDistancePct =
+    Number.isFinite(distanceToLowerBE) && Number.isFinite(distanceToUpperBE)
+      ? Math.min(distanceToLowerBE, distanceToUpperBE)
+      : null;
+
+  const putCoverage =
+    Number.isFinite(putDistancePct) && Number.isFinite(expectedMovePct) && expectedMovePct > 0
+      ? putDistancePct / expectedMovePct
+      : null;
+  const callCoverage =
+    Number.isFinite(callDistancePct) && Number.isFinite(expectedMovePct) && expectedMovePct > 0
+      ? callDistancePct / expectedMovePct
+      : null;
+  const symmetrySourceA = Number.isFinite(putCoverage) ? putCoverage : putDistancePct;
+  const symmetrySourceB = Number.isFinite(callCoverage) ? callCoverage : callDistancePct;
+  let symmetryRatio = null;
+  if (Number.isFinite(symmetrySourceA) && Number.isFinite(symmetrySourceB)) {
+    const absA = Math.abs(symmetrySourceA);
+    const absB = Math.abs(symmetrySourceB);
+    const mx = Math.max(absA, absB);
+    const mn = Math.min(absA, absB);
+    if (mx > 0) symmetryRatio = mn / mx;
+  }
+
+  const premiumExpansionPct =
+    Number.isFinite(originalPremium) &&
+    originalPremium > 0 &&
+    Number.isFinite(currentPremium)
+      ? (currentPremium - originalPremium) / originalPremium
+      : null;
+
+  let premiumScore = 0;
+  if (!(Number.isFinite(vixChange) && vixChange > 0.10)) {
+    if (Number.isFinite(premiumExpansionPct) && premiumExpansionPct >= 0.25) premiumScore = 80;
+    else if (Number.isFinite(premiumExpansionPct) && premiumExpansionPct >= 0.18) premiumScore = 50;
+    else if (Number.isFinite(premiumExpansionPct) && premiumExpansionPct >= 0.10) premiumScore = 20;
+  }
+
+  let proximityScore = 0;
+  if (Number.isFinite(minShortDistancePct)) {
+    if (minShortDistancePct <= 0.03) proximityScore = 95;
+    else if (minShortDistancePct <= 0.05) proximityScore = 70;
+    else if (minShortDistancePct <= 0.07) proximityScore = 45;
+    else if (minShortDistancePct <= 0.10) proximityScore = 20;
+  }
+
+  let breakEvenScore = 0;
+  if (Number.isFinite(minBEDistancePct)) {
+    if (minBEDistancePct <= 0.03) breakEvenScore = 100;
+    else if (minBEDistancePct <= 0.05) breakEvenScore = 65;
+    else if (minBEDistancePct <= 0.07) breakEvenScore = 30;
+  }
+
+  let symmetryScore = 0;
+  if (Number.isFinite(symmetryRatio)) {
+    if (symmetryRatio < 0.45) symmetryScore = 60;
+    else if (symmetryRatio < 0.60) symmetryScore = 35;
+    else if (symmetryRatio < 0.75) symmetryScore = 15;
+  }
+
+  let gammaScore = 0;
+  if (Number.isFinite(dte)) {
+    if (dte <= 7) gammaScore = 90;
+    else if (dte <= 14) gammaScore = 60;
+    else if (dte <= 21) gammaScore = 30;
+    else if (dte <= 35) gammaScore = 10;
+  }
+
+  let touchScore = 0;
+  if (Number.isFinite(touch)) {
+    if (touch >= 0.55) touchScore = 85;
+    else if (touch >= 0.45) touchScore = 60;
+    else if (touch >= 0.35) touchScore = 30;
+  }
+
+  let adjustmentScore = clampScore(
+    (0.28 * proximityScore)
+    + (0.22 * breakEvenScore)
+    + (0.18 * premiumScore)
+    + (0.15 * gammaScore)
+    + (0.10 * touchScore)
+    + (0.07 * symmetryScore)
+  );
+
+  let rawState = adjustmentScore >= 65
+    ? "RED_ADJUST"
+    : adjustmentScore >= 35
+      ? "AMBER_MONITOR"
+      : "GREEN_ON_PLAN";
+
+  const hardTriggers = {
+    min_be_2pct: Number.isFinite(minBEDistancePct) && minBEDistancePct <= 0.02,
+    dte5_touch45: Number.isFinite(dte) && Number.isFinite(touch) && dte <= 5 && touch >= 0.45,
+    premium25_vix10: Number.isFinite(premiumExpansionPct) && premiumExpansionPct >= 0.25 && Number.isFinite(vixChange) && Math.abs(vixChange) <= 0.10,
+    skew_near_be: Number.isFinite(symmetryRatio) && symmetryRatio < 0.45 && Number.isFinite(minBEDistancePct) && minBEDistancePct <= 0.05,
+    gamma_critical: Number.isFinite(gammaPressure) && gammaPressure >= 0.25,
+    strike_tested: Number.isFinite(minShortDistancePct) && minShortDistancePct <= 0,
+    earnings_3d: Number.isFinite(input?.earningsInDays) && input.earningsInDays <= 3 && !input?.earningsIntentional,
+    combo_pressure:
+      Number.isFinite(dte) &&
+      dte <= 14 &&
+      Number.isFinite(premiumExpansionPct) &&
+      premiumExpansionPct >= 0.18 &&
+      Number.isFinite(symmetryRatio) &&
+      symmetryRatio < 0.60 &&
+      Number.isFinite(touch) &&
+      touch >= 0.40,
+  };
+  const hardRed = Object.values(hardTriggers).some(Boolean);
+  if (hardRed) rawState = "RED_ADJUST";
+
+  let profitCaptureReady = false;
+  if (Number.isFinite(profitPct) && Number.isFinite(dte) && Number.isFinite(input?.thetaPerDay) && Number.isFinite(originalPremium) && originalPremium > 0) {
+    const thetaAsPctCredit = Math.abs(input.thetaPerDay) / originalPremium;
+    profitCaptureReady = profitPct >= 0.50 && dte > 14 && thetaAsPctCredit < 0.02;
+  }
+  if (profitCaptureReady && rawState === "GREEN_ON_PLAN") rawState = "AMBER_MONITOR";
+
+  const testedSide =
+    Number.isFinite(callDistancePct) && Number.isFinite(putDistancePct)
+      ? callDistancePct <= putDistancePct ? "call" : "put"
+      : "call";
+
+  let dominantDriver = "proximity";
+  const scoredDrivers = [
+    { key: "premium", score: premiumScore },
+    { key: "proximity", score: proximityScore },
+    { key: "break_even", score: breakEvenScore },
+    { key: "gamma", score: gammaScore },
+    { key: "touch", score: touchScore },
+    { key: "symmetry", score: symmetryScore },
+  ].sort((a, b) => b.score - a.score);
+  if (hardTriggers.earnings_3d) dominantDriver = "earnings";
+  else if (profitCaptureReady && rawState !== "RED_ADJUST") dominantDriver = "profit_capture";
+  else dominantDriver = scoredDrivers[0]?.key || "proximity";
+
+  const reasonShort = strangleShortReasonFromDriver(dominantDriver, testedSide);
+  const whyLines = [];
+  if (Number.isFinite(premiumExpansionPct) && Number.isFinite(vixChange)) {
+    whyLines.push(
+      `Premium expanded ${fmtPercentMaybe(premiumExpansionPct, { digits: 1, fraction: true })} while VIX moved ${fmtSignedNumber(vixChange * 100, 1)}%.`
+    );
+  }
+  if (Number.isFinite(minShortDistancePct) && Number.isFinite(minBEDistancePct)) {
+    const sideLabel = testedSide === "put" ? "Put" : "Call";
+    whyLines.push(
+      `${sideLabel} side distance ${fmtPercentMaybe(minShortDistancePct, { digits: 1, fraction: true })}; break-even distance ${fmtPercentMaybe(minBEDistancePct, { digits: 1, fraction: true })}.`
+    );
+  }
+  if (profitCaptureReady) {
+    whyLines.push("Profit capture opportunity detected (>=50% captured with low remaining carry).");
+  }
+
+  return {
+    raw_state: rawState,
+    score: Number(adjustmentScore.toFixed(1)),
+    hard_red: hardRed,
+    hard_triggers: hardTriggers,
+    reason_short: reasonShort,
+    why_lines: whyLines.slice(0, 2),
+    recovery_line: strangleRecoveryLine(dominantDriver),
+    next_action:
+      dominantDriver === "profit_capture"
+        ? "Close winner early to lock gains."
+        : dominantDriver === "gamma" || hardRed
+          ? "Roll or reduce size to lower near-term gamma and directional risk."
+          : dominantDriver === "premium"
+            ? "Review tested side and roll/trim if premium expansion persists."
+            : "Roll tested side to restore room and symmetry.",
+    metrics: {
+      premium_expansion_pct: Number.isFinite(premiumExpansionPct) ? Number((premiumExpansionPct * 100).toFixed(2)) : null,
+      min_short_distance_pct: Number.isFinite(minShortDistancePct) ? Number((minShortDistancePct * 100).toFixed(2)) : null,
+      min_break_even_distance_pct: Number.isFinite(minBEDistancePct) ? Number((minBEDistancePct * 100).toFixed(2)) : null,
+      symmetry_ratio: Number.isFinite(symmetryRatio) ? Number(symmetryRatio.toFixed(3)) : null,
+      gamma_pressure: Number.isFinite(gammaPressure) ? Number(gammaPressure.toFixed(4)) : null,
+      touch_probability: Number.isFinite(touch) ? Number(touch.toFixed(4)) : null,
+      dte: Number.isFinite(dte) ? Number(dte.toFixed(0)) : null,
+      vix_change_1d_pct: Number.isFinite(vixChange) ? Number((vixChange * 100).toFixed(2)) : null,
+      profit_pct_of_max: Number.isFinite(profitPct) ? Number((profitPct * 100).toFixed(2)) : null,
+      tested_side: testedSide,
+      subscores: {
+        premium: premiumScore,
+        proximity: proximityScore,
+        break_even: breakEvenScore,
+        gamma: gammaScore,
+        touch: touchScore,
+        symmetry: symmetryScore,
+      },
+    },
+  };
+}
+
+function applyStrangleAdjustmentHysteresis(positionKey, signal) {
+  if (String(signal?.raw_state || "").toUpperCase() === "NO_DATA_AVAILABLE") {
+    strangleAdjustmentMemoryState.byKey.set(positionKey, {
+      state: "NO_DATA_AVAILABLE",
+      pending_up_state: null,
+      pending_up_count: 0,
+      pending_down_state: null,
+      pending_down_count: 0,
+      green_recovery_count: 0,
+      last_score: 0,
+    });
+    return {
+      ...signal,
+      state: "NO_DATA_AVAILABLE",
+    };
+  }
+  const prev = strangleAdjustmentMemoryState.byKey.get(positionKey) || {
+    state: "GREEN_ON_PLAN",
+    pending_up_state: null,
+    pending_up_count: 0,
+    pending_down_state: null,
+    pending_down_count: 0,
+    green_recovery_count: 0,
+    last_score: 0,
+  };
+  const prevState = String(prev.state || "GREEN_ON_PLAN").toUpperCase();
+  const rawState = String(signal?.raw_state || "GREEN_ON_PLAN").toUpperCase();
+  const prevRank = strangleStateRank(prevState);
+  const rawRank = strangleStateRank(rawState);
+  const score = Number(signal?.score || 0);
+  const minShort = toFractionPercent(signal?.metrics?.min_short_distance_pct);
+  const premiumExpansion = toFractionPercent(signal?.metrics?.premium_expansion_pct);
+  const touch = toFractionPercent(signal?.metrics?.touch_probability);
+
+  let confirmedState = prevState;
+  let pendingUpState = prev.pending_up_state || null;
+  let pendingUpCount = prev.pending_up_count || 0;
+  let pendingDownState = prev.pending_down_state || null;
+  let pendingDownCount = prev.pending_down_count || 0;
+  let greenRecoveryCount = prev.green_recovery_count || 0;
+
+  if (rawRank > prevRank) {
+    if (signal?.hard_red && rawState === "RED_ADJUST") {
+      confirmedState = "RED_ADJUST";
+      pendingUpState = null;
+      pendingUpCount = 0;
+    } else {
+      if (pendingUpState === rawState) pendingUpCount += 1;
+      else {
+        pendingUpState = rawState;
+        pendingUpCount = 1;
+      }
+      if (pendingUpCount >= 2) {
+        confirmedState = rawState;
+        pendingUpState = null;
+        pendingUpCount = 0;
+      }
+    }
+    pendingDownState = null;
+    pendingDownCount = 0;
+    greenRecoveryCount = 0;
+  } else if (rawRank < prevRank) {
+    const recoveryOk =
+      rawState === "GREEN_ON_PLAN" &&
+      score < 30 &&
+      Number.isFinite(minShort) &&
+      minShort > 0.08 &&
+      Number.isFinite(premiumExpansion) &&
+      premiumExpansion < 0.12 &&
+      Number.isFinite(touch) &&
+      touch < 0.35;
+    if (rawState === "GREEN_ON_PLAN") {
+      greenRecoveryCount = recoveryOk ? greenRecoveryCount + 1 : 0;
+      if (greenRecoveryCount >= 2) {
+        confirmedState = "GREEN_ON_PLAN";
+        greenRecoveryCount = 0;
+      }
+    } else {
+      if (pendingDownState === rawState) pendingDownCount += 1;
+      else {
+        pendingDownState = rawState;
+        pendingDownCount = 1;
+      }
+      if (pendingDownCount >= 2) {
+        confirmedState = rawState;
+        pendingDownState = null;
+        pendingDownCount = 0;
+      }
+    }
+    pendingUpState = null;
+    pendingUpCount = 0;
+  } else {
+    confirmedState = rawState;
+    pendingUpState = null;
+    pendingUpCount = 0;
+    pendingDownState = null;
+    pendingDownCount = 0;
+    greenRecoveryCount = rawState === "GREEN_ON_PLAN" ? 0 : greenRecoveryCount;
+  }
+
+  strangleAdjustmentMemoryState.byKey.set(positionKey, {
+    state: confirmedState,
+    pending_up_state: pendingUpState,
+    pending_up_count: pendingUpCount,
+    pending_down_state: pendingDownState,
+    pending_down_count: pendingDownCount,
+    green_recovery_count: greenRecoveryCount,
+    last_score: score,
+  });
+  return {
+    ...signal,
+    state: confirmedState,
+  };
+}
+
+function applyUnifiedStrangleAdjustmentSignals(report = {}) {
+  const tickers = Array.isArray(report?.tickers) ? report.tickers : [];
+  const vixPctRaw = firstFinite(
+    extractVixDailyChangePctFromReport(report),
+    extractVixDailyChangePctFromQuoteStream()
+  );
+  const vixPct = Number.isFinite(vixPctRaw) ? vixPctRaw / 100 : null;
+  const marketSessionOpen = report?.portfolio?.market_session?.is_open;
+  const sessionStateRaw = String(
+    report?.portfolio?.market_session?.current?.state ||
+    report?.portfolio?.market_session?.current?.["state"] ||
+    report?.portfolio?.market_session?.current?.data?.state ||
+    report?.portfolio?.market_session?.current?.data?.["state"] ||
+    ""
+  ).toLowerCase();
+  const marketClosed = marketSessionOpen === false || sessionStateRaw === "closed";
+  const seenKeys = new Set();
+  let triggeredCount = 0;
+  let noDataCount = 0;
+  for (const ticker of tickers) {
+    const symbol = String(ticker?.symbol || "").toUpperCase();
+    if (!symbol) continue;
+    const positions = Array.isArray(ticker?.positions) ? ticker.positions : [];
+    const byExpiry = new Map();
+    for (const row of positions) {
+      const expiryKey = inferPositionExpiryKey(row);
+      if (!byExpiry.has(expiryKey)) byExpiry.set(expiryKey, []);
+      byExpiry.get(expiryKey).push(row);
+    }
+    for (const [expiryKey, rows] of byExpiry.entries()) {
+      const input = buildUnifiedStrangleInputs({ symbol, expiryKey, rows });
+      if (!input) continue;
+      const rawSignal = marketClosed
+        ? {
+            raw_state: "NO_DATA_AVAILABLE",
+            score: null,
+            hard_red: false,
+            hard_triggers: {},
+            reason_short: "No data available",
+            why_lines: ["Market session closed. Live greeks and risk metrics resume when the market reopens."],
+            recovery_line: "State will return automatically once market session is open and live data is flowing.",
+            next_action: "No action. Review again during market hours.",
+            metrics: {
+              no_data_available: true,
+              market_closed: true,
+            },
+          }
+        : computeUnifiedStrangleAdjustment(input, vixPct);
+      const positionKey = input.key;
+      seenKeys.add(positionKey);
+      const signal = applyStrangleAdjustmentHysteresis(positionKey, rawSignal);
+      if (signal.state === "NO_DATA_AVAILABLE") noDataCount += 1;
+      if (signal.state !== "GREEN_ON_PLAN" && signal.state !== "NO_DATA_AVAILABLE") triggeredCount += 1;
+      for (const row of rows) {
+        row.strangle_adjustment = {
+          ...signal,
+          position_key: positionKey,
+          symbol,
+          strategy: "short_strangle",
+          dte: input.dte,
+          premium_collected_total_usd: Number.isFinite(input.originalPremiumCollectedTotal)
+            ? Number(input.originalPremiumCollectedTotal.toFixed(2))
+            : null,
+          current_premium_to_close_total_usd: Number.isFinite(input.currentPremiumToCloseTotal)
+            ? Number(input.currentPremiumToCloseTotal.toFixed(2))
+            : null,
+        };
+      }
+      if (signal.state === "RED_ADJUST") ticker.status = "RED";
+      else if (signal.state === "AMBER_MONITOR" && String(ticker?.status || "").toUpperCase() === "GREEN") ticker.status = "YELLOW";
+    }
+  }
+  for (const key of [...strangleAdjustmentMemoryState.byKey.keys()]) {
+    if (!seenKeys.has(key)) strangleAdjustmentMemoryState.byKey.delete(key);
+  }
+  report.portfolio = report.portfolio || {};
+  report.portfolio.metrics = report.portfolio.metrics || {};
+  report.portfolio.metrics.strangle_adjustment = {
+    active_positions: triggeredCount,
+    no_data_positions: noDataCount,
+    hysteresis_cycles_up: 2,
+    hysteresis_cycles_recover: 2,
+  };
+}
+
+function collectUnifiedStrangleAdjustmentSignals(report = {}) {
+  const tickers = Array.isArray(report?.tickers) ? report.tickers : [];
+  const deduped = new Map();
+  for (const ticker of tickers) {
+    const symbol = String(ticker?.symbol || "").toUpperCase();
+    const positions = Array.isArray(ticker?.positions) ? ticker.positions : [];
+    for (const position of positions) {
+      const signal = position?.strangle_adjustment;
+      if (!signal || typeof signal !== "object") continue;
+      const key = String(signal?.position_key || premiumExpansionPositionKey(symbol, position)).trim();
+      if (!key) continue;
+      const candidate = {
+        symbol,
+        positionKey: key,
+        position,
+        signal,
+      };
+      const prev = deduped.get(key);
+      if (!prev || strangleStateRank(candidate.signal?.state) > strangleStateRank(prev.signal?.state)) {
+        deduped.set(key, candidate);
+      }
+    }
+  }
+  return [...deduped.values()];
+}
+
+function buildUnifiedStrangleAdjustmentEmailModel(row) {
+  const signal = row?.signal || {};
+  const symbol = String(row?.symbol || "").toUpperCase();
+  const state = String(signal?.state || "AMBER_MONITOR").toUpperCase();
+  const fromState = String(row?.fromState || "GREEN_ON_PLAN").toUpperCase();
+  const score = firstFinite(signal?.score);
+  const metrics = signal?.metrics || {};
+  const dte = firstFinite(signal?.dte, metrics?.dte, row?.position?.dte);
+  const strategyLabel = deriveStrategyLabel(row?.position || {});
+  const reasonShort = String(signal?.reason_short || "Risk condition updated").trim();
+  return {
+    symbol,
+    subject: `[STRANGLE ${state === "RED_ADJUST" ? "ADJUST" : "MONITOR"}] ${symbol} ${fromState.replaceAll("_", " ")} → ${state.replaceAll("_", " ")}`,
+    generatedAt: new Date().toLocaleString("en-US", { timeZone: "America/New_York", hour12: true }),
+    strategyLabel,
+    fromState,
+    state,
+    score: Number.isFinite(score) ? Number(score.toFixed(1)) : null,
+    dte: Number.isFinite(dte) ? String(Math.round(dte)) : "N/A",
+    reasonShort,
+    whyLines: Array.isArray(signal?.why_lines) ? signal.why_lines.slice(0, 2) : [],
+    nextAction: String(signal?.next_action || "Review and manage risk.").trim(),
+    recoveryLine: String(signal?.recovery_line || "Green again when distance and premium expansion recover.").trim(),
+    premiumExpansion: Number.isFinite(metrics?.premium_expansion_pct) ? `${metrics.premium_expansion_pct.toFixed(1)}%` : "N/A",
+    touch: Number.isFinite(metrics?.touch_probability) ? fmtPercentMaybe(metrics.touch_probability, { digits: 1, fraction: true }) : "N/A",
+    minShortDistance: Number.isFinite(metrics?.min_short_distance_pct) ? `${metrics.min_short_distance_pct.toFixed(1)}%` : "N/A",
+    minBreakEvenDistance: Number.isFinite(metrics?.min_break_even_distance_pct) ? `${metrics.min_break_even_distance_pct.toFixed(1)}%` : "N/A",
+    symmetry: Number.isFinite(metrics?.symmetry_ratio) ? metrics.symmetry_ratio.toFixed(2) : "N/A",
+    gammaPressure: Number.isFinite(metrics?.gamma_pressure) ? metrics.gamma_pressure.toFixed(3) : "N/A",
+    vixMove: Number.isFinite(metrics?.vix_change_1d_pct) ? fmtSignedNumber(metrics.vix_change_1d_pct, 1) + "%" : "N/A",
+  };
+}
+
+function buildUnifiedStrangleAdjustmentEmailText(model) {
+  return [
+    `${model.symbol} strangle adjustment state changed: ${model.fromState} -> ${model.state}.`,
+    "",
+    `Time: ${model.generatedAt} ET`,
+    `Strategy: ${model.strategyLabel}`,
+    `DTE: ${model.dte}`,
+    `Score: ${model.score === null ? "N/A" : model.score}`,
+    "",
+    `Reason: ${model.reasonShort}`,
+    ...(model.whyLines || []).map((line) => `- ${line}`),
+    "",
+    `Key metrics: expansion ${model.premiumExpansion}, touch ${model.touch}, short-distance ${model.minShortDistance}, break-even ${model.minBreakEvenDistance}, symmetry ${model.symmetry}, gamma pressure ${model.gammaPressure}, VIX ${model.vixMove}`,
+    "",
+    `Next action: ${model.nextAction}`,
+    `Returns to green: ${model.recoveryLine}`,
+    "",
+    "This alert is informational and generated by Options Portfolio Monitor.",
+  ].join("\n");
+}
+
+function buildUnifiedStrangleAdjustmentEmailHtml(model) {
+  const stateTone = model.state === "RED_ADJUST"
+    ? { bg: "#2f1b20", border: "#a53a4d", text: "#ffb4bf", label: "Adjust" }
+    : { bg: "#2b2518", border: "#9b7a2f", text: "#f3dc9f", label: "Monitor" };
+  return `<!doctype html>
+<html>
+  <body style="margin:0;padding:0;background:#0b1723;font-family:Inter,Segoe UI,Arial,sans-serif;color:#e6eef6;">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#0b1723;padding:24px;">
+      <tr>
+        <td align="center">
+          <table role="presentation" width="680" cellspacing="0" cellpadding="0" style="max-width:680px;background:#111c2b;border:1px solid #244158;border-radius:14px;overflow:hidden;">
+            <tr>
+              <td style="padding:18px 22px;border-bottom:1px solid #244158;">
+                <div style="font-size:12px;color:#9db0c4;letter-spacing:.3px;">OPTIONS PORTFOLIO MONITOR</div>
+                <div style="margin-top:6px;font-size:22px;font-weight:700;color:#ffffff;">
+                  ${escapeHtml(model.symbol)} state changed
+                  <span style="display:inline-block;padding:4px 10px;border-radius:999px;background:${stateTone.bg};color:${stateTone.text};border:1px solid ${stateTone.border};font-size:13px;vertical-align:middle;">
+                    ${escapeHtml(model.fromState.replaceAll("_", " "))} → ${escapeHtml(model.state.replaceAll("_", " "))}
+                  </span>
+                </div>
+                <div style="margin-top:8px;font-size:13px;color:#9db0c4;">${escapeHtml(model.generatedAt)} ET · Score ${escapeHtml(String(model.score ?? "N/A"))}</div>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:16px 22px;display:grid;gap:8px;">
+                <div style="font-size:17px;font-weight:700;">${escapeHtml(model.symbol)}</div>
+                <div style="font-size:14px;color:#b7c7d8;">${escapeHtml(model.strategyLabel)} · ${escapeHtml(model.dte)} DTE</div>
+                <div style="padding:12px;border:1px solid #244158;background:#122134;border-radius:10px;">
+                  <div style="font-size:13px;color:#9db0c4;font-weight:700;">Why this state</div>
+                  <div style="margin-top:6px;font-size:15px;color:#e6eef6;">${escapeHtml(model.reasonShort)}</div>
+                  ${(model.whyLines || []).map((line) => `<div style=\"margin-top:4px;font-size:14px;color:#b7c7d8;\">• ${escapeHtml(line)}</div>`).join("")}
+                </div>
+                <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border:1px solid #244158;border-radius:10px;">
+                  <tr><td style="padding:10px 12px;color:#9db0c4;font-size:13px;">Premium expansion</td><td style="padding:10px 12px;font-size:13px;">${escapeHtml(model.premiumExpansion)}</td><td style="padding:10px 12px;color:#9db0c4;font-size:13px;">Touch</td><td style="padding:10px 12px;font-size:13px;">${escapeHtml(model.touch)}</td></tr>
+                  <tr><td style="padding:10px 12px;color:#9db0c4;font-size:13px;">Short distance</td><td style="padding:10px 12px;font-size:13px;">${escapeHtml(model.minShortDistance)}</td><td style="padding:10px 12px;color:#9db0c4;font-size:13px;">Break-even</td><td style="padding:10px 12px;font-size:13px;">${escapeHtml(model.minBreakEvenDistance)}</td></tr>
+                  <tr><td style="padding:10px 12px;color:#9db0c4;font-size:13px;">Symmetry</td><td style="padding:10px 12px;font-size:13px;">${escapeHtml(model.symmetry)}</td><td style="padding:10px 12px;color:#9db0c4;font-size:13px;">Gamma pressure</td><td style="padding:10px 12px;font-size:13px;">${escapeHtml(model.gammaPressure)}</td></tr>
+                </table>
+                <div style="padding:12px;border:1px solid #244158;background:#122134;border-radius:10px;">
+                  <div style="font-size:13px;color:#9db0c4;font-weight:700;">Next action</div>
+                  <div style="margin-top:6px;font-size:15px;color:#e6eef6;">${escapeHtml(model.nextAction)}</div>
+                </div>
+                <div style="padding:12px;border:1px solid #244158;background:#122134;border-radius:10px;">
+                  <div style="font-size:13px;color:#9db0c4;font-weight:700;">What returns it to green</div>
+                  <div style="margin-top:6px;font-size:15px;color:#e6eef6;">${escapeHtml(model.recoveryLine)}</div>
+                </div>
+              </td>
+            </tr>
+            <tr><td style="padding:14px 22px;border-top:1px solid #244158;font-size:12px;color:#8fa3b8;">This is an automated informational alert from Options Portfolio Monitor.</td></tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>`;
+}
+
+async function maybeSendUnifiedStrangleAdjustmentEmails(previousReport, currentReport, trigger = "unknown") {
+  if (isIdleModeActive()) return;
+  const settings = resolveSmtpSettings();
+  smtpStatusState.last_checked_at = new Date().toISOString();
+  if (!settings.configured) return;
+  const prevRows = collectUnifiedStrangleAdjustmentSignals(previousReport);
+  const nextRows = collectUnifiedStrangleAdjustmentSignals(currentReport);
+  if (!nextRows.length) return;
+  const prevByKey = new Map(prevRows.map((row) => [row.positionKey, row]));
+  const nowMs = Date.now();
+  const oneDayMs = 24 * 60 * 60 * 1000;
+
+  for (const row of nextRows) {
+    const currentState = String(row?.signal?.state || "GREEN_ON_PLAN").toUpperCase();
+    if (currentState !== "AMBER_MONITOR" && currentState !== "RED_ADJUST") continue;
+    const prevState = String(prevByKey.get(row.positionKey)?.signal?.state || "GREEN_ON_PLAN").toUpperCase();
+    const transition =
+      (prevState === "GREEN_ON_PLAN" && (currentState === "AMBER_MONITOR" || currentState === "RED_ADJUST")) ||
+      (prevState === "AMBER_MONITOR" && currentState === "RED_ADJUST");
+    const currentScore = firstFinite(row?.signal?.score, 0);
+    const sent = strangleAdjustmentAlertState.sentByPosition.get(row.positionKey) || null;
+    const cooldownPass = !sent || (nowMs - sent.sentAtMs >= oneDayMs);
+    const scoreJump = sent ? currentScore - firstFinite(sent.score, 0) : 0;
+    const worsened = strangleStateRank(currentState) > strangleStateRank(String(sent?.state || "GREEN_ON_PLAN"));
+    const materiallyDifferent = String(sent?.reason || "") !== String(row?.signal?.reason_short || "");
+    const shouldSend = transition || (cooldownPass && currentState === "RED_ADJUST" && (materiallyDifferent || scoreJump >= 15)) || worsened;
+    if (!shouldSend) continue;
+
+    const model = buildUnifiedStrangleAdjustmentEmailModel({
+      ...row,
+      fromState: prevState,
+    });
+    try {
+      await sendSmtpEmail({
+        host: settings.host,
+        port: settings.port,
+        username: settings.username,
+        password: settings.password,
+        from: settings.from,
+        to: settings.to,
+        subject: model.subject,
+        text: buildUnifiedStrangleAdjustmentEmailText(model),
+        html: buildUnifiedStrangleAdjustmentEmailHtml(model),
+        logger: console,
+      });
+      strangleAdjustmentAlertState.sentByPosition.set(row.positionKey, {
+        sentAtMs: nowMs,
+        state: currentState,
+        score: currentScore,
+        reason: row?.signal?.reason_short || "",
+      });
+      smtpStatusState.last_ok = true;
+      smtpStatusState.last_error = "";
+      smtpStatusState.last_test_at = new Date().toISOString();
+      smtpStatusState.last_source = "auto";
+      console.log(`[alerts] Strangle adjustment email sent (${trigger}) key=${row.positionKey} ${prevState}->${currentState}`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      smtpStatusState.last_error = message;
+      smtpStatusState.last_source = "auto";
+      console.error(`[alerts] Strangle adjustment email failed (${trigger}) key=${row.positionKey}: ${message}`);
     }
   }
 }
@@ -2432,6 +3264,7 @@ function withDashboardContract(baseReport, { mode, fetchState, errors = [] } = {
   const normalizedFetchState = String(fetchState || "OK").toUpperCase();
   const dynamicLimits = ensureDynamicLimits(report);
   applyPremiumExpansionAlerts(report);
+  applyUnifiedStrangleAdjustmentSignals(report);
   const positions = flattenPositionsFromTickers(report?.tickers || []);
   const pendingOrders = report?.pendingOrdersReview?.pendingOrdersAll || [];
   const missingSections = Array.isArray(report?.missing_sections) ? report.missing_sections : [];
@@ -3103,6 +3936,7 @@ app.get("/api/report", async (req, res) => {
       void maybeSendPortfolioThresholdEmails(previousLiveReport, contract, "api-report");
       void maybeSendPremiumCollectionEmails(previousLiveReport, contract, "api-report");
       void maybeSendPremiumExpansionRiskEmails(previousLiveReport, contract, "api-report");
+      void maybeSendUnifiedStrangleAdjustmentEmails(previousLiveReport, contract, "api-report");
       lastGoodLiveReport = contract;
       lastError = "";
     }
@@ -5083,6 +5917,7 @@ liveQuoteStream.on("tick", (tick) => {
   void maybeSendPortfolioThresholdEmails(previousLiveReport, nextLiveReport, "stream-tick");
   void maybeSendPremiumCollectionEmails(previousLiveReport, nextLiveReport, "stream-tick");
   void maybeSendPremiumExpansionRiskEmails(previousLiveReport, nextLiveReport, "stream-tick");
+  void maybeSendUnifiedStrangleAdjustmentEmails(previousLiveReport, nextLiveReport, "stream-tick");
   emitSseReport(nextLiveReport, "live");
 });
 

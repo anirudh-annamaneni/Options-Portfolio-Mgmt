@@ -376,6 +376,43 @@ function closeWinnerBadgeCopy(status) {
   return "";
 }
 
+function strangleAdjustmentStateRank(state) {
+  const normalized = String(state || "GREEN_ON_PLAN").toUpperCase();
+  if (normalized === "NO_DATA_AVAILABLE") return 0;
+  if (normalized === "RED_ADJUST") return 2;
+  if (normalized === "AMBER_MONITOR") return 1;
+  return 0;
+}
+
+function strangleAdjustmentTier(state) {
+  const normalized = String(state || "GREEN_ON_PLAN").toUpperCase();
+  if (normalized === "NO_DATA_AVAILABLE") return "NA";
+  if (normalized === "RED_ADJUST") return "RED";
+  if (normalized === "AMBER_MONITOR") return "YELLOW";
+  return "GREEN";
+}
+
+function strangleAdjustmentBadgeLabel(state) {
+  const normalized = String(state || "GREEN_ON_PLAN").toUpperCase();
+  if (normalized === "NO_DATA_AVAILABLE") return "No data available";
+  if (normalized === "RED_ADJUST") return "Adjust";
+  if (normalized === "AMBER_MONITOR") return "Monitor";
+  return "On plan";
+}
+
+function mergeStrangleAdjustmentSignals(legs = []) {
+  const signals = legs
+    .map((leg) => leg?.strangle_adjustment)
+    .filter((signal) => signal && typeof signal === "object");
+  if (!signals.length) return null;
+  const ranked = [...signals].sort((a, b) => {
+    const stateDiff = strangleAdjustmentStateRank(b?.state) - strangleAdjustmentStateRank(a?.state);
+    if (stateDiff !== 0) return stateDiff;
+    return (toFinite(b?.score) ?? 0) - (toFinite(a?.score) ?? 0);
+  });
+  return ranked[0] || null;
+}
+
 function capitalEfficiencyNormalizeTier(value, fallbackGrade = null) {
   const explicitTier = String(value || "").toUpperCase();
   if (["ELITE", "EFFICIENT", "NEUTRAL", "MONITOR", "REVIEW", "N_A", "DEAD_CAPITAL", "HIGH_RISK_LOW_REWARD"].includes(explicitTier)) {
@@ -618,6 +655,8 @@ function combineTickerPositionsByExpiry(positions = []) {
     const greekSources = new Set(legs.map((l) => String(l.greeks_source || "").trim()).filter(Boolean));
     const dxlinkPresent = [...greekSources].some((value) => value.toLowerCase().includes("dxlink"));
     const closeWinnerSignal = mergeCloseWinnerSignals(legs);
+    const strangleAdjustment = mergeStrangleAdjustmentSignals(legs);
+    const strangleStateRank = strangleAdjustmentStateRank(strangleAdjustment?.state);
 
     combined.push({
       ...template,
@@ -647,12 +686,17 @@ function combineTickerPositionsByExpiry(positions = []) {
       leg_count: legs.length,
       contract_symbol: `${legs.length} leg${legs.length === 1 ? "" : "s"}`,
       close_winner_signal: closeWinnerSignal,
+      strangle_adjustment: strangleAdjustment,
       items: dedupedItems,
+      _strangle_state_rank: strangleStateRank,
       _severity_rank: severityRank(dedupedItems),
     });
   }
 
   return combined.sort((a, b) => {
+    if ((b._strangle_state_rank || 0) !== (a._strangle_state_rank || 0)) {
+      return (b._strangle_state_rank || 0) - (a._strangle_state_rank || 0);
+    }
     if (b._severity_rank !== a._severity_rank) return b._severity_rank - a._severity_rank;
     const touchA = toFinite(a.touch_probability) ?? -1;
     const touchB = toFinite(b.touch_probability) ?? -1;
@@ -1382,8 +1426,16 @@ export default function App() {
       const premiumCollectedUsd = toFinite(
         ticker?.premium_collected_usd ?? position?.premium_collected_usd
       );
+      const structure = String(position?.structure || "").toLowerCase();
+      const isShortStrangle = structure === "short_strangle";
+      const strangleSignal = isShortStrangle && position?.strangle_adjustment && typeof position.strangle_adjustment === "object"
+        ? position.strangle_adjustment
+        : null;
+      const strangleState = String(strangleSignal?.state || "GREEN_ON_PLAN").toUpperCase();
       const rawTier = tierFromTickerStatus(ticker.status);
-      const tier = enforceActionableTier(rawTier, position, { hasEarningsSoon });
+      const tier = strangleSignal
+        ? strangleAdjustmentTier(strangleState)
+        : enforceActionableTier(rawTier, position, { hasEarningsSoon });
       const positionGroup = String(
         ticker?.universe_group
         || ticker?.group
@@ -1405,6 +1457,11 @@ export default function App() {
         coverageMin,
         closeWinnerStatus,
         premiumCollectedUsd,
+        isShortStrangle,
+        strangleSignal,
+        strangleState,
+        managementLabel: strangleAdjustmentBadgeLabel(strangleState),
+        managementReason: String(strangleSignal?.reason_short || "").trim(),
         positionGroup,
       });
     }
@@ -1446,7 +1503,7 @@ export default function App() {
     return positionCards;
   }, [openPositionFilter, positionCards]);
   const actionTierPositionCards = useMemo(
-    () => filteredPositionCards.filter((row) => row.tier !== "GREEN"),
+    () => filteredPositionCards.filter((row) => row.tier === "RED" || row.tier === "YELLOW"),
     [filteredPositionCards]
   );
   const hasOptionPositionCards = positionCards.length > 0;
@@ -3108,36 +3165,38 @@ export default function App() {
                           ? contractSymbol.replace(/\s+/g, " ").replace(/(\d+)legs\b/gi, "$1 legs").trim()
                           : "";
                         const dteBadge = Number.isFinite(dte) ? `${dte} DTE` : "DTE N/A";
-                        const closeWinnerStatus = String(p?.close_winner_signal?.status || "NONE").toUpperCase();
-                        const closeWinnerLabel = closeWinnerBadgeCopy(closeWinnerStatus);
-                        const premiumExpansionSignal = p?.premium_expansion_alert || null;
-                        const premiumExpansionTriggered = Boolean(premiumExpansionSignal?.triggered);
-                        const premiumExpansionIssue = premiumExpansionTriggered
-                          ? String(premiumExpansionSignal?.message || "Premium expansion risk detected.").trim()
+                        const isShortStrangle = Boolean(card?.isShortStrangle);
+                        const strangleSignal = isShortStrangle && card?.strangleSignal && typeof card.strangleSignal === "object"
+                          ? card.strangleSignal
+                          : null;
+                        const statusBadgeLabel = isShortStrangle
+                          ? String(card?.managementLabel || "On plan")
+                          : tier === "RED"
+                            ? "Adjust"
+                            : tier === "YELLOW"
+                              ? "Monitor"
+                              : "On plan";
+                        const shortStateReason = isShortStrangle && tier !== "GREEN"
+                          ? String(card?.managementReason || "").trim()
                           : "";
-                        const premiumExpansionNext = premiumExpansionTriggered
-                          ? String(
-                            premiumExpansionSignal?.recommended_next_step
-                            || "Review tested side and reduce/roll risk if premium expansion persists."
-                          ).trim()
+                        const strangleWhyLines = isShortStrangle && Array.isArray(strangleSignal?.why_lines)
+                          ? strangleSignal.why_lines.filter(Boolean).slice(0, 2)
+                          : [];
+                        const strangleNextAction = isShortStrangle
+                          ? String(strangleSignal?.next_action || "").trim()
+                          : "";
+                        const strangleRecoveryLine = isShortStrangle
+                          ? String(strangleSignal?.recovery_line || "").trim()
                           : "";
                         const actionBundle = positionChecklistBySymbol.get(String(ticker.symbol || "").toUpperCase()) || null;
-                        const issueBullets = (actionBundle?.issues?.length
-                          ? actionBundle.issues
-                          : premiumExpansionIssue
-                            ? [premiumExpansionIssue]
-                            : []);
-                        const nextBullets = (actionBundle?.nextSteps?.length
-                          ? actionBundle.nextSteps
-                          : premiumExpansionNext
-                            ? [premiumExpansionNext]
-                            : []);
+                        const issueBullets = (actionBundle?.issues?.length ? actionBundle.issues : []);
+                        const nextBullets = (actionBundle?.nextSteps?.length ? actionBundle.nextSteps : []);
                         const topIssue = issueBullets[0] || "";
                         const topNextStep = nextBullets[0] || "";
                         const bprSharePct = toFinite(bprShare);
                         const thetaSharePct = toFinite(thetaShare);
                         const showShareLine = (bprSharePct !== null && bprSharePct >= 0.1) || (thetaSharePct !== null && thetaSharePct >= 0.1);
-                        const canReview = tier !== "GREEN";
+                        const canReview = tier === "RED" || tier === "YELLOW";
                         const rowKey = `open-row-${String(ticker.symbol || "").toUpperCase()}-${String(p.expiration_cycle || p.expiration_date || "NA")}`;
                         const isExpanded = Boolean(expandedOpenPositionRows[rowKey]);
                         const positionBpr =
@@ -3162,15 +3221,12 @@ export default function App() {
                                     .filter(Boolean)
                                     .join(" • ")}
                                 </span>
-                                {earningsIndicatorLabel(p) ? <span className="snapshot-earnings-indicator">{earningsIndicatorLabel(p)}</span> : null}
+                                {!isShortStrangle && earningsIndicatorLabel(p) ? <span className="snapshot-earnings-indicator">{earningsIndicatorLabel(p)}</span> : null}
                               </div>
                               <div className="open-position-compact-right">
-                                {closeWinnerLabel ? (
-                                  <span className={`snapshot-close-winner-chip ${closeWinnerStatus.toLowerCase()}`}>{closeWinnerLabel}</span>
-                                ) : null}
-                                {premiumExpansionTriggered ? (
-                                  <span className="snapshot-close-winner-chip suggest_close">Premium expansion</span>
-                                ) : null}
+                                <span className={`open-position-state-badge tone-${tier.toLowerCase()}`}>
+                                  {statusBadgeLabel}
+                                </span>
                                 {canReview ? (
                                   <button
                                     type="button"
@@ -3183,60 +3239,94 @@ export default function App() {
                                 ) : null}
                               </div>
                             </div>
+                            {shortStateReason ? (
+                              <p className={`open-position-state-reason tone-${tier.toLowerCase()}`}>{shortStateReason}</p>
+                            ) : null}
 
                             {canReview && isExpanded ? (
                               <div className="open-position-review-panel">
-                                <div className="open-position-inline-metrics">
-                                  <span>Δ {shortDelta.toFixed(2)}</span>
-                                  <span>Touch {fmtPct(touch)}</span>
-                                  <span>
-                                    BPR {positionBpr === null
-                                      ? "N/A"
-                                      : `${fmtUsd(positionBpr)}${positionBprPct === null ? "" : ` (${fmtPct(positionBprPct)})`}`}
-                                  </span>
-                                </div>
-
-                                {showShareLine ? (
-                                  <div className="metric-helper open-position-share-line">
-                                    BPR share {bprSharePct === null ? "N/A" : fmtPct(bprSharePct)} • Theta share {thetaSharePct === null ? "N/A" : fmtPct(thetaSharePct)}
-                                  </div>
-                                ) : null}
-
-                                {topIssue ? (
-                                  <div className="open-position-top-actions">
-                                    <p><strong>Top issue:</strong> {topIssue}</p>
-                                    {topNextStep ? <p><strong>Next:</strong> {topNextStep}</p> : null}
-                                  </div>
-                                ) : null}
-
-                                <div className="risk-snapshot-grid">
-                                  <span>Position Δ: {deltaExposure === null ? "N/A" : fmtSigned(deltaExposure, 1)}</span>
-                                  <span>Theta/day: {thetaExposure === null ? "N/A" : fmtSigned(thetaExposure, 1)}</span>
-                                  <span>Gamma: {gammaExposure === null ? "N/A" : fmtSigned(gammaExposure, 3)}</span>
-                                  <span>Gamma Risk: {gammaLevel(p)}</span>
-                                  <span>DTE: {Number.isFinite(dte) ? dte : "N/A"}</span>
-                                  {contractLabel ? <span>Contract: {contractLabel}</span> : null}
-                                </div>
-                                {issueBullets.length ? (
-                                  <div className="position-actions-block">
-                                    <p className="metric-helper"><strong>Actions</strong></p>
-                                    <ul className="risk-checklist-bullets">
-                                      {issueBullets.map((issue) => (
-                                        <li key={`${ticker.symbol}-issue-${issue}`}>{issue}</li>
-                                      ))}
-                                    </ul>
-                                    {nextBullets.length ? (
-                                      <>
-                                        <p className="metric-helper">Next steps</p>
+                                {isShortStrangle ? (
+                                  <div className="open-position-unified-sections">
+                                    <div className="open-position-unified-block">
+                                      <p className="metric-helper"><strong>Why this state</strong></p>
+                                      {strangleWhyLines.length ? (
                                         <ul className="risk-checklist-bullets">
-                                          {nextBullets.map((step) => (
-                                            <li key={`${ticker.symbol}-next-${step}`}>{step}</li>
+                                          {strangleWhyLines.map((line) => (
+                                            <li key={`${rowKey}-why-${line}`}>{line}</li>
                                           ))}
                                         </ul>
-                                      </>
+                                      ) : (
+                                        <p className="metric-helper">No additional context available.</p>
+                                      )}
+                                    </div>
+                                    {strangleNextAction ? (
+                                      <div className="open-position-unified-block">
+                                        <p className="metric-helper"><strong>Next action</strong></p>
+                                        <p>{strangleNextAction}</p>
+                                      </div>
+                                    ) : null}
+                                    {strangleRecoveryLine ? (
+                                      <div className="open-position-unified-block">
+                                        <p className="metric-helper"><strong>What returns it to green</strong></p>
+                                        <p>{strangleRecoveryLine}</p>
+                                      </div>
                                     ) : null}
                                   </div>
-                                ) : null}
+                                ) : (
+                                  <>
+                                    <div className="open-position-inline-metrics">
+                                      <span>Δ {shortDelta.toFixed(2)}</span>
+                                      <span>Touch {fmtPct(touch)}</span>
+                                      <span>
+                                        BPR {positionBpr === null
+                                          ? "N/A"
+                                          : `${fmtUsd(positionBpr)}${positionBprPct === null ? "" : ` (${fmtPct(positionBprPct)})`}`}
+                                      </span>
+                                    </div>
+
+                                    {showShareLine ? (
+                                      <div className="metric-helper open-position-share-line">
+                                        BPR share {bprSharePct === null ? "N/A" : fmtPct(bprSharePct)} • Theta share {thetaSharePct === null ? "N/A" : fmtPct(thetaSharePct)}
+                                      </div>
+                                    ) : null}
+
+                                    {topIssue ? (
+                                      <div className="open-position-top-actions">
+                                        <p><strong>Top issue:</strong> {topIssue}</p>
+                                        {topNextStep ? <p><strong>Next:</strong> {topNextStep}</p> : null}
+                                      </div>
+                                    ) : null}
+
+                                    <div className="risk-snapshot-grid">
+                                      <span>Position Δ: {deltaExposure === null ? "N/A" : fmtSigned(deltaExposure, 1)}</span>
+                                      <span>Theta/day: {thetaExposure === null ? "N/A" : fmtSigned(thetaExposure, 1)}</span>
+                                      <span>Gamma: {gammaExposure === null ? "N/A" : fmtSigned(gammaExposure, 3)}</span>
+                                      <span>Gamma Risk: {gammaLevel(p)}</span>
+                                      <span>DTE: {Number.isFinite(dte) ? dte : "N/A"}</span>
+                                      {contractLabel ? <span>Contract: {contractLabel}</span> : null}
+                                    </div>
+                                    {issueBullets.length ? (
+                                      <div className="position-actions-block">
+                                        <p className="metric-helper"><strong>Actions</strong></p>
+                                        <ul className="risk-checklist-bullets">
+                                          {issueBullets.map((issue) => (
+                                            <li key={`${ticker.symbol}-issue-${issue}`}>{issue}</li>
+                                          ))}
+                                        </ul>
+                                        {nextBullets.length ? (
+                                          <>
+                                            <p className="metric-helper">Next steps</p>
+                                            <ul className="risk-checklist-bullets">
+                                              {nextBullets.map((step) => (
+                                                <li key={`${ticker.symbol}-next-${step}`}>{step}</li>
+                                              ))}
+                                            </ul>
+                                          </>
+                                        ) : null}
+                                      </div>
+                                    ) : null}
+                                  </>
+                                )}
                               </div>
                             ) : null}
                           </li>

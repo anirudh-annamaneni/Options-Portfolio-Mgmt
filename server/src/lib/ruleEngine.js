@@ -251,6 +251,29 @@ function capitalEfficiencyGammaRisk(rows = []) {
   return 0.2;
 }
 
+function capitalEfficiencyNoData(rows = []) {
+  if (!Array.isArray(rows) || !rows.length) return true;
+  const hasLiveGreeksMetric = rows.some((row) => {
+    const values = [
+      firstFiniteNumber(row?.view?.short_strike_abs_delta_max, row?.short_strike_abs_delta_max),
+      firstFiniteNumber(row?.view?.touch_probability, row?.touch_probability),
+      firstFiniteNumber(row?.view?.delta_exposure, row?.delta_exposure, row?.delta),
+      firstFiniteNumber(row?.view?.theta_exposure, row?.theta_exposure, row?.theta),
+      firstFiniteNumber(row?.view?.gamma_exposure, row?.gamma_exposure, row?.gamma),
+    ];
+    return values.some((value) => Number.isFinite(value) && Math.abs(value) > 1e-6);
+  });
+  if (hasLiveGreeksMetric) return false;
+  const sources = rows
+    .map((row) => String(row?.view?.greeks_source || row?.greeks_source || "").trim().toLowerCase())
+    .filter(Boolean);
+  if (!sources.length) return true;
+  const hasHealthyDxlinkSource = sources.some(
+    (source) => source.includes("dxlink") && !source.includes("unavailable") && !source.includes("stale")
+  );
+  return !hasHealthyDxlinkSource;
+}
+
 function deriveCapitalEfficiencyStrategy(rows = []) {
   if (!Array.isArray(rows) || !rows.length) return "option";
   const normalizedStrategies = rows
@@ -874,13 +897,31 @@ function computeCapitalEfficiency({ mapped, totalBpr, netLiq }) {
       rows.reduce((sum, row) => sum + Math.max(0, asNumber(row?.contracts, 0)), 0)
     );
     const bpr = Math.max(0, rows.reduce((sum, row) => sum + asNumber(row?.bpr, 0), 0));
-    const thetaSigned = rows.reduce((sum, row) => sum + asNumber(row?.theta, 0), 0);
-    const thetaPerDay = Math.abs(thetaSigned);
-    const deltaNet = rows.reduce((sum, row) => sum + asNumber(row?.delta, 0), 0);
-    const absDelta = Math.abs(deltaNet);
-    const gammaNet = rows.reduce((sum, row) => sum + asNumber(row?.gamma, 0), 0);
-    const touchFraction = clamp(Math.max(...rows.map((row) => asNumber(row?.touch_probability, 0))), 0, 1);
-    const touchPct = touchFraction * 100;
+    const noDataAvailable = capitalEfficiencyNoData(rows);
+    const thetaSignedRaw = rows.reduce(
+      (sum, row) => sum + asNumber(firstFiniteNumber(row?.view?.theta_exposure, row?.theta_exposure, row?.theta), 0),
+      0
+    );
+    const thetaSigned = noDataAvailable ? null : thetaSignedRaw;
+    const thetaPerDay = thetaSigned === null ? null : Math.abs(thetaSigned);
+    const deltaNetRaw = rows.reduce(
+      (sum, row) => sum + asNumber(firstFiniteNumber(row?.view?.delta_exposure, row?.delta_exposure, row?.delta), 0),
+      0
+    );
+    const deltaNet = noDataAvailable ? null : deltaNetRaw;
+    const absDelta = deltaNet === null ? null : Math.abs(deltaNet);
+    const gammaNetRaw = rows.reduce(
+      (sum, row) => sum + asNumber(firstFiniteNumber(row?.view?.gamma_exposure, row?.gamma_exposure, row?.gamma), 0),
+      0
+    );
+    const gammaNet = noDataAvailable ? null : gammaNetRaw;
+    const touchValues = rows
+      .map((row) => firstFiniteNumber(row?.view?.touch_probability, row?.touch_probability))
+      .filter((value) => Number.isFinite(value));
+    const touchFraction = noDataAvailable || !touchValues.length
+      ? null
+      : clamp(Math.max(...touchValues), 0, 1);
+    const touchPct = touchFraction === null ? null : (touchFraction * 100);
     const gammaRisk = capitalEfficiencyGammaRisk(rows);
     const ivShockRaw = rows.reduce((max, row) => {
       const raw = firstFiniteNumber(row?.ivx5d_ch_pct, row?.view?.ivx_5d_change_pct);
@@ -889,7 +930,9 @@ function computeCapitalEfficiency({ mapped, totalBpr, netLiq }) {
       return Math.max(max, asNumber(asFraction, 0));
     }, 0);
     const eligible =
+      !noDataAvailable &&
       bpr >= CAPITAL_EFFICIENCY_MIN_BPR_FOR_RATIO &&
+      Number.isFinite(thetaPerDay) &&
       thetaPerDay > 0;
     const thetaROBP = eligible ? (thetaPerDay / bpr) : null;
     const thetaROBP_pct = thetaROBP === null ? null : (thetaROBP * 100);
@@ -911,20 +954,21 @@ function computeCapitalEfficiency({ mapped, totalBpr, netLiq }) {
       strategy_type: strategyType,
       dte,
       legs,
+      no_data_available: noDataAvailable,
       eligible,
       bpr,
-      theta_per_day: Number(thetaPerDay.toFixed(4)),
-      theta_raw: Number(thetaSigned.toFixed(6)),
-      theta_after_multiplier: Number(thetaSigned.toFixed(6)),
+      theta_per_day: Number.isFinite(thetaPerDay) ? Number(thetaPerDay.toFixed(4)) : null,
+      theta_raw: Number.isFinite(thetaSigned) ? Number(thetaSigned.toFixed(6)) : null,
+      theta_after_multiplier: Number.isFinite(thetaSigned) ? Number(thetaSigned.toFixed(6)) : null,
       multiplier_used: (() => {
         const uniqueMultipliers = [...new Set(rows.map((row) => Math.abs(asNumber(row?.multiplier, 100))))];
         return uniqueMultipliers.length === 1 ? uniqueMultipliers[0] : uniqueMultipliers;
       })(),
-      position_delta: Number(deltaNet.toFixed(4)),
-      abs_delta: Number(absDelta.toFixed(4)),
-      position_gamma: Number(gammaNet.toFixed(6)),
-      touch_pct: Number(touchPct.toFixed(2)),
-      touch_probability: Number(touchFraction.toFixed(4)),
+      position_delta: Number.isFinite(deltaNet) ? Number(deltaNet.toFixed(4)) : null,
+      abs_delta: Number.isFinite(absDelta) ? Number(absDelta.toFixed(4)) : null,
+      position_gamma: Number.isFinite(gammaNet) ? Number(gammaNet.toFixed(6)) : null,
+      touch_pct: Number.isFinite(touchPct) ? Number(touchPct.toFixed(2)) : null,
+      touch_probability: Number.isFinite(touchFraction) ? Number(touchFraction.toFixed(4)) : null,
       iv_shock: Number(ivShockRaw.toFixed(4)),
       thetaROBP,
       thetaROBP_pct,
@@ -967,12 +1011,12 @@ function computeCapitalEfficiency({ mapped, totalBpr, netLiq }) {
 
   for (const row of baseRows) {
     const concentration = totalEligibleBpr > 0 ? (row.bpr / totalEligibleBpr) : 0;
-    const dteRisk = capitalEfficiencyTimeRisk(row.dte);
-    const touchRisk = capitalEfficiencyTouchRisk(row.touch_probability);
-    const gammaRisk = clamp(row.gammaRisk, 0, 1);
-    const deltaRisk = clamp(row.abs_delta / Math.max(CAPITAL_EFFICIENCY_DELTA_LIMIT, 1), 0, 1);
-    const concRisk = capitalEfficiencyConcentrationRisk(concentration);
-    const ivShockRisk = capitalEfficiencyIvShockRisk(row.iv_shock);
+    const dteRisk = row.no_data_available ? null : capitalEfficiencyTimeRisk(row.dte);
+    const touchRisk = row.no_data_available ? null : capitalEfficiencyTouchRisk(row.touch_probability);
+    const gammaRisk = row.no_data_available ? null : clamp(row.gammaRisk, 0, 1);
+    const deltaRisk = row.no_data_available ? null : clamp(row.abs_delta / Math.max(CAPITAL_EFFICIENCY_DELTA_LIMIT, 1), 0, 1);
+    const concRisk = row.no_data_available ? null : capitalEfficiencyConcentrationRisk(concentration);
+    const ivShockRisk = row.no_data_available ? null : capitalEfficiencyIvShockRisk(row.iv_shock);
     const riskPenalty = row.eligible
       ? clamp(
         (
@@ -1063,34 +1107,44 @@ function computeCapitalEfficiency({ mapped, totalBpr, netLiq }) {
     ]
       .sort((a, b) => b.value - a.value);
     const topRiskDrivers = contributionRows.slice(0, 2).filter((driver) => driver.value > 0);
-    const carryDriverText = !row.eligible
+    const carryDriverText = row.no_data_available
+      ? "Carry unavailable (no live greeks)"
+      : !row.eligible
       ? "Carry unavailable"
       : relCarry <= CAPITAL_EFFICIENCY_LOW_CARRY_RELATIVE
         ? `Carry below median (${relCarry.toFixed(2)}x)`
         : relCarry < 1
           ? `Carry slightly below median (${relCarry.toFixed(2)}x)`
           : `Carry above median (${relCarry.toFixed(2)}x)`;
-    const riskDriverText = !row.eligible
+    const riskDriverText = row.no_data_available
+      ? "Waiting for live data feed"
+      : !row.eligible
       ? `Needs BPR ≥ $${CAPITAL_EFFICIENCY_MIN_BPR_FOR_RATIO} and positive theta`
       : topRiskDrivers.length
         ? topRiskDrivers[0].label
         : "Risk controlled";
     const explainDrivers = [carryDriverText, riskDriverText];
     const drivers = [
-      !row.eligible
-        ? "N_A"
-        : relCarry <= CAPITAL_EFFICIENCY_LOW_CARRY_RELATIVE
-          ? "CARRY_LT_60PCT_MEDIAN"
-          : relCarry < 1
-            ? "CARRY_LT_MEDIAN"
-            : "CARRY_GT_MEDIAN",
+      row.no_data_available
+        ? "NO_DATA_AVAILABLE"
+        : !row.eligible
+          ? "N_A"
+          : relCarry <= CAPITAL_EFFICIENCY_LOW_CARRY_RELATIVE
+            ? "CARRY_LT_60PCT_MEDIAN"
+            : relCarry < 1
+              ? "CARRY_LT_MEDIAN"
+              : "CARRY_GT_MEDIAN",
       ...topRiskDrivers.map((driver) => driver.key),
     ];
-    if (row.thetaROBP_scale_warning) drivers.push("THETA_SCALING_WARNING");
-    const explain = !row.eligible
+    if (!row.no_data_available && row.thetaROBP_scale_warning) drivers.push("THETA_SCALING_WARNING");
+    const explain = row.no_data_available
+      ? "Data unavailable for this position; live greeks are required for efficiency scoring."
+      : !row.eligible
       ? `N/A for efficiency scoring: requires short premium with positive theta and BPR ≥ $${CAPITAL_EFFICIENCY_MIN_BPR_FOR_RATIO}.`
       : `${carryDriverText}; key risk drivers: ${topRiskDrivers.map((driver) => driver.label).join(", ") || "none"}.`;
-    const nextStep = !row.eligible
+    const nextStep = row.no_data_available
+      ? "No action until live greeks are available."
+      : !row.eligible
       ? null
       : row.dte <= 7 && row.touch_probability >= 0.5
         ? "Consider reducing or rolling to extend duration."
@@ -1108,11 +1162,12 @@ function computeCapitalEfficiency({ mapped, totalBpr, netLiq }) {
       dte: row.dte,
       legs: row.legs,
       inScope: row.eligible,
-      thetaPerDay: Number(row.theta_per_day.toFixed(2)),
+      noDataAvailable: Boolean(row.no_data_available),
+      thetaPerDay: Number.isFinite(row.theta_per_day) ? Number(row.theta_per_day.toFixed(2)) : null,
       bpr: Number(row.bpr.toFixed(2)),
-      touchPct: Number(row.touch_pct.toFixed(1)),
-      positionDelta: Number(row.position_delta.toFixed(2)),
-      positionGamma: Number(row.position_gamma.toFixed(4)),
+      touchPct: Number.isFinite(row.touch_pct) ? Number(row.touch_pct.toFixed(1)) : null,
+      positionDelta: Number.isFinite(row.position_delta) ? Number(row.position_delta.toFixed(2)) : null,
+      positionGamma: Number.isFinite(row.position_gamma) ? Number(row.position_gamma.toFixed(4)) : null,
       thetaROBP: effRaw === null ? null : Number(effRaw.toFixed(6)),
       thetaROBP_pct: row.thetaROBP_pct === null ? null : Number(row.thetaROBP_pct.toFixed(4)),
       thetaROBP_display_pct: row.thetaROBP_display_pct === null ? null : Number(row.thetaROBP_display_pct.toFixed(4)),
@@ -1132,8 +1187,8 @@ function computeCapitalEfficiency({ mapped, totalBpr, netLiq }) {
       nextSteps: nextStep ? [nextStep] : [],
       rel_carry: relCarry === null ? null : Number(relCarry.toFixed(4)),
       debugScaling: {
-        theta_day_raw: Number(row.theta_raw.toFixed(6)),
-        theta_day_after_multiplier: Number(row.theta_after_multiplier.toFixed(6)),
+        theta_day_raw: Number.isFinite(row.theta_raw) ? Number(row.theta_raw.toFixed(6)) : null,
+        theta_day_after_multiplier: Number.isFinite(row.theta_after_multiplier) ? Number(row.theta_after_multiplier.toFixed(6)) : null,
         contracts: row.legs,
         multiplier_used: row.multiplier_used,
         bpr: Number(row.bpr.toFixed(2)),
@@ -1142,13 +1197,13 @@ function computeCapitalEfficiency({ mapped, totalBpr, netLiq }) {
         check_scaling: row.thetaROBP_scale_warning,
       },
       riskBreakdown: {
-        touchRisk: Number(touchRisk.toFixed(4)),
-        dteRisk: Number(dteRisk.toFixed(4)),
-        gammaRisk: Number(gammaRisk.toFixed(4)),
-        gammaDanger: Number(gammaRisk.toFixed(4)),
-        deltaRisk: Number(deltaRisk.toFixed(4)),
-        concRisk: Number(concRisk.toFixed(4)),
-        ivShockRisk: Number(ivShockRisk.toFixed(4)),
+        touchRisk: Number.isFinite(touchRisk) ? Number(touchRisk.toFixed(4)) : null,
+        dteRisk: Number.isFinite(dteRisk) ? Number(dteRisk.toFixed(4)) : null,
+        gammaRisk: Number.isFinite(gammaRisk) ? Number(gammaRisk.toFixed(4)) : null,
+        gammaDanger: Number.isFinite(gammaRisk) ? Number(gammaRisk.toFixed(4)) : null,
+        deltaRisk: Number.isFinite(deltaRisk) ? Number(deltaRisk.toFixed(4)) : null,
+        concRisk: Number.isFinite(concRisk) ? Number(concRisk.toFixed(4)) : null,
+        ivShockRisk: Number.isFinite(ivShockRisk) ? Number(ivShockRisk.toFixed(4)) : null,
         concentration: Number(concentration.toFixed(4)),
         contributions: topRiskDrivers.map((driver) => ({
           key: driver.key,
