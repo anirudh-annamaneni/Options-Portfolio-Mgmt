@@ -3110,9 +3110,28 @@ export default function App() {
                         const dteBadge = Number.isFinite(dte) ? `${dte} DTE` : "DTE N/A";
                         const closeWinnerStatus = String(p?.close_winner_signal?.status || "NONE").toUpperCase();
                         const closeWinnerLabel = closeWinnerBadgeCopy(closeWinnerStatus);
+                        const premiumExpansionSignal = p?.premium_expansion_alert || null;
+                        const premiumExpansionTriggered = Boolean(premiumExpansionSignal?.triggered);
+                        const premiumExpansionIssue = premiumExpansionTriggered
+                          ? String(premiumExpansionSignal?.message || "Premium expansion risk detected.").trim()
+                          : "";
+                        const premiumExpansionNext = premiumExpansionTriggered
+                          ? String(
+                            premiumExpansionSignal?.recommended_next_step
+                            || "Review tested side and reduce/roll risk if premium expansion persists."
+                          ).trim()
+                          : "";
                         const actionBundle = positionChecklistBySymbol.get(String(ticker.symbol || "").toUpperCase()) || null;
-                        const issueBullets = actionBundle?.issues || [];
-                        const nextBullets = actionBundle?.nextSteps?.length ? actionBundle.nextSteps : [];
+                        const issueBullets = (actionBundle?.issues?.length
+                          ? actionBundle.issues
+                          : premiumExpansionIssue
+                            ? [premiumExpansionIssue]
+                            : []);
+                        const nextBullets = (actionBundle?.nextSteps?.length
+                          ? actionBundle.nextSteps
+                          : premiumExpansionNext
+                            ? [premiumExpansionNext]
+                            : []);
                         const topIssue = issueBullets[0] || "";
                         const topNextStep = nextBullets[0] || "";
                         const bprSharePct = toFinite(bprShare);
@@ -3148,6 +3167,9 @@ export default function App() {
                               <div className="open-position-compact-right">
                                 {closeWinnerLabel ? (
                                   <span className={`snapshot-close-winner-chip ${closeWinnerStatus.toLowerCase()}`}>{closeWinnerLabel}</span>
+                                ) : null}
+                                {premiumExpansionTriggered ? (
+                                  <span className="snapshot-close-winner-chip suggest_close">Premium expansion</span>
                                 ) : null}
                                 {canReview ? (
                                   <button

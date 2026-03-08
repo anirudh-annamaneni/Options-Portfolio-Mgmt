@@ -64,6 +64,30 @@ const PREMIUM_COLLECTION_ALERT_COOLDOWN_MS = Math.max(
   60_000,
   Number(process.env.ALERT_EMAIL_PREMIUM_COLLECTION_COOLDOWN_MS || 24 * 60 * 60 * 1000)
 );
+const PREMIUM_EXPANSION_ALERT_THRESHOLD = Math.max(
+  0.01,
+  Number(process.env.ALERT_PREMIUM_EXPANSION_THRESHOLD || 0.18)
+);
+const PREMIUM_EXPANSION_VIX_MAX_PCT = Math.max(
+  0,
+  Number(process.env.ALERT_PREMIUM_EXPANSION_VIX_MAX_PCT || 10)
+);
+const PREMIUM_EXPANSION_MIN_DTE = Math.max(
+  0,
+  Number(process.env.ALERT_PREMIUM_EXPANSION_MIN_DTE || 6)
+);
+const PREMIUM_EXPANSION_TOUCH_MIN = Math.max(
+  0,
+  Number(process.env.ALERT_PREMIUM_EXPANSION_TOUCH_MIN || 0.35)
+);
+const PREMIUM_EXPANSION_SHORT_DELTA_MIN = Math.max(
+  0,
+  Number(process.env.ALERT_PREMIUM_EXPANSION_SHORT_DELTA_MIN || 0.25)
+);
+const PREMIUM_EXPANSION_ALERT_COOLDOWN_MS = Math.max(
+  60_000,
+  Number(process.env.ALERT_EMAIL_PREMIUM_EXPANSION_COOLDOWN_MS || 24 * 60 * 60 * 1000)
+);
 const APP_IDLE_MODE_ENABLED = toBoolean(process.env.APP_IDLE_MODE_ENABLED, true);
 const APP_ACTIVE_TIMEZONE = String(process.env.APP_ACTIVE_TIMEZONE || "America/Chicago").trim() || "America/Chicago";
 const APP_ACTIVE_START_HOUR = Math.min(23, Math.max(0, Number(process.env.APP_ACTIVE_START_HOUR || 6)));
@@ -86,6 +110,9 @@ const portfolioThresholdAlertState = {
 };
 const premiumCollectionAlertState = {
   sentByTicker: new Map(),
+};
+const premiumExpansionAlertState = {
+  sentByPosition: new Map(),
 };
 const recommendationsService = new RecommendationsService({ persist: false });
 const marketRegimeService = new MarketRegimeService({ symbol: "SPY" });
@@ -1345,6 +1372,385 @@ async function maybeSendPremiumCollectionEmails(previousReport, currentReport, t
   }
 }
 
+function premiumExpansionPositionKey(symbol, position = {}) {
+  const positionId = String(position?.position_id || "").trim();
+  if (positionId) return positionId;
+  const expiry = inferPositionExpiryKey(position);
+  const strategy = String(position?.strategy || position?.structure || "option").toLowerCase();
+  return `${String(symbol || "").toUpperCase()}|${expiry}|${strategy}`;
+}
+
+function toFractionPercent(value) {
+  const raw = firstFinite(value);
+  if (!Number.isFinite(raw)) return null;
+  if (raw > 1.2) return raw / 100;
+  return raw;
+}
+
+function isShortPremiumStructure(position = {}) {
+  const strategy = String(position?.strategy || position?.structure || "").toLowerCase();
+  return (
+    strategy.includes("short") ||
+    strategy.includes("strangle") ||
+    strategy.includes("condor") ||
+    strategy.includes("credit_spread") ||
+    strategy.includes("credit spread")
+  );
+}
+
+function buildPremiumExpansionSignal(position = {}, vixChangePct = null) {
+  const signal = position?.close_winner_signal || {};
+  const originalPremiumUsd = firstFinite(
+    signal?.max_profit_usd,
+    position?.premium_collected_usd
+  );
+  const currentPnlUsd = firstFinite(signal?.current_pnl_usd);
+  const dte = firstFinite(signal?.dte, position?.dte);
+  const touch = toFractionPercent(
+    signal?.touch_probability ??
+      position?.touch_probability ??
+      position?.touch
+  );
+  const shortDelta = Math.abs(
+    firstFinite(
+      signal?.short_delta_abs,
+      position?.short_strike_abs_delta_max,
+      position?.short_delta,
+      position?.delta_ratio
+    ) || 0
+  );
+  const vixPct = firstFinite(vixChangePct);
+  const currentPremiumUsd =
+    Number.isFinite(originalPremiumUsd) && Number.isFinite(currentPnlUsd)
+      ? Math.max(0, originalPremiumUsd - currentPnlUsd)
+      : null;
+  const expansion =
+    Number.isFinite(originalPremiumUsd) &&
+    originalPremiumUsd > 0 &&
+    Number.isFinite(currentPremiumUsd)
+      ? (currentPremiumUsd - originalPremiumUsd) / originalPremiumUsd
+      : null;
+  const expansionTrigger =
+    Number.isFinite(expansion) && expansion >= PREMIUM_EXPANSION_ALERT_THRESHOLD;
+  const vixGate =
+    Number.isFinite(vixPct) && Math.abs(vixPct) <= PREMIUM_EXPANSION_VIX_MAX_PCT;
+  const dteGate = Number.isFinite(dte) && dte > PREMIUM_EXPANSION_MIN_DTE - 1;
+  const proximityGate =
+    (Number.isFinite(touch) && touch >= PREMIUM_EXPANSION_TOUCH_MIN) ||
+    (Number.isFinite(shortDelta) && shortDelta >= PREMIUM_EXPANSION_SHORT_DELTA_MIN);
+  const shortPremiumGate = isShortPremiumStructure(position);
+  const triggered =
+    shortPremiumGate &&
+    expansionTrigger &&
+    vixGate &&
+    dteGate &&
+    proximityGate;
+  const message = triggered
+    ? `Premium expansion risk: ${fmtPercentMaybe(expansion, { digits: 1, fraction: true })} vs credit while VIX is ${fmtSignedNumber(vixPct, 1)}%.`
+    : "";
+  return {
+    triggered,
+    position_key: String(signal?.position_key || position?.position_id || "").trim(),
+    original_premium_usd: Number.isFinite(originalPremiumUsd)
+      ? Number(originalPremiumUsd.toFixed(2))
+      : null,
+    current_premium_usd: Number.isFinite(currentPremiumUsd)
+      ? Number(currentPremiumUsd.toFixed(2))
+      : null,
+    premium_expansion_pct: Number.isFinite(expansion)
+      ? Number((expansion * 100).toFixed(2))
+      : null,
+    premium_expansion_ratio: Number.isFinite(expansion)
+      ? Number(expansion.toFixed(6))
+      : null,
+    vix_change_1d_pct: Number.isFinite(vixPct) ? Number(vixPct.toFixed(2)) : null,
+    dte: Number.isFinite(dte) ? Number(dte.toFixed(0)) : null,
+    touch_probability: Number.isFinite(touch) ? Number(touch.toFixed(4)) : null,
+    short_delta_abs: Number.isFinite(shortDelta) ? Number(shortDelta.toFixed(4)) : null,
+    threshold_pct: Number((PREMIUM_EXPANSION_ALERT_THRESHOLD * 100).toFixed(1)),
+    vix_max_pct: Number(PREMIUM_EXPANSION_VIX_MAX_PCT.toFixed(1)),
+    requires: {
+      short_premium: shortPremiumGate,
+      expansion: expansionTrigger,
+      vix_filter: vixGate,
+      dte: dteGate,
+      proximity: proximityGate,
+    },
+    message,
+    recommended_next_step:
+      "Review tested side and reduce/roll risk if premium expansion persists.",
+  };
+}
+
+function ensurePremiumExpansionQueueItem(report, symbol, position, expansionSignal) {
+  if (!report?.portfolio || !expansionSignal?.triggered) return;
+  const positionKey = premiumExpansionPositionKey(symbol, position);
+  const triggerText =
+    expansionSignal.message ||
+    "Premium expansion risk detected.";
+  const nextStep = expansionSignal.recommended_next_step || "Review position risk.";
+  const actionRow = {
+    severity_tier: "HIGH",
+    category: "Risk",
+    time_sensitivity: "TODAY",
+    rule_id: "R_PREMIUM_EXPANSION_PREPARE",
+    rule_trigger: triggerText,
+    recommended_next_step: nextStep,
+    symbol,
+    position_id: positionKey,
+  };
+  report.portfolio.priority_queue = report.portfolio.priority_queue || {
+    act_now: [],
+    prepare: [],
+    maintain: [],
+  };
+  report.portfolio.priority_queue.prepare = Array.isArray(report.portfolio.priority_queue.prepare)
+    ? report.portfolio.priority_queue.prepare
+    : [];
+  const exists = report.portfolio.priority_queue.prepare.some(
+    (row) =>
+      String(row?.rule_id || "") === "R_PREMIUM_EXPANSION_PREPARE" &&
+      String(row?.symbol || "").toUpperCase() === String(symbol).toUpperCase() &&
+      String(row?.position_id || "") === positionKey
+  );
+  if (!exists) {
+    report.portfolio.priority_queue.prepare.push(actionRow);
+  }
+}
+
+function applyPremiumExpansionAlerts(report = {}) {
+  const tickers = Array.isArray(report?.tickers) ? report.tickers : [];
+  const vixChangePct = firstFinite(
+    extractVixDailyChangePctFromReport(report),
+    extractVixDailyChangePctFromQuoteStream()
+  );
+  const triggeredRows = [];
+  for (const ticker of tickers) {
+    const symbol = String(ticker?.symbol || "").toUpperCase();
+    if (!symbol) continue;
+    const positions = Array.isArray(ticker?.positions) ? ticker.positions : [];
+    let tickerTriggered = false;
+    for (const position of positions) {
+      const expansionSignal = buildPremiumExpansionSignal(position, vixChangePct);
+      position.premium_expansion_alert = expansionSignal;
+      if (!expansionSignal.triggered) continue;
+      tickerTriggered = true;
+      triggeredRows.push({
+        symbol,
+        positionKey: premiumExpansionPositionKey(symbol, position),
+        position,
+        signal: expansionSignal,
+      });
+      const itemExists = Array.isArray(position?.items)
+        && position.items.some((item) => String(item?.rule_id || "") === "R_PREMIUM_EXPANSION_PREPARE");
+      if (!itemExists) {
+        const item = {
+          group: "RISK",
+          tier: "PREPARE",
+          severity_tier: "HIGH",
+          category: "Risk",
+          time_sensitivity: "TODAY",
+          ui_lane: "PREPARE",
+          proximity_score: Number.isFinite(expansionSignal?.premium_expansion_ratio)
+            ? Math.max(0, Math.min(1, expansionSignal.premium_expansion_ratio / 0.3))
+            : 0.6,
+          risk_estimate: 0.7,
+          impact_score: 0.6,
+          rule_id: "R_PREMIUM_EXPANSION_PREPARE",
+          message: expansionSignal.message,
+          actions: ["review_premium_expansion"],
+          symbol,
+          position_id: premiumExpansionPositionKey(symbol, position),
+          expiry: inferPositionExpiryKey(position),
+          strategy: String(position?.strategy || position?.structure || "").toLowerCase() || null,
+          blocks_portfolio_green: false,
+          default_visibility: "shown",
+          cooldown_minutes: 1440,
+        };
+        if (Array.isArray(position.items)) position.items.push(item);
+        else position.items = [item];
+      }
+      ensurePremiumExpansionQueueItem(report, symbol, position, expansionSignal);
+    }
+    if (tickerTriggered && String(ticker?.status || "").toUpperCase() === "GREEN") {
+      ticker.status = "YELLOW";
+    }
+  }
+  report.portfolio = report.portfolio || {};
+  report.portfolio.metrics = report.portfolio.metrics || {};
+  report.portfolio.metrics.premium_expansion = {
+    triggered_count: triggeredRows.length,
+    threshold_pct: Number((PREMIUM_EXPANSION_ALERT_THRESHOLD * 100).toFixed(1)),
+    vix_filter_max_pct: Number(PREMIUM_EXPANSION_VIX_MAX_PCT.toFixed(1)),
+    vix_change_1d_pct: Number.isFinite(vixChangePct) ? Number(vixChangePct.toFixed(2)) : null,
+  };
+  return triggeredRows;
+}
+
+function collectPremiumExpansionSignals(report) {
+  const tickers = Array.isArray(report?.tickers) ? report.tickers : [];
+  const rows = [];
+  for (const ticker of tickers) {
+    const symbol = String(ticker?.symbol || "").toUpperCase();
+    if (!symbol) continue;
+    const positions = Array.isArray(ticker?.positions) ? ticker.positions : [];
+    for (const position of positions) {
+      const signal = position?.premium_expansion_alert;
+      if (!signal || !signal.triggered) continue;
+      rows.push({
+        symbol,
+        positionKey: premiumExpansionPositionKey(symbol, position),
+        position,
+        signal,
+      });
+    }
+  }
+  return rows;
+}
+
+function buildPremiumExpansionEmailModel(row) {
+  const signal = row?.signal || {};
+  const position = row?.position || {};
+  const symbol = String(row?.symbol || "").toUpperCase();
+  const strategyLabel = deriveStrategyLabel(position);
+  const expansionPct = firstFinite(signal?.premium_expansion_pct);
+  const dte = firstFinite(signal?.dte, position?.dte);
+  const touch = toFractionPercent(signal?.touch_probability ?? position?.touch_probability);
+  const shortDelta = firstFinite(signal?.short_delta_abs, position?.short_strike_abs_delta_max);
+  const vixPct = firstFinite(signal?.vix_change_1d_pct);
+  const originalPremiumUsd = firstFinite(signal?.original_premium_usd);
+  const currentPremiumUsd = firstFinite(signal?.current_premium_usd);
+  return {
+    symbol,
+    subject: `[RISK ALERT] ${symbol} premium expansion ${Number.isFinite(expansionPct) ? `${expansionPct.toFixed(1)}%` : ""}`,
+    generatedAt: new Date().toLocaleString("en-US", { timeZone: "America/New_York", hour12: true }),
+    strategyLabel,
+    dte: Number.isFinite(dte) ? String(Math.round(dte)) : "N/A",
+    expansion: Number.isFinite(expansionPct) ? `${expansionPct.toFixed(1)}%` : "N/A",
+    originalPremium: fmtCurrency(originalPremiumUsd),
+    currentPremium: fmtCurrency(currentPremiumUsd),
+    vixMove: Number.isFinite(vixPct) ? fmtSignedNumber(vixPct, 1) + "%" : "N/A",
+    shortDelta: Number.isFinite(shortDelta) ? shortDelta.toFixed(2) : "N/A",
+    touch: fmtPercentMaybe(touch, { digits: 1, fraction: true }),
+    nextStep:
+      signal?.recommended_next_step ||
+      "Review tested side and reduce/roll risk if premium expansion persists.",
+  };
+}
+
+function buildPremiumExpansionEmailText(model) {
+  return [
+    `${model.symbol} premium expansion risk triggered.`,
+    "",
+    `Time: ${model.generatedAt} ET`,
+    `Strategy: ${model.strategyLabel}`,
+    `DTE: ${model.dte}`,
+    "",
+    `Premium expansion: ${model.expansion}`,
+    `Original premium: ${model.originalPremium}`,
+    `Current premium: ${model.currentPremium}`,
+    `VIX 1D move: ${model.vixMove}`,
+    `Short delta: ${model.shortDelta}`,
+    `Touch: ${model.touch}`,
+    "",
+    `Next step: ${model.nextStep}`,
+    "",
+    "This alert is informational and generated by Options Portfolio Monitor.",
+  ].join("\n");
+}
+
+function buildPremiumExpansionEmailHtml(model) {
+  return `<!doctype html>
+<html>
+  <body style="margin:0;padding:0;background:#0b1723;font-family:Inter,Segoe UI,Arial,sans-serif;color:#e6eef6;">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#0b1723;padding:24px;">
+      <tr>
+        <td align="center">
+          <table role="presentation" width="680" cellspacing="0" cellpadding="0" style="max-width:680px;background:#111c2b;border:1px solid #244158;border-radius:14px;overflow:hidden;">
+            <tr>
+              <td style="padding:18px 22px;border-bottom:1px solid #244158;">
+                <div style="font-size:12px;color:#9db0c4;letter-spacing:.3px;">OPTIONS PORTFOLIO MONITOR</div>
+                <div style="margin-top:6px;font-size:22px;font-weight:700;color:#ffffff;">
+                  ${escapeHtml(model.symbol)} premium expansion risk
+                  <span style="display:inline-block;padding:4px 10px;border-radius:999px;background:#2b2518;color:#f3dc9f;border:1px solid #9b7a2f;font-size:13px;vertical-align:middle;">
+                    PREPARE
+                  </span>
+                </div>
+                <div style="margin-top:8px;font-size:13px;color:#9db0c4;">${escapeHtml(model.generatedAt)} ET</div>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:16px 22px;display:grid;gap:8px;">
+                <div style="font-size:17px;font-weight:700;color:#e6eef6;">${escapeHtml(model.symbol)}</div>
+                <div style="font-size:14px;color:#b7c7d8;">${escapeHtml(model.strategyLabel)} · ${escapeHtml(model.dte)} DTE</div>
+                <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border:1px solid #244158;border-radius:10px;">
+                  <tr><td style="padding:10px 12px;color:#9db0c4;font-size:13px;">Premium expansion</td><td style="padding:10px 12px;font-size:13px;">${escapeHtml(model.expansion)}</td><td style="padding:10px 12px;color:#9db0c4;font-size:13px;">VIX 1D move</td><td style="padding:10px 12px;font-size:13px;">${escapeHtml(model.vixMove)}</td></tr>
+                  <tr><td style="padding:10px 12px;color:#9db0c4;font-size:13px;">Original premium</td><td style="padding:10px 12px;font-size:13px;">${escapeHtml(model.originalPremium)}</td><td style="padding:10px 12px;color:#9db0c4;font-size:13px;">Current premium</td><td style="padding:10px 12px;font-size:13px;">${escapeHtml(model.currentPremium)}</td></tr>
+                  <tr><td style="padding:10px 12px;color:#9db0c4;font-size:13px;">Short delta</td><td style="padding:10px 12px;font-size:13px;">${escapeHtml(model.shortDelta)}</td><td style="padding:10px 12px;color:#9db0c4;font-size:13px;">Touch</td><td style="padding:10px 12px;font-size:13px;">${escapeHtml(model.touch)}</td></tr>
+                </table>
+                <div style="padding:12px;border:1px solid #244158;background:#122134;border-radius:10px;">
+                  <div style="font-size:13px;color:#9db0c4;font-weight:700;">Suggested Next Step</div>
+                  <div style="margin-top:6px;font-size:15px;color:#e6eef6;">${escapeHtml(model.nextStep)}</div>
+                </div>
+              </td>
+            </tr>
+            <tr><td style="padding:14px 22px;border-top:1px solid #244158;font-size:12px;color:#8fa3b8;">This is an automated informational alert from Options Portfolio Monitor.</td></tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>`;
+}
+
+async function maybeSendPremiumExpansionRiskEmails(previousReport, currentReport, trigger = "unknown") {
+  if (isIdleModeActive()) return;
+  const settings = resolveSmtpSettings();
+  smtpStatusState.last_checked_at = new Date().toISOString();
+  if (!settings.configured) return;
+  const prevRows = collectPremiumExpansionSignals(previousReport);
+  const nextRows = collectPremiumExpansionSignals(currentReport);
+  if (!nextRows.length) return;
+  const prevByKey = new Map(prevRows.map((row) => [row.positionKey, row]));
+  const nowMs = Date.now();
+
+  for (const row of nextRows) {
+    const prev = prevByKey.get(row.positionKey);
+    const crossed = !prev;
+    if (!crossed) continue;
+    const sentState = premiumExpansionAlertState.sentByPosition.get(row.positionKey) || null;
+    if (sentState && nowMs - sentState.sentAtMs < PREMIUM_EXPANSION_ALERT_COOLDOWN_MS) continue;
+    const model = buildPremiumExpansionEmailModel(row);
+    try {
+      await sendSmtpEmail({
+        host: settings.host,
+        port: settings.port,
+        username: settings.username,
+        password: settings.password,
+        from: settings.from,
+        to: settings.to,
+        subject: model.subject,
+        text: buildPremiumExpansionEmailText(model),
+        html: buildPremiumExpansionEmailHtml(model),
+        logger: console,
+      });
+      premiumExpansionAlertState.sentByPosition.set(row.positionKey, {
+        sentAtMs: nowMs,
+      });
+      smtpStatusState.last_ok = true;
+      smtpStatusState.last_error = "";
+      smtpStatusState.last_test_at = new Date().toISOString();
+      smtpStatusState.last_source = "auto";
+      console.log(`[alerts] Premium expansion email sent (${trigger}) key=${row.positionKey}`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      smtpStatusState.last_error = message;
+      smtpStatusState.last_source = "auto";
+      console.error(`[alerts] Premium expansion email failed (${trigger}) key=${row.positionKey}: ${message}`);
+    }
+  }
+}
+
 function normalizeAuthError(message) {
   const raw = String(message || "");
   const lower = raw.toLowerCase();
@@ -2025,6 +2431,7 @@ function withDashboardContract(baseReport, { mode, fetchState, errors = [] } = {
   const report = JSON.parse(JSON.stringify(baseReport || {}));
   const normalizedFetchState = String(fetchState || "OK").toUpperCase();
   const dynamicLimits = ensureDynamicLimits(report);
+  applyPremiumExpansionAlerts(report);
   const positions = flattenPositionsFromTickers(report?.tickers || []);
   const pendingOrders = report?.pendingOrdersReview?.pendingOrdersAll || [];
   const missingSections = Array.isArray(report?.missing_sections) ? report.missing_sections : [];
@@ -2695,6 +3102,7 @@ app.get("/api/report", async (req, res) => {
       void maybeSendCloseWinnerEmails(previousLiveReport, contract, "api-report");
       void maybeSendPortfolioThresholdEmails(previousLiveReport, contract, "api-report");
       void maybeSendPremiumCollectionEmails(previousLiveReport, contract, "api-report");
+      void maybeSendPremiumExpansionRiskEmails(previousLiveReport, contract, "api-report");
       lastGoodLiveReport = contract;
       lastError = "";
     }
@@ -4674,6 +5082,7 @@ liveQuoteStream.on("tick", (tick) => {
   void maybeSendCloseWinnerEmails(previousLiveReport, nextLiveReport, "stream-tick");
   void maybeSendPortfolioThresholdEmails(previousLiveReport, nextLiveReport, "stream-tick");
   void maybeSendPremiumCollectionEmails(previousLiveReport, nextLiveReport, "stream-tick");
+  void maybeSendPremiumExpansionRiskEmails(previousLiveReport, nextLiveReport, "stream-tick");
   emitSseReport(nextLiveReport, "live");
 });
 
