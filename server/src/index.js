@@ -88,7 +88,7 @@ const PREMIUM_EXPANSION_ALERT_COOLDOWN_MS = Math.max(
   60_000,
   Number(process.env.ALERT_EMAIL_PREMIUM_EXPANSION_COOLDOWN_MS || 24 * 60 * 60 * 1000)
 );
-const APP_IDLE_MODE_ENABLED = toBoolean(process.env.APP_IDLE_MODE_ENABLED, true);
+const APP_IDLE_MODE_ENABLED = false;
 const APP_ACTIVE_TIMEZONE = String(process.env.APP_ACTIVE_TIMEZONE || "America/Chicago").trim() || "America/Chicago";
 const APP_ACTIVE_START_HOUR = Math.min(23, Math.max(0, Number(process.env.APP_ACTIVE_START_HOUR || 6)));
 const APP_ACTIVE_END_HOUR = Math.min(24, Math.max(1, Number(process.env.APP_ACTIVE_END_HOUR || 21)));
@@ -2304,15 +2304,6 @@ function applyUnifiedStrangleAdjustmentSignals(report = {}) {
     extractVixDailyChangePctFromQuoteStream()
   );
   const vixPct = Number.isFinite(vixPctRaw) ? vixPctRaw / 100 : null;
-  const marketSessionOpen = report?.portfolio?.market_session?.is_open;
-  const sessionStateRaw = String(
-    report?.portfolio?.market_session?.current?.state ||
-    report?.portfolio?.market_session?.current?.["state"] ||
-    report?.portfolio?.market_session?.current?.data?.state ||
-    report?.portfolio?.market_session?.current?.data?.["state"] ||
-    ""
-  ).toLowerCase();
-  const marketClosed = marketSessionOpen === false || sessionStateRaw === "closed";
   const seenKeys = new Set();
   let triggeredCount = 0;
   let noDataCount = 0;
@@ -2329,22 +2320,7 @@ function applyUnifiedStrangleAdjustmentSignals(report = {}) {
     for (const [expiryKey, rows] of byExpiry.entries()) {
       const input = buildUnifiedStrangleInputs({ symbol, expiryKey, rows });
       if (!input) continue;
-      const rawSignal = marketClosed
-        ? {
-            raw_state: "NO_DATA_AVAILABLE",
-            score: null,
-            hard_red: false,
-            hard_triggers: {},
-            reason_short: "No data available",
-            why_lines: ["Market session closed. Live greeks and risk metrics resume when the market reopens."],
-            recovery_line: "State will return automatically once market session is open and live data is flowing.",
-            next_action: "No action. Review again during market hours.",
-            metrics: {
-              no_data_available: true,
-              market_closed: true,
-            },
-          }
-        : computeUnifiedStrangleAdjustment(input, vixPct);
+      const rawSignal = computeUnifiedStrangleAdjustment(input, vixPct);
       const positionKey = input.key;
       seenKeys.add(positionKey);
       const signal = applyStrangleAdjustmentHysteresis(positionKey, rawSignal);

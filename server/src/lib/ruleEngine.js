@@ -263,15 +263,7 @@ function capitalEfficiencyNoData(rows = []) {
     ];
     return values.some((value) => Number.isFinite(value) && Math.abs(value) > 1e-6);
   });
-  if (hasLiveGreeksMetric) return false;
-  const sources = rows
-    .map((row) => String(row?.view?.greeks_source || row?.greeks_source || "").trim().toLowerCase())
-    .filter(Boolean);
-  if (!sources.length) return true;
-  const hasHealthyDxlinkSource = sources.some(
-    (source) => source.includes("dxlink") && !source.includes("unavailable") && !source.includes("stale")
-  );
-  return !hasHealthyDxlinkSource;
+  return !hasLiveGreeksMetric;
 }
 
 function deriveCapitalEfficiencyStrategy(rows = []) {
