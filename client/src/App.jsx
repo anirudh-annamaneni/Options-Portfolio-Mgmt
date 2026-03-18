@@ -200,6 +200,19 @@ function tierFromTickerStatus(status) {
   return "GREEN";
 }
 
+function tierFromPositionItems(items = [], fallbackStatus = "GREEN") {
+  const list = Array.isArray(items) ? items : [];
+  let hasYellow = false;
+  for (const item of list) {
+    const tier = String(item?.tier || "").toUpperCase();
+    const severity = String(item?.severity_tier || item?.severity || "").toUpperCase();
+    if (tier === "ACT_NOW" || severity === "CRITICAL" || severity === "HIGH") return "RED";
+    if (tier === "PREPARE" || severity === "MEDIUM") hasYellow = true;
+  }
+  if (hasYellow) return "YELLOW";
+  return tierFromTickerStatus(fallbackStatus);
+}
+
 function toneFromStatus(status) {
   const s = String(status || "").toUpperCase();
   if (s === "RED") return "bad";
@@ -300,6 +313,7 @@ function formatStrategyLabel(value) {
 function optionPositionLabel(position = {}) {
   const structure = String(position?.structure || "").toLowerCase();
   const structureMap = {
+    covered_call: "COVERED CALL",
     short_put: "SHORT PUT",
     short_call: "SHORT CALL",
     long_put: "LONG PUT",
@@ -1365,48 +1379,54 @@ export default function App() {
   const positionCards = useMemo(() => {
     const baseRows = [];
     for (const ticker of tickers || []) {
-      const position = selectTickerDisplayPosition(ticker.positions || []);
-      if (!position) continue;
-      if (!isOptionPosition(position)) continue;
-      const dte = Number(position?.dte ?? Number.POSITIVE_INFINITY);
-      const shock = toFinite(position?.ivx_5d_change_pct);
-      const positionBpr = toFinite(position?.bpr_usd ?? ticker?.ticker_bpr_usd);
-      const thetaExposure = Math.abs(toFinite(position?.theta_exposure ?? position?.theta) ?? 0);
-      const deltaExposureAbs = Math.abs(toFinite(position?.delta_exposure ?? position?.delta) ?? 0);
-      const daysToEarnings = toFinite(position?.days_to_earnings);
-      const hasEarningsSoon = Boolean(position?.has_earnings_before_expiry) &&
-        daysToEarnings !== null &&
-        daysToEarnings <= 7;
-      const coverageMin = toFinite(position?.expected_move_coverage_min);
-      const closeWinnerStatus = String(position?.close_winner_signal?.status || "NONE").toUpperCase();
-      const premiumCollectedUsd = toFinite(
-        ticker?.premium_collected_usd ?? position?.premium_collected_usd
-      );
-      const rawTier = tierFromTickerStatus(ticker.status);
-      const tier = enforceActionableTier(rawTier, position, { hasEarningsSoon });
-      const positionGroup = String(
-        ticker?.universe_group
-        || ticker?.group
-        || position?.universe_group
-        || position?.group
-        || position?.sector
-        || ""
-      ).trim();
-      baseRows.push({
-        ticker,
-        position,
-        tier,
-        dte: Number.isFinite(dte) ? dte : Number.POSITIVE_INFINITY,
-        shockAbs: Math.abs(shock ?? 0),
-        positionBpr,
-        thetaExposure,
-        deltaExposureAbs,
-        hasEarningsSoon,
-        coverageMin,
-        closeWinnerStatus,
-        premiumCollectedUsd,
-        positionGroup,
-      });
+      const positions = Array.isArray(ticker?.positions) ? ticker.positions : [];
+      for (const position of positions) {
+        if (!position) continue;
+        if (!isOptionPosition(position)) continue;
+        const dte = Number(position?.dte ?? Number.POSITIVE_INFINITY);
+        const shock = toFinite(position?.ivx_5d_change_pct);
+        const positionBpr = toFinite(position?.bpr_usd ?? ticker?.ticker_bpr_usd);
+        const thetaExposure = Math.abs(toFinite(position?.theta_exposure ?? position?.theta) ?? 0);
+        const deltaExposureAbs = Math.abs(toFinite(position?.delta_exposure ?? position?.delta) ?? 0);
+        const daysToEarnings = toFinite(position?.days_to_earnings);
+        const hasEarningsSoon = Boolean(position?.has_earnings_before_expiry) &&
+          daysToEarnings !== null &&
+          daysToEarnings <= 7;
+        const coverageMin = toFinite(position?.expected_move_coverage_min);
+        const closeWinnerStatus = String(position?.close_winner_signal?.status || "NONE").toUpperCase();
+        const premiumCollectedUsd = toFinite(position?.premium_collected_usd ?? ticker?.premium_collected_usd);
+        const rawTier = tierFromPositionItems(position?.items, ticker?.status);
+        const tier = enforceActionableTier(rawTier, position, { hasEarningsSoon });
+        const positionGroup = String(
+          ticker?.universe_group
+          || ticker?.group
+          || position?.universe_group
+          || position?.group
+          || position?.sector
+          || ""
+        ).trim();
+        const positionKey = String(
+          position?.strategy_group_id
+          || position?.position_id
+          || `${String(ticker?.symbol || "").toUpperCase()}|${String(position?.structure || "").toLowerCase()}|${String(position?.expiration_date || position?.expiration_cycle || "NA")}`
+        );
+        baseRows.push({
+          ticker,
+          position,
+          positionKey,
+          tier,
+          dte: Number.isFinite(dte) ? dte : Number.POSITIVE_INFINITY,
+          shockAbs: Math.abs(shock ?? 0),
+          positionBpr,
+          thetaExposure,
+          deltaExposureAbs,
+          hasEarningsSoon,
+          coverageMin,
+          closeWinnerStatus,
+          premiumCollectedUsd,
+          positionGroup,
+        });
+      }
     }
     const totalBpr = baseRows.reduce((sum, row) => sum + Math.max(0, row.positionBpr ?? 0), 0);
     const totalTheta = baseRows.reduce((sum, row) => sum + Math.max(0, row.thetaExposure ?? 0), 0);
@@ -1431,7 +1451,9 @@ export default function App() {
         if (tr !== 0) return tr;
         if (a.dte !== b.dte) return a.dte - b.dte;
         if (b.shockAbs !== a.shockAbs) return b.shockAbs - a.shockAbs;
-        return String(a.ticker.symbol || "").localeCompare(String(b.ticker.symbol || ""));
+        const symbolDiff = String(a.ticker.symbol || "").localeCompare(String(b.ticker.symbol || ""));
+        if (symbolDiff !== 0) return symbolDiff;
+        return String(a.position?.structure || "").localeCompare(String(b.position?.structure || ""));
       });
   }, [tickers]);
   const filteredPositionCards = useMemo(() => {
@@ -1758,21 +1780,28 @@ export default function App() {
     const grouped = new Map();
     rows.forEach((item, order) => {
       const symbol = String(item?.symbol || "Portfolio").trim();
+      const positionId = String(item?.position_id || "").trim();
+      const strategy = String(item?.strategy || "").trim().toLowerCase();
       const issue = String(item?.rule_trigger || "").trim();
       const next = String(item?.recommended_next_step || "Review").trim();
       const severity = String(item?.severity_tier || "MEDIUM").toUpperCase();
       if (!issue) return;
-      if (!grouped.has(symbol)) {
-        grouped.set(symbol, {
-          key: symbol,
+      const key = positionId
+        ? `${symbol}|${positionId}`
+        : `${symbol}|${strategy || "ticker"}`;
+      if (!grouped.has(key)) {
+        grouped.set(key, {
+          key,
           symbol,
+          positionId,
+          strategy,
           issues: [],
           nextSteps: [],
           severity,
           order,
         });
       }
-      const bucket = grouped.get(symbol);
+      const bucket = grouped.get(key);
       splitChecklistText(issue).forEach((issuePart) => {
         if (!bucket.issues.includes(issuePart)) bucket.issues.push(issuePart);
       });
@@ -1807,7 +1836,11 @@ export default function App() {
     (checklistBuckets.positionItems || []).forEach((item) => {
       const key = String(item.symbol || "").toUpperCase();
       if (!key) return;
-      map.set(key, item);
+      const strategyKey = String(item.strategy || "").toLowerCase();
+      const positionIdKey = String(item.positionId || "").trim();
+      if (positionIdKey) map.set(`POSITION:${positionIdKey}`, item);
+      if (strategyKey) map.set(`SYMBOL:${key}|${strategyKey}`, item);
+      if (!map.has(`SYMBOL:${key}`)) map.set(`SYMBOL:${key}`, item);
     });
     return map;
   }, [checklistBuckets.positionItems]);
@@ -3098,10 +3131,11 @@ export default function App() {
                         const { ticker, position: p, tier, bprShare, thetaShare } = card;
                         const dte = Number(p.dte || 999);
                         const strategyLabel = optionPositionLabel(p);
+                        const strategyStrikeLabel = String(p?.strategy_strike_label || "").trim();
                         const positionBprRaw = toFinite(p.bpr_usd);
                         const tickerBprRaw = toFinite(ticker.ticker_bpr_usd);
                         const premiumCollectedUsd = toFinite(
-                          ticker.premium_collected_usd ?? p.premium_collected_usd
+                          card?.premiumCollectedUsd ?? p.premium_collected_usd ?? ticker.premium_collected_usd
                         );
                         const contractSymbol = String(p.contract_symbol || "").trim();
                         const contractLabel = contractSymbol
@@ -3121,7 +3155,16 @@ export default function App() {
                             || "Review tested side and reduce/roll risk if premium expansion persists."
                           ).trim()
                           : "";
-                        const actionBundle = positionChecklistBySymbol.get(String(ticker.symbol || "").toUpperCase()) || null;
+                        const symbolKey = String(ticker.symbol || "").toUpperCase();
+                        const strategyKey = String(p?.structure || p?.strategy_type || "").toLowerCase();
+                        const positionIdKey = String(
+                          p?.position_id || p?.strategy_group_id || card?.positionKey || ""
+                        ).trim();
+                        const actionBundle =
+                          (positionIdKey && positionChecklistBySymbol.get(`POSITION:${positionIdKey}`)) ||
+                          (strategyKey && positionChecklistBySymbol.get(`SYMBOL:${symbolKey}|${strategyKey}`)) ||
+                          positionChecklistBySymbol.get(`SYMBOL:${symbolKey}`) ||
+                          null;
                         const issueBullets = (actionBundle?.issues?.length
                           ? actionBundle.issues
                           : premiumExpansionIssue
@@ -3138,7 +3181,7 @@ export default function App() {
                         const thetaSharePct = toFinite(thetaShare);
                         const showShareLine = (bprSharePct !== null && bprSharePct >= 0.1) || (thetaSharePct !== null && thetaSharePct >= 0.1);
                         const canReview = tier !== "GREEN";
-                        const rowKey = `open-row-${String(ticker.symbol || "").toUpperCase()}-${String(p.expiration_cycle || p.expiration_date || "NA")}`;
+                        const rowKey = `open-row-${String(card?.positionKey || positionIdKey || `${symbolKey}-${strategyKey || "strategy"}-${String(p.expiration_cycle || p.expiration_date || "NA")}`)}`;
                         const isExpanded = Boolean(expandedOpenPositionRows[rowKey]);
                         const positionBpr =
                           positionBprRaw !== null && positionBprRaw > 0
@@ -3158,7 +3201,12 @@ export default function App() {
                                 <span className={`open-position-check tone-${tier.toLowerCase()}`}>✓</span>
                                 <span className="open-position-symbol">{ticker.symbol}</span>
                                 <span className="metric-helper">
-                                  {[strategyLabel, dteBadge, premiumCollectedUsd === null ? null : `Premium ${fmtUsd(premiumCollectedUsd)}`]
+                                  {[
+                                    strategyLabel,
+                                    strategyStrikeLabel || null,
+                                    dteBadge,
+                                    premiumCollectedUsd === null ? null : `Premium ${fmtUsd(premiumCollectedUsd)}`,
+                                  ]
                                     .filter(Boolean)
                                     .join(" • ")}
                                 </span>
@@ -3222,7 +3270,7 @@ export default function App() {
                                     <p className="metric-helper"><strong>Actions</strong></p>
                                     <ul className="risk-checklist-bullets">
                                       {issueBullets.map((issue) => (
-                                        <li key={`${ticker.symbol}-issue-${issue}`}>{issue}</li>
+                                        <li key={`${rowKey}-issue-${issue}`}>{issue}</li>
                                       ))}
                                     </ul>
                                     {nextBullets.length ? (
@@ -3230,7 +3278,7 @@ export default function App() {
                                         <p className="metric-helper">Next steps</p>
                                         <ul className="risk-checklist-bullets">
                                           {nextBullets.map((step) => (
-                                            <li key={`${ticker.symbol}-next-${step}`}>{step}</li>
+                                            <li key={`${rowKey}-next-${step}`}>{step}</li>
                                           ))}
                                         </ul>
                                       </>

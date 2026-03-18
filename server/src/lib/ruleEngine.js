@@ -155,6 +155,8 @@ function closeWinnerSeverity(status) {
 }
 
 function closeWinnerGroupKey(row) {
+  const strategyGroupId = String(row?.strategy_group_id || row?.position_key || row?.view?.position_id || "").trim();
+  if (strategyGroupId) return strategyGroupId;
   const symbol = String(row?.symbol || "UNKNOWN").toUpperCase();
   const cycle = String(row?.expiration_cycle || "UNKNOWN");
   const strategy = String(row?.strategy || "option").toLowerCase();
@@ -172,9 +174,12 @@ function normalizeExpirationCycle(value) {
 }
 
 function capitalEfficiencyGroupKey(row) {
+  const strategyGroupId = String(row?.strategy_group_id || row?.position_key || row?.view?.position_id || "").trim();
+  if (strategyGroupId) return strategyGroupId;
   const symbol = String(row?.symbol || "UNKNOWN").toUpperCase();
   const cycle = normalizeExpirationCycle(row?.expiration_cycle);
-  return `${symbol}|${cycle}`;
+  const strategy = String(row?.strategy || "option").toLowerCase();
+  return `${symbol}|${cycle}|${strategy}`;
 }
 
 function closeWinnerIsShortPremiumStrategy(strategy) {
@@ -186,6 +191,11 @@ function closeWinnerIsShortPremiumStrategy(strategy) {
     normalized === "put_credit_spread" ||
     normalized === "call_credit_spread" ||
     normalized === "spread";
+}
+
+function capitalEfficiencySupportsStrategy(strategy) {
+  const normalized = String(strategy || "").toLowerCase();
+  return closeWinnerIsShortPremiumStrategy(normalized) || normalized === "covered_call";
 }
 
 function closeWinnerGammaHighThreshold(strategy) {
@@ -256,6 +266,7 @@ function deriveCapitalEfficiencyStrategy(rows = []) {
   const normalizedStrategies = rows
     .map((row) => String(row?.strategy || "").toLowerCase())
     .filter(Boolean);
+  if (normalizedStrategies.includes("covered_call")) return "covered_call";
   if (normalizedStrategies.includes("iron_condor")) return "iron_condor";
   if (normalizedStrategies.includes("short_strangle")) return "short_strangle";
   if (normalizedStrategies.includes("put_credit_spread")) return "put_credit_spread";
@@ -687,9 +698,11 @@ function computeCloseWinnerSignals({
     const stressByTouch = touch >= CLOSE_WINNER_STRESS_TOUCH_GATE;
     const stressByRiskRules = rows.some((row) =>
       (row.items || []).some((item) => {
+        const group = String(item?.group || "").toUpperCase();
+        if (group !== "RISK") return false;
         const tier = String(item?.tier || "").toUpperCase();
         const severity = String(item?.severity_tier || "").toUpperCase();
-        return tier === "ACT_NOW" || tier === "PREPARE" || severity === "CRITICAL" || severity === "HIGH";
+        return tier === "ACT_NOW" || severity === "CRITICAL" || severity === "HIGH";
       })
     );
     const underStress = stressByTouch || stressByRiskRules;
@@ -847,7 +860,7 @@ function computeCloseWinnerSignals({
 function computeCapitalEfficiency({ mapped, totalBpr, netLiq }) {
   const groups = new Map();
   for (const row of mapped || []) {
-    if (!closeWinnerIsShortPremiumStrategy(row?.strategy)) continue;
+    if (!capitalEfficiencySupportsStrategy(row?.strategy)) continue;
     const key = capitalEfficiencyGroupKey(row);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(row);
@@ -874,6 +887,9 @@ function computeCapitalEfficiency({ mapped, totalBpr, netLiq }) {
       rows.reduce((sum, row) => sum + Math.max(0, asNumber(row?.contracts, 0)), 0)
     );
     const bpr = Math.max(0, rows.reduce((sum, row) => sum + asNumber(row?.bpr, 0), 0));
+    const capitalAtWork = strategyType === "covered_call"
+      ? Math.max(0, rows.reduce((sum, row) => sum + asNumber(row?.covered_capital_at_work, 0), 0))
+      : bpr;
     const thetaSigned = rows.reduce((sum, row) => sum + asNumber(row?.theta, 0), 0);
     const thetaPerDay = Math.abs(thetaSigned);
     const deltaNet = rows.reduce((sum, row) => sum + asNumber(row?.delta, 0), 0);
@@ -888,10 +904,11 @@ function computeCapitalEfficiency({ mapped, totalBpr, netLiq }) {
       const asFraction = Math.abs(raw) > 1 ? raw / 100 : raw;
       return Math.max(max, asNumber(asFraction, 0));
     }, 0);
+    const denominator = Math.max(0, capitalAtWork);
     const eligible =
-      bpr >= CAPITAL_EFFICIENCY_MIN_BPR_FOR_RATIO &&
+      denominator >= CAPITAL_EFFICIENCY_MIN_BPR_FOR_RATIO &&
       thetaPerDay > 0;
-    const thetaROBP = eligible ? (thetaPerDay / bpr) : null;
+    const thetaROBP = eligible ? (thetaPerDay / denominator) : null;
     const thetaROBP_pct = thetaROBP === null ? null : (thetaROBP * 100);
     const thetaROBP_display_pct =
       thetaROBP_pct === null
@@ -913,6 +930,7 @@ function computeCapitalEfficiency({ mapped, totalBpr, netLiq }) {
       legs,
       eligible,
       bpr,
+      capital_at_work: Number(capitalAtWork.toFixed(2)),
       theta_per_day: Number(thetaPerDay.toFixed(4)),
       theta_raw: Number(thetaSigned.toFixed(6)),
       theta_after_multiplier: Number(thetaSigned.toFixed(6)),
@@ -1113,6 +1131,7 @@ function computeCapitalEfficiency({ mapped, totalBpr, netLiq }) {
       touchPct: Number(row.touch_pct.toFixed(1)),
       positionDelta: Number(row.position_delta.toFixed(2)),
       positionGamma: Number(row.position_gamma.toFixed(4)),
+      capitalAtWork: Number((asNumber(row.capital_at_work, row.bpr)).toFixed(2)),
       thetaROBP: effRaw === null ? null : Number(effRaw.toFixed(6)),
       thetaROBP_pct: row.thetaROBP_pct === null ? null : Number(row.thetaROBP_pct.toFixed(4)),
       thetaROBP_display_pct: row.thetaROBP_display_pct === null ? null : Number(row.thetaROBP_display_pct.toFixed(4)),
@@ -1185,41 +1204,44 @@ function computeCapitalEfficiency({ mapped, totalBpr, netLiq }) {
 
   const inScopePositions = positions.filter((row) => Boolean(row.inScope));
   const totalThetaPerDay = inScopePositions.reduce((sum, row) => sum + asNumber(row.thetaPerDay, 0), 0);
-  const totalBprInScope = inScopePositions.reduce((sum, row) => sum + asNumber(row.bpr, 0), 0);
+  const totalCapitalInScope = inScopePositions.reduce(
+    (sum, row) => sum + asNumber(row.capitalAtWork, row.bpr, 0),
+    0
+  );
   const weightedRiskAdjScore =
-    totalBprInScope > 0
+    totalCapitalInScope > 0
       ? inScopePositions.reduce(
-        (sum, row) => sum + (asNumber(row.efficiencyScore, 0) * asNumber(row.bpr, 0)),
+        (sum, row) => sum + (asNumber(row.efficiencyScore, 0) * asNumber(row.capitalAtWork, row.bpr, 0)),
         0
-      ) / totalBprInScope
+      ) / totalCapitalInScope
       : null;
   const efficientCapitalBpr = positions
     .filter((row) => row.grade === "EFFICIENT")
-    .reduce((sum, row) => sum + asNumber(row.bpr, 0), 0);
+    .reduce((sum, row) => sum + asNumber(row.capitalAtWork, row.bpr, 0), 0);
   const deadCapitalBpr = positions
     .filter((row) => row.grade === "DEAD_CAPITAL")
-    .reduce((sum, row) => sum + asNumber(row.bpr, 0), 0);
+    .reduce((sum, row) => sum + asNumber(row.capitalAtWork, row.bpr, 0), 0);
   const highRiskLowRewardBpr = positions
     .filter((row) => row.grade === "HIGH_RISK_LOW_REWARD")
-    .reduce((sum, row) => sum + asNumber(row.bpr, 0), 0);
+    .reduce((sum, row) => sum + asNumber(row.capitalAtWork, row.bpr, 0), 0);
 
   return {
     by_position_key: byPositionKey,
     portfolioSummary: {
-      thetaROBP: totalBprInScope > 0 ? Number((totalThetaPerDay / totalBprInScope).toFixed(6)) : null,
-      thetaROBP_pct: totalBprInScope > 0 ? Number((100 * (totalThetaPerDay / totalBprInScope)).toFixed(4)) : null,
+      thetaROBP: totalCapitalInScope > 0 ? Number((totalThetaPerDay / totalCapitalInScope).toFixed(6)) : null,
+      thetaROBP_pct: totalCapitalInScope > 0 ? Number((100 * (totalThetaPerDay / totalCapitalInScope)).toFixed(4)) : null,
       thetaROBP_display_pct:
-        totalBprInScope > 0
-          ? Number(Math.min(100 * (totalThetaPerDay / totalBprInScope), CAPITAL_EFFICIENCY_THETA_ROBP_DISPLAY_CAP_PCT).toFixed(4))
+        totalCapitalInScope > 0
+          ? Number(Math.min(100 * (totalThetaPerDay / totalCapitalInScope), CAPITAL_EFFICIENCY_THETA_ROBP_DISPLAY_CAP_PCT).toFixed(4))
           : null,
       thetaROBP_scale_warning:
-        totalBprInScope > 0 &&
-        (100 * (totalThetaPerDay / totalBprInScope)) > CAPITAL_EFFICIENCY_THETA_ROBP_DISPLAY_CAP_PCT,
+        totalCapitalInScope > 0 &&
+        (100 * (totalThetaPerDay / totalCapitalInScope)) > CAPITAL_EFFICIENCY_THETA_ROBP_DISPLAY_CAP_PCT,
       weightedRiskAdjScore: weightedRiskAdjScore === null ? null : Number(weightedRiskAdjScore.toFixed(2)),
       totalThetaPerDay: Number(totalThetaPerDay.toFixed(2)),
-      totalBpr: Number(totalBprInScope.toFixed(2)),
+      totalBpr: Number(totalCapitalInScope.toFixed(2)),
       efficientCapitalBpr: Number(efficientCapitalBpr.toFixed(2)),
-      efficientCapitalPct: Number((efficientCapitalBpr / Math.max(totalBprInScope, 1)).toFixed(4)),
+      efficientCapitalPct: Number((efficientCapitalBpr / Math.max(totalCapitalInScope, 1)).toFixed(4)),
       deadCapitalBpr: Number(deadCapitalBpr.toFixed(2)),
       highRiskLowRewardBpr: Number(highRiskLowRewardBpr.toFixed(2)),
       inScopePositions: inScopePositions.length,
@@ -1573,11 +1595,11 @@ function parseDate(value) {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
-function toDte(expiration) {
+function toDte(expiration, referenceNow = new Date()) {
   const exp = parseDate(expiration);
   if (!exp) return null;
-  const now = new Date();
-  const ms = exp.setHours(0, 0, 0, 0) - now.setHours(0, 0, 0, 0);
+  const nowDate = referenceNow instanceof Date ? new Date(referenceNow) : parseDate(referenceNow) || new Date();
+  const ms = exp.setHours(0, 0, 0, 0) - nowDate.setHours(0, 0, 0, 0);
   return Math.ceil(ms / (1000 * 60 * 60 * 24));
 }
 
@@ -1712,6 +1734,8 @@ function underlyingSymbol(position) {
 }
 
 function calcPositionBpr(position) {
+  const instrumentType = String(position["instrument-type"] || position.instrument_type || "").toLowerCase();
+  const isOptionInstrument = instrumentType.includes("option");
   const direct = firstFiniteNumber(
     position.bpr_usd,
     position["bpr-usd"],
@@ -1725,6 +1749,7 @@ function calcPositionBpr(position) {
     position.buying_power
   );
   if (direct !== null) return Math.abs(asNumber(direct));
+  if (!isOptionInstrument) return 0;
 
   const qty = Math.abs(asNumber(position.quantity, 0));
   const mark = Math.abs(asNumber(
@@ -1737,7 +1762,7 @@ function calcPositionBpr(position) {
     position["average-open-price"],
     0
   ));
-  const multiplier = String(position["instrument-type"] || "").toLowerCase().includes("option") ? 100 : 1;
+  const multiplier = isOptionInstrument ? 100 : 1;
   return qty * mark * multiplier;
 }
 
@@ -1760,7 +1785,487 @@ function positionId(position, dte, symbol) {
   const exp = position["expires-at"] || position.expiration_date || position["expiration-date"] || "NA";
   const type = positionStructure(position);
   const qty = asNumber(position.quantity, 0);
-  return `${symbol}-${exp}-${type}-${qty}-dte${dte ?? "NA"}`;
+  const leg = String(position.symbol || position["streamer-symbol"] || "").replace(/\s+/g, "");
+  return `${symbol}-${exp}-${type}-${qty}-${leg || "LEG"}-dte${dte ?? "NA"}`;
+}
+
+function strategyRowIsOption(row = {}) {
+  const text = String(row?.instrument_type || row?.["instrument-type"] || "").toLowerCase();
+  return text.includes("option");
+}
+
+function strategyRowIsEquity(row = {}) {
+  const text = String(row?.instrument_type || row?.["instrument-type"] || "").toLowerCase();
+  return text.includes("equity") && !text.includes("option");
+}
+
+function strategyRowSignedQuantity(row = {}) {
+  const qty = asNumber(row?.quantity, 0);
+  if (qty !== 0) return qty;
+  const direction = String(row?.quantity_direction || row?.view?.quantity_direction || "").toUpperCase();
+  const contracts = Math.max(0, asNumber(row?.contracts, 0));
+  if (direction === "SHORT") return -contracts;
+  if (direction === "LONG") return contracts;
+  return 0;
+}
+
+function strategyRowAbsQuantity(row = {}) {
+  return Math.abs(asNumber(row?.quantity_abs ?? row?.quantity, 0));
+}
+
+function formatStrategyStrikeLabel(strike, optionType) {
+  if (!Number.isFinite(strike)) return "N/A";
+  const value = strike >= 100 ? strike.toFixed(0) : strike.toFixed(2);
+  return `${value}${String(optionType || "").toUpperCase() === "PUT" ? "P" : "C"}`;
+}
+
+function cloneRowForContractQuantity(row, contracts) {
+  const sourceContracts = Math.max(0, asNumber(row?.contracts, 0));
+  const targetContracts = Math.max(0, asNumber(contracts, 0));
+  if (!sourceContracts || !targetContracts) return null;
+  const ratio = clamp(targetContracts / sourceContracts, 0, 1);
+  const signedQty = strategyRowSignedQuantity(row);
+  const nextQty = signedQty < 0 ? -targetContracts : targetContracts;
+  return {
+    ...row,
+    contracts: Number(targetContracts.toFixed(6)),
+    quantity: Number(nextQty.toFixed(6)),
+    quantity_abs: Number(targetContracts.toFixed(6)),
+    bpr: Number((asNumber(row?.bpr, 0) * ratio).toFixed(6)),
+    delta: Number((asNumber(row?.delta, 0) * ratio).toFixed(6)),
+    theta: Number((asNumber(row?.theta, 0) * ratio).toFixed(6)),
+    gamma: Number((asNumber(row?.gamma, 0) * ratio).toFixed(6)),
+    premium_collected_usd: Number((asNumber(row?.premium_collected_usd, 0) * ratio).toFixed(6)),
+    short_put_contracts: Number((asNumber(row?.short_put_contracts, 0) * ratio).toFixed(6)),
+    short_call_contracts: Number((asNumber(row?.short_call_contracts, 0) * ratio).toFixed(6)),
+    view: {
+      ...(row?.view || {}),
+      quantity: Number(nextQty.toFixed(6)),
+    },
+    items: Array.isArray(row?.items) ? row.items.map((item) => ({ ...item })) : [],
+  };
+}
+
+function cloneRowForShareQuantity(row, shares) {
+  const sourceShares = Math.max(0, strategyRowAbsQuantity(row));
+  const targetShares = Math.max(0, asNumber(shares, 0));
+  if (!sourceShares || !targetShares) return null;
+  const ratio = clamp(targetShares / sourceShares, 0, 1);
+  const direction = String(row?.quantity_direction || "").toUpperCase();
+  const signedShares = direction === "SHORT" ? -targetShares : targetShares;
+  return {
+    ...row,
+    contracts: Number(targetShares.toFixed(6)),
+    quantity: Number(signedShares.toFixed(6)),
+    quantity_abs: Number(targetShares.toFixed(6)),
+    bpr: Number((asNumber(row?.bpr, 0) * ratio).toFixed(6)),
+    // Equities are ignored globally; only covered shares are carried as directional delta.
+    delta: Number((targetShares * (direction === "SHORT" ? -1 : 1)).toFixed(6)),
+    theta: 0,
+    gamma: 0,
+    premium_collected_usd: 0,
+    short_put_contracts: 0,
+    short_call_contracts: 0,
+    view: {
+      ...(row?.view || {}),
+      quantity: Number(signedShares.toFixed(6)),
+    },
+    items: Array.isArray(row?.items) ? row.items.map((item) => ({ ...item })) : [],
+  };
+}
+
+function sumPremiumCollectedUsd(rows = []) {
+  return rows.reduce((sum, row) => {
+    if (!strategyRowIsOption(row)) return sum;
+    const avg = asNumber(row?.average_open_price, NaN);
+    if (!Number.isFinite(avg)) return sum;
+    const contracts = Math.max(0, asNumber(row?.contracts, 0));
+    const multiplier = Math.max(1, asNumber(row?.multiplier, 100));
+    const direction = String(row?.quantity_direction || "").toUpperCase();
+    const sign = direction === "SHORT" ? 1 : direction === "LONG" ? -1 : 0;
+    if (!sign) return sum;
+    return sum + (avg * contracts * multiplier * sign);
+  }, 0);
+}
+
+function buildStrategyLabel(strategy, rows = [], coveredShares = 0) {
+  const normalized = String(strategy || "").toLowerCase();
+  const optionRows = rows.filter((row) => strategyRowIsOption(row));
+  const shortPuts = optionRows
+    .filter((row) => String(row?.quantity_direction || "").toUpperCase() === "SHORT" && String(row?.option_type || "").toUpperCase() === "PUT")
+    .map((row) => asNumber(row?.strike, NaN))
+    .filter((v) => Number.isFinite(v));
+  const shortCalls = optionRows
+    .filter((row) => String(row?.quantity_direction || "").toUpperCase() === "SHORT" && String(row?.option_type || "").toUpperCase() === "CALL")
+    .map((row) => asNumber(row?.strike, NaN))
+    .filter((v) => Number.isFinite(v));
+  if (normalized === "covered_call") {
+    const callStrike = shortCalls.length ? Math.min(...shortCalls) : null;
+    if (Number.isFinite(callStrike) && coveredShares > 0) {
+      return `${Math.round(coveredShares)} shares + short ${formatStrategyStrikeLabel(callStrike, "CALL")}`;
+    }
+    return "Covered call";
+  }
+  if (normalized === "short_strangle") {
+    const putStrike = shortPuts.length ? Math.max(...shortPuts) : null;
+    const callStrike = shortCalls.length ? Math.min(...shortCalls) : null;
+    if (Number.isFinite(putStrike) && Number.isFinite(callStrike)) {
+      return `${formatStrategyStrikeLabel(putStrike, "PUT")} / ${formatStrategyStrikeLabel(callStrike, "CALL")}`;
+    }
+  }
+  if (normalized === "iron_condor") {
+    const putStrike = shortPuts.length ? Math.max(...shortPuts) : null;
+    const callStrike = shortCalls.length ? Math.min(...shortCalls) : null;
+    if (Number.isFinite(putStrike) && Number.isFinite(callStrike)) {
+      return `${formatStrategyStrikeLabel(putStrike, "PUT")} / ${formatStrategyStrikeLabel(callStrike, "CALL")}`;
+    }
+  }
+  if (normalized === "short_put" && shortPuts.length) {
+    return formatStrategyStrikeLabel(Math.max(...shortPuts), "PUT");
+  }
+  if (normalized === "short_call" && shortCalls.length) {
+    return formatStrategyStrikeLabel(Math.min(...shortCalls), "CALL");
+  }
+  return null;
+}
+
+function inferSingleLegStrategyFromRow(row = {}) {
+  const strategy = String(row?.strategy || "").toLowerCase();
+  if (strategy && strategy !== "equity" && strategy !== "option") return strategy;
+  const optionType = String(row?.option_type || "").toUpperCase();
+  const direction = String(row?.quantity_direction || "").toUpperCase();
+  if (optionType === "PUT" && direction === "SHORT") return "short_put";
+  if (optionType === "CALL" && direction === "SHORT") return "short_call";
+  if (optionType === "PUT" && direction === "LONG") return "long_put";
+  if (optionType === "CALL" && direction === "LONG") return "long_call";
+  if (strategy === "option") return "option";
+  if (strategyRowIsEquity(row)) return "long_stock";
+  return "other";
+}
+
+function dedupeGroupItemsForPosition(rows = [], positionIdValue) {
+  const out = [];
+  const seen = new Set();
+  for (const row of rows) {
+    for (const item of (Array.isArray(row?.items) ? row.items : [])) {
+      const key = `${item?.rule_id || "rule"}|${item?.tier || ""}|${item?.message || ""}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        ...item,
+        symbol: item?.symbol || row?.symbol || undefined,
+        position_id: positionIdValue || item?.position_id,
+      });
+    }
+  }
+  return out;
+}
+
+function aggregateStrategyRow(symbol, group, sequence = 0) {
+  const rows = Array.isArray(group?.rows) ? group.rows : [];
+  if (!rows.length) return null;
+  const strategy = String(group?.strategy || inferSingleLegStrategyFromRow(rows[0])).toLowerCase();
+  const optionRows = rows.filter((row) => strategyRowIsOption(row));
+  const dteValues = optionRows.map((row) => asNumber(row?.dte, NaN)).filter((v) => Number.isFinite(v));
+  const dte = dteValues.length ? Math.max(0, Math.floor(Math.min(...dteValues))) : asNumber(rows[0]?.dte, 9999);
+  const expirationCycle = normalizeExpirationCycle(
+    group?.expiration_cycle ||
+      optionRows[0]?.expiration_cycle ||
+      optionRows[0]?.view?.expiration_date ||
+      rows[0]?.expiration_cycle ||
+      rows[0]?.view?.expiration_date ||
+      "UNKNOWN"
+  );
+  const positionKey = `${String(symbol || "UNKNOWN").toUpperCase()}|${strategy}|${expirationCycle}|${sequence + 1}`;
+  const coveredShares = Math.max(0, asNumber(group?.covered_shares, 0));
+  const contracts = Math.max(1, optionRows.reduce((sum, row) => sum + Math.max(0, asNumber(row?.contracts, 0)), 0));
+  const uniqueDirections = [...new Set(
+    rows
+      .map((row) => String(row?.quantity_direction || "").toUpperCase())
+      .filter(Boolean)
+  )];
+  const aggregateDirection = uniqueDirections.length === 1 ? uniqueDirections[0] : "MIXED";
+  const bpr = strategy === "covered_call"
+    ? optionRows.reduce((sum, row) => sum + Math.max(0, asNumber(row?.bpr, 0)), 0)
+    : rows.reduce((sum, row) => sum + Math.max(0, asNumber(row?.bpr, 0)), 0);
+  const delta = rows.reduce((sum, row) => sum + asNumber(row?.delta, 0), 0);
+  const theta = rows.reduce((sum, row) => sum + asNumber(row?.theta, 0), 0);
+  const gamma = rows.reduce((sum, row) => sum + asNumber(row?.gamma, 0), 0);
+  const touch = clamp(Math.max(...optionRows.map((row) => asNumber(row?.touch_probability, 0)), 0), 0, 1);
+  const shortDelta = Math.max(
+    ...optionRows
+      .filter((row) => String(row?.quantity_direction || "").toUpperCase() === "SHORT")
+      .map((row) => Math.abs(asNumber(row?.short_strike_abs_delta_max, 0))),
+    0
+  );
+  const daysToEarningsValues = rows.map((row) => asNumber(row?.days_to_earnings, NaN)).filter((v) => Number.isFinite(v));
+  const daysToEarnings = daysToEarningsValues.length ? Math.min(...daysToEarningsValues) : null;
+  const shortPutContracts = optionRows
+    .filter((row) => String(row?.quantity_direction || "").toUpperCase() === "SHORT" && String(row?.option_type || "").toUpperCase() === "PUT")
+    .reduce((sum, row) => sum + Math.max(0, asNumber(row?.contracts, 0)), 0);
+  const shortCallContracts = optionRows
+    .filter((row) => String(row?.quantity_direction || "").toUpperCase() === "SHORT" && String(row?.option_type || "").toUpperCase() === "CALL")
+    .reduce((sum, row) => sum + Math.max(0, asNumber(row?.contracts, 0)), 0);
+  const premiumCollectedUsd = sumPremiumCollectedUsd(rows);
+  const liveUnderlyingPrice = firstFiniteNumber(
+    ...rows.map((row) => row?.live_underlying_price),
+    ...rows.map((row) => row?.market_price),
+    ...rows.map((row) => row?.mark_price)
+  );
+  const coveredCapitalAtWork = strategy === "covered_call"
+    ? Number(
+      rows
+        .filter((row) => strategyRowIsEquity(row))
+        .reduce((sum, row) => {
+          const shares = Math.max(0, strategyRowAbsQuantity(row));
+          const px = firstFiniteNumber(row?.market_price, row?.mark_price, liveUnderlyingPrice);
+          return sum + (shares * Math.max(0, asNumber(px, 0)));
+        }, 0)
+        .toFixed(2)
+    )
+    : null;
+  const items = dedupeGroupItemsForPosition(rows, positionKey);
+  const strikeLabel = buildStrategyLabel(strategy, rows, coveredShares);
+  const template = rows[0];
+  const contractSymbol = strategy === "covered_call"
+    ? `${Math.round(coveredShares)} shares + short call`
+    : rows.length === 1
+      ? String(rows[0]?.view?.contract_symbol || rows[0]?.symbol || "").trim() ||
+        `${optionRows.length || rows.length} leg${(optionRows.length || rows.length) === 1 ? "" : "s"}`
+      : `${optionRows.length || rows.length} leg${(optionRows.length || rows.length) === 1 ? "" : "s"}`;
+  const view = {
+    ...(template?.view || {}),
+    position_id: positionKey,
+    strategy_group_id: positionKey,
+    structure: strategy,
+    strategy_type: strategy,
+    strategy_strike_label: strikeLabel,
+    dte,
+    days_to_earnings: Number.isFinite(daysToEarnings) ? Number(daysToEarnings.toFixed(2)) : null,
+    has_earnings_before_expiry: rows.some((row) => Boolean(row?.has_earnings_before_expiry)),
+    quantity_direction: aggregateDirection,
+    expiration_date: expirationCycle,
+    touch_probability: Number(touch.toFixed(4)),
+    short_strike_abs_delta_max: Number(shortDelta.toFixed(4)),
+    delta_exposure: Number(delta.toFixed(4)),
+    theta_exposure: Number(theta.toFixed(4)),
+    gamma_exposure: Number(gamma.toFixed(6)),
+    bpr_usd: Number(bpr.toFixed(2)),
+    premium_collected_usd: Number(premiumCollectedUsd.toFixed(2)),
+    contract_symbol: contractSymbol,
+    items,
+  };
+  return {
+    ...template,
+    symbol: String(symbol || template?.symbol || "UNKNOWN").toUpperCase(),
+    strategy,
+    structure: strategy,
+    strategy_group_id: positionKey,
+    position_key: positionKey,
+    expiration_cycle: expirationCycle,
+    dte,
+    contracts: Number(contracts.toFixed(4)),
+    quantity: Number(contracts.toFixed(4)),
+    quantity_abs: Number(contracts.toFixed(4)),
+    quantity_direction: aggregateDirection,
+    option_type: null,
+    strike: null,
+    bpr: Number(bpr.toFixed(2)),
+    delta: Number(delta.toFixed(6)),
+    theta: Number(theta.toFixed(6)),
+    gamma: Number(gamma.toFixed(6)),
+    touch_probability: Number(touch.toFixed(4)),
+    short_strike_abs_delta_max: Number(shortDelta.toFixed(4)),
+    days_to_earnings: Number.isFinite(daysToEarnings) ? Number(daysToEarnings.toFixed(2)) : null,
+    has_earnings_before_expiry: rows.some((row) => Boolean(row?.has_earnings_before_expiry)),
+    is_earnings_intentional: rows.some((row) => Boolean(row?.is_earnings_intentional)),
+    premium_collected_usd: Number(premiumCollectedUsd.toFixed(2)),
+    covered_share_quantity: strategy === "covered_call" ? Math.round(coveredShares) : 0,
+    covered_capital_at_work: strategy === "covered_call" ? coveredCapitalAtWork : null,
+    short_put_contracts: Number(shortPutContracts.toFixed(4)),
+    short_call_contracts: Number(shortCallContracts.toFixed(4)),
+    live_underlying_price: liveUnderlyingPrice,
+    ivx5d_ch_pct: firstFiniteNumber(...rows.map((row) => row?.ivx5d_ch_pct)),
+    items,
+    close_winner_signal: null,
+    capital_efficiency: null,
+    strategy_strike_label: strikeLabel,
+    view,
+  };
+}
+
+function buildStrategyGroupsForSymbol(symbol, rows = []) {
+  const optionRows = [];
+  const longEquityLots = [];
+  for (const row of rows) {
+    if (strategyRowIsOption(row)) {
+      optionRows.push(row);
+      continue;
+    }
+    if (strategyRowIsEquity(row) && strategyRowSignedQuantity(row) > 0) {
+      longEquityLots.push({
+        row,
+        remainingShares: Math.max(0, strategyRowAbsQuantity(row)),
+      });
+    }
+  }
+
+  const totalRemainingShares = () => longEquityLots.reduce((sum, lot) => sum + Math.max(0, asNumber(lot.remainingShares, 0)), 0);
+  const consumeShares = (sharesNeeded) => {
+    let remaining = Math.max(0, asNumber(sharesNeeded, 0));
+    const parts = [];
+    for (const lot of longEquityLots) {
+      if (remaining <= 0) break;
+      const available = Math.max(0, asNumber(lot.remainingShares, 0));
+      if (!available) continue;
+      const take = Math.min(available, remaining);
+      const split = cloneRowForShareQuantity(lot.row, take);
+      if (split) parts.push(split);
+      lot.remainingShares = Number((available - take).toFixed(6));
+      remaining = Number((remaining - take).toFixed(6));
+    }
+    return {
+      rows: parts,
+      consumed: Math.max(0, asNumber(sharesNeeded, 0) - remaining),
+    };
+  };
+
+  const groups = [];
+  const optionRemainder = [];
+  const shortCalls = optionRows
+    .filter((row) => String(row?.quantity_direction || "").toUpperCase() === "SHORT" && String(row?.option_type || "").toUpperCase() === "CALL")
+    .sort((a, b) => {
+      const dteDiff = asNumber(a?.dte, 9999) - asNumber(b?.dte, 9999);
+      if (dteDiff !== 0) return dteDiff;
+      return asNumber(a?.strike, Number.POSITIVE_INFINITY) - asNumber(b?.strike, Number.POSITIVE_INFINITY);
+    });
+  const processedCallKeys = new Set();
+
+  for (const callRow of shortCalls) {
+    const rowKey = String(callRow?.position_key || callRow?.view?.position_id || callRow?.symbol || "");
+    processedCallKeys.add(rowKey);
+    const contracts = Math.max(0, asNumber(callRow?.contracts, 0));
+    if (!contracts) continue;
+    const coverableContracts = Math.min(contracts, Math.floor(totalRemainingShares() / 100));
+    if (coverableContracts <= 0) {
+      optionRemainder.push(callRow);
+      continue;
+    }
+    const coveredCallPart = cloneRowForContractQuantity(callRow, coverableContracts);
+    const equityPart = consumeShares(coverableContracts * 100);
+    groups.push({
+      strategy: "covered_call",
+      expiration_cycle: normalizeExpirationCycle(callRow?.expiration_cycle),
+      covered_shares: equityPart.consumed,
+      rows: [coveredCallPart, ...equityPart.rows].filter(Boolean),
+    });
+    const uncoveredContracts = contracts - coverableContracts;
+    if (uncoveredContracts > 0) {
+      const leftoverCall = cloneRowForContractQuantity(callRow, uncoveredContracts);
+      if (leftoverCall) optionRemainder.push(leftoverCall);
+    }
+  }
+
+  for (const row of optionRows) {
+    const rowKey = String(row?.position_key || row?.view?.position_id || row?.symbol || "");
+    if (processedCallKeys.has(rowKey)) continue;
+    optionRemainder.push(row);
+  }
+
+  const byExpiry = new Map();
+  for (const row of optionRemainder) {
+    const key = normalizeExpirationCycle(row?.expiration_cycle || row?.view?.expiration_date || "UNKNOWN");
+    if (!byExpiry.has(key)) byExpiry.set(key, []);
+    byExpiry.get(key).push(row);
+  }
+
+  for (const [expiryKey, expiryRows] of byExpiry.entries()) {
+    const shortPuts = expiryRows.filter((row) => String(row?.quantity_direction || "").toUpperCase() === "SHORT" && String(row?.option_type || "").toUpperCase() === "PUT");
+    const shortCallsRem = expiryRows.filter((row) => String(row?.quantity_direction || "").toUpperCase() === "SHORT" && String(row?.option_type || "").toUpperCase() === "CALL");
+    const longPuts = expiryRows.filter((row) => String(row?.quantity_direction || "").toUpperCase() === "LONG" && String(row?.option_type || "").toUpperCase() === "PUT");
+    const longCalls = expiryRows.filter((row) => String(row?.quantity_direction || "").toUpperCase() === "LONG" && String(row?.option_type || "").toUpperCase() === "CALL");
+
+    const hasSingleCondorPackage =
+      shortPuts.length === 1 &&
+      shortCallsRem.length === 1 &&
+      longPuts.length === 1 &&
+      longCalls.length === 1 &&
+      expiryRows.length === 4;
+    if (hasSingleCondorPackage) {
+      groups.push({ strategy: "iron_condor", expiration_cycle: expiryKey, rows: [...expiryRows] });
+      continue;
+    }
+    if (shortPuts.length && shortCallsRem.length) {
+      const strangleRows = [
+        ...shortPuts.map((row) => cloneRowForContractQuantity(row, asNumber(row?.contracts, 0))).filter(Boolean),
+        ...shortCallsRem.map((row) => cloneRowForContractQuantity(row, asNumber(row?.contracts, 0))).filter(Boolean),
+      ];
+      groups.push({ strategy: "short_strangle", expiration_cycle: expiryKey, rows: strangleRows });
+      const consumed = new Set(strangleRows.map((row) => String(row?.position_key || row?.view?.position_id || row?.symbol || "")));
+      const leftovers = expiryRows.filter((row) => !consumed.has(String(row?.position_key || row?.view?.position_id || row?.symbol || "")));
+      leftovers.forEach((row) => groups.push({ strategy: inferSingleLegStrategyFromRow(row), expiration_cycle: expiryKey, rows: [row] }));
+      continue;
+    }
+    if ((shortPuts.length && longPuts.length) || (shortCallsRem.length && longCalls.length)) {
+      if (shortPuts.length && longPuts.length) {
+        groups.push({ strategy: "put_credit_spread", expiration_cycle: expiryKey, rows: [...shortPuts, ...longPuts] });
+      }
+      if (shortCallsRem.length && longCalls.length) {
+        groups.push({ strategy: "call_credit_spread", expiration_cycle: expiryKey, rows: [...shortCallsRem, ...longCalls] });
+      }
+      const used = new Set([
+        ...shortPuts,
+        ...shortCallsRem,
+        ...longPuts,
+        ...longCalls,
+      ].map((row) => String(row?.position_key || row?.view?.position_id || row?.symbol || "")));
+      expiryRows
+        .filter((row) => !used.has(String(row?.position_key || row?.view?.position_id || row?.symbol || "")))
+        .forEach((row) => groups.push({ strategy: inferSingleLegStrategyFromRow(row), expiration_cycle: expiryKey, rows: [row] }));
+      continue;
+    }
+    expiryRows.forEach((row) => {
+      groups.push({
+        strategy: inferSingleLegStrategyFromRow(row),
+        expiration_cycle: expiryKey,
+        rows: [row],
+      });
+    });
+  }
+
+  // Keep uncovered shares as independent long-stock strategy rows.
+  for (const lot of longEquityLots) {
+    const remainingShares = Math.max(0, asNumber(lot?.remainingShares, 0));
+    if (remainingShares <= 0) continue;
+    const leftover = cloneRowForShareQuantity(lot?.row, remainingShares);
+    if (!leftover) continue;
+    groups.push({
+      strategy: "long_stock",
+      expiration_cycle: "STOCK",
+      rows: [leftover],
+    });
+  }
+
+  return groups;
+}
+
+function buildStrategyMappedRows(mappedRows = []) {
+  const bySymbol = new Map();
+  for (const row of mappedRows || []) {
+    const symbol = String(row?.symbol || "UNKNOWN").toUpperCase();
+    if (!bySymbol.has(symbol)) bySymbol.set(symbol, []);
+    bySymbol.get(symbol).push(row);
+  }
+  const out = [];
+  for (const [symbol, rows] of bySymbol.entries()) {
+    const groups = buildStrategyGroupsForSymbol(symbol, rows);
+    groups.forEach((group, idx) => {
+      const aggregated = aggregateStrategyRow(symbol, group, idx);
+      if (!aggregated) return;
+      out.push(aggregated);
+    });
+  }
+  return out;
 }
 
 function makeItem({
@@ -2474,9 +2979,9 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
   const missingGreeksCount = { value: 0 };
   const incompletePositionsCount = { value: 0 };
 
-  const mapped = positions.map((raw) => {
+  const mappedLegs = positions.map((raw) => {
     const symbol = underlyingSymbol(raw);
-    const dte = toDte(raw["expiration-date"] || raw["expires-at"] || raw.expiration_date);
+    const dte = toDte(raw["expiration-date"] || raw["expires-at"] || raw.expiration_date, now);
     const entryDte = asNumber(raw.entry_dte ?? raw["entry-dte"], dte);
     const greekScale = positionGreekScale(raw);
     const deltaRaw = firstFiniteNumber(raw.delta, raw["delta"]);
@@ -2549,7 +3054,9 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
           ? gamma * greekScale
           : null;
     const instrumentType = String(raw["instrument-type"] || raw.instrument_type || "").toLowerCase();
-    const requiresGreeks = instrumentType.includes("option");
+    const isOptionInstrument = instrumentType.includes("option");
+    const isEquityInstrument = instrumentType.includes("equity") && !isOptionInstrument;
+    const requiresGreeks = isOptionInstrument;
     if (requiresGreeks && (delta === null || theta === null || gamma === null)) {
       missingGreeksCount.value += 1;
     }
@@ -2557,7 +3064,12 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
       incompletePositionsCount.value += 1;
     }
     const explicitShortDelta = firstFiniteNumber(raw.short_strike_abs_delta_max, raw["short-strike-abs-delta-max"]);
-    const shortDeltaAbs = explicitShortDelta !== null ? Math.abs(explicitShortDelta) : (delta === null ? null : Math.abs(delta));
+    const shortDeltaAbs =
+      explicitShortDelta !== null
+        ? Math.abs(explicitShortDelta)
+        : isOptionInstrument && delta !== null
+          ? Math.abs(delta)
+          : null;
     const explicitTouch = firstFiniteNumber(raw.touch_probability, raw["touch-probability"]);
     const touchProb =
       explicitTouch !== null
@@ -2570,6 +3082,22 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
     const contractMeta = parseOptionContractMeta(raw.symbol);
     const quantityDirection = String(raw["quantity-direction"] || raw.quantity_direction || "").toLowerCase() ||
       (asNumber(raw.quantity, 0) < 0 ? "short" : "long");
+    const quantityRaw = asNumber(raw.quantity, 0);
+    const deltaExposureNormalized = deltaExposure !== null
+      ? deltaExposure
+      : isEquityInstrument
+        ? quantityRaw
+        : null;
+    const thetaExposureNormalized = thetaExposure !== null
+      ? thetaExposure
+      : isEquityInstrument
+        ? 0
+        : null;
+    const gammaExposureNormalized = gammaExposure !== null
+      ? gammaExposure
+      : isEquityInstrument
+        ? 0
+        : null;
     const pid = positionId(raw, dte, symbol);
     const legSignature = String(raw.symbol || raw["position-description"] || "").toUpperCase();
     const hysteresisKey = `${symbol}|${pid}|short_delta`;
@@ -2611,8 +3139,8 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
       position_bpr_pct_netliq: netLiq > 0 ? bpr / netLiq : null,
       defined_risk_max_loss_hit: Boolean(raw.defined_risk_max_loss_hit ?? false),
       ex_div_assignment_risk: Boolean(raw.ex_div_assignment_risk ?? false),
-      position_gamma: gammaExposure,
-      position_delta: deltaExposure,
+      position_gamma: gammaExposureNormalized,
+      position_delta: deltaExposureNormalized,
       underlying_move_vs_expected: underlyingMoveVsExpected,
       position_not_ITM: !isItm,
       opposite_side_delta_abs: Math.abs(asNumber(raw.opposite_side_delta_abs ?? raw["opposite-side-delta-abs"], 0)),
@@ -2624,23 +3152,25 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
     };
 
     const items = [];
-    for (const rule of rulesByScope("position")) {
-      items.push(
-        ...evaluateRule(
-          rule,
-          metrics,
-          {
-            symbol,
-            position_id: pid,
-            expiry: raw["expiration-date"] || raw["expires-at"] || raw.expiration_date || null,
-            strategy,
-            leg_signature: legSignature,
-          },
-          runtime
-        )
-      );
+    if (isOptionInstrument) {
+      for (const rule of rulesByScope("position")) {
+        items.push(
+          ...evaluateRule(
+            rule,
+            metrics,
+            {
+              symbol,
+              position_id: pid,
+              expiry: raw["expiration-date"] || raw["expires-at"] || raw.expiration_date || null,
+              strategy,
+              leg_signature: legSignature,
+            },
+            runtime
+          )
+        );
+      }
     }
-    const filteredItems = applyPanicSuppression(items, metrics);
+    const filteredItems = isOptionInstrument ? applyPanicSuppression(items, metrics) : [];
     const shortDeltaRuleActive = filteredItems.some((item) => item.rule_id === "R_SHORT_DELTA_ACT_NOW");
     state.hysteresis = state.hysteresis || {};
     state.hysteresis[hysteresisKey] = {
@@ -2652,13 +3182,26 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
     return {
       symbol,
       strategy,
+      structure: strategy,
+      strategy_group_id: null,
+      position_key: pid,
       bpr,
       average_open_price: asNumber(raw["average-open-price"] ?? raw.average_open_price, NaN),
       mark_price: asNumber(raw["mark-price"] ?? raw.mark_price ?? raw["last-price"], NaN),
+      market_price: firstFiniteNumber(
+        raw["close-price"],
+        raw.close_price,
+        raw["mark-price"],
+        raw.mark_price,
+        raw["last-price"]
+      ),
+      instrument_type: String(raw["instrument-type"] || raw.instrument_type || ""),
       multiplier: asNumber(raw.multiplier, 100),
-      delta: asNumber(deltaExposure, 0),
-      theta: asNumber(thetaExposure, 0),
-      gamma: asNumber(gammaExposure, 0),
+      quantity: quantityRaw,
+      quantity_abs: Math.abs(quantityRaw),
+      delta: asNumber(deltaExposureNormalized, 0),
+      theta: asNumber(thetaExposureNormalized, 0),
+      gamma: asNumber(gammaExposureNormalized, 0),
       delta_ratio: asNumber(delta, 0),
       theta_ratio: asNumber(theta, 0),
       gamma_ratio: asNumber(gamma, 0),
@@ -2669,10 +3212,19 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
       quantity_direction: quantityDirection.toUpperCase(),
       option_type: contractMeta?.option_type || null,
       strike: Number.isFinite(contractMeta?.strike) ? Number(contractMeta.strike.toFixed(3)) : null,
+      short_put_contracts:
+        quantityDirection.toUpperCase() === "SHORT" && (contractMeta?.option_type || "").toUpperCase() === "PUT"
+          ? Math.max(0, Math.abs(quantityRaw))
+          : 0,
+      short_call_contracts:
+        quantityDirection.toUpperCase() === "SHORT" && (contractMeta?.option_type || "").toUpperCase() === "CALL"
+          ? Math.max(0, Math.abs(quantityRaw))
+          : 0,
       live_underlying_price: firstFiniteNumber(raw.live_underlying_price, raw["live-underlying-price"]),
       days_to_earnings: asNumber(metrics.days_to_earnings, NaN),
       has_earnings_before_expiry: Boolean(metrics.has_earnings_before_expiry),
       is_earnings_intentional: Boolean(metrics.is_earnings_intentional),
+      short_strike_abs_delta_max: shortDeltaAbs === null ? null : Number(shortDeltaAbs.toFixed(4)),
       ivx5d_ch_pct: firstFiniteNumber(
         raw.ivx_5d_change_pct,
         raw["ivx-5d-change-pct"],
@@ -2687,12 +3239,19 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
         Boolean(raw.is_undefined_risk),
       is_single_name: !["SPY", "QQQ", "IWM", "DIA", "XSP", "SPX", "NDX", "RUT", "VIX"].includes(symbol),
       tech_bucket: TECH_SYMBOLS.has(symbol),
+      premium_collected_usd: null,
+      covered_share_quantity: 0,
+      covered_capital_at_work: null,
+      strategy_strike_label: null,
       items: filteredItems,
       close_winner_signal: null,
       capital_efficiency: null,
       view: {
         position_id: pid,
+        strategy_group_id: null,
         structure: strategy,
+        strategy_type: strategy,
+        strategy_strike_label: null,
         dte,
         days_to_earnings: metrics.days_to_earnings,
         has_earnings_before_expiry: metrics.has_earnings_before_expiry,
@@ -2705,9 +3264,9 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
         greeks_source: String(raw.greeks_source || ""),
         short_strike_abs_delta_max: shortDeltaAbs === null ? null : Number(shortDeltaAbs.toFixed(3)),
         touch_probability: touchProb === null ? null : Number(touchProb.toFixed(3)),
-        delta_exposure: deltaExposure === null ? null : Number(deltaExposure.toFixed(2)),
-        theta_exposure: thetaExposure === null ? null : Number(thetaExposure.toFixed(2)),
-        gamma_exposure: gammaExposure === null ? null : Number(gammaExposure.toFixed(4)),
+        delta_exposure: deltaExposureNormalized === null ? null : Number(deltaExposureNormalized.toFixed(2)),
+        theta_exposure: thetaExposureNormalized === null ? null : Number(thetaExposureNormalized.toFixed(2)),
+        gamma_exposure: gammaExposureNormalized === null ? null : Number(gammaExposureNormalized.toFixed(4)),
         delta_ratio: delta === null ? null : Number(delta.toFixed(4)),
         theta_ratio: theta === null ? null : Number(theta.toFixed(4)),
         gamma_ratio: gamma === null ? null : Number(gamma.toFixed(6)),
@@ -2718,12 +3277,18 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
           raw["implied-volatility-index-5-day-change"]
         ),
         profit_pct_of_max_profit: metrics.profit_pct_of_max_profit === null ? null : Number(metrics.profit_pct_of_max_profit.toFixed(3)),
+        premium_collected_usd: null,
         close_winner_signal: null,
         capital_efficiency: null,
         items: filteredItems,
       },
     };
   });
+
+  const mapped = (() => {
+    const grouped = buildStrategyMappedRows(mappedLegs);
+    return grouped.length ? grouped : mappedLegs;
+  })();
 
   const totalBpr = mapped.reduce((sum, row) => sum + asNumber(row.bpr, 0), 0);
   const bprUsed =
@@ -2782,6 +3347,13 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
       let shortPutContracts = 0;
       let shortCallContracts = 0;
       for (const row of gRows) {
+        const explicitShortPuts = Math.max(0, asNumber(row?.short_put_contracts, 0));
+        const explicitShortCalls = Math.max(0, asNumber(row?.short_call_contracts, 0));
+        if (explicitShortPuts > 0 || explicitShortCalls > 0) {
+          shortPutContracts += explicitShortPuts;
+          shortCallContracts += explicitShortCalls;
+          continue;
+        }
         const isShort = String(row?.quantity_direction || "").toUpperCase() === "SHORT";
         if (!isShort) continue;
         const contracts = Math.max(0, asNumber(row?.contracts, 0));
@@ -2850,6 +3422,13 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
     }
   }
 
+  // Surface concentration rules in the portfolio alert queue as well.
+  for (const items of tickerConcentrationItems.values()) {
+    if (Array.isArray(items) && items.length) {
+      portfolioScopeItems.push(...items);
+    }
+  }
+
   const expirationCounts = new Map();
   for (const row of mapped) {
     const cycle = row.expiration_cycle || "UNKNOWN";
@@ -2871,30 +3450,22 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
   const tickerRules = rulesByScope("ticker");
   for (const [symbol, rows] of tickerMap.entries()) {
     const tickerBpr = rows.reduce((s, r) => s + r.bpr, 0);
-    const tickerPremiumCollected = rows.reduce((sum, row) => {
-      const avg = asNumber(row?.average_open_price, NaN);
-      if (!Number.isFinite(avg)) return sum;
-      const contracts = Math.max(0, asNumber(row?.contracts, 0));
-      const multiplier = Math.max(1, asNumber(row?.multiplier, 100));
-      const direction = String(row?.quantity_direction || "").toUpperCase();
-      const sign = direction === "SHORT" ? 1 : direction === "LONG" ? -1 : 0;
-      if (!sign) return sum;
-      return sum + (avg * contracts * multiplier * sign);
-    }, 0);
+    const tickerPremiumCollected = rows.reduce(
+      (sum, row) => sum + asNumber(row?.premium_collected_usd, 0),
+      0
+    );
     const tickerMetrics = { ticker_bpr_usd: tickerBpr };
     const tickerItems = [];
 
     for (const rule of tickerRules) tickerItems.push(...evaluateRule(rule, tickerMetrics, { symbol }, runtime));
     tickerItems.push(...(tickerConcentrationItems.get(symbol) || []));
 
-    const positionsView = rows.map((row) => {
-      const mergedItems = [...row.view.items, ...tickerItems.map((i) => ({ ...i, position_id: row.view.position_id }))];
-      return {
-        ...row.view,
-        premium_collected_usd: Number(tickerPremiumCollected.toFixed(2)),
-        items: mergedItems,
-      };
-    });
+    const positionsView = rows.map((row) => ({
+      ...row.view,
+      strategy_group_id: row.strategy_group_id || row?.view?.strategy_group_id || row?.view?.position_id || null,
+      premium_collected_usd: Number(asNumber(row?.premium_collected_usd, 0).toFixed(2)),
+      items: Array.isArray(row?.view?.items) ? row.view.items : [],
+    }));
 
     const status = tickerStatusFromItems([...tickerItems, ...positionsView.flatMap((p) => p.items)]);
     tickers.push({
