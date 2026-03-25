@@ -260,6 +260,114 @@ body {
   background: #27d980;
 }
 
+.stock-holdings-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.stock-holdings-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.stock-holdings-summary-grid span {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px 16px;
+  background: rgba(255, 255, 255, 0.02);
+  color: #d4e3f2;
+}
+
+.stock-holdings-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 12px;
+}
+
+.stock-holdings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  border: 1px solid rgba(103, 127, 150, 0.35);
+  border-radius: 18px;
+  padding: 18px 20px;
+  background: rgba(255, 255, 255, 0.015);
+}
+
+.stock-holdings-row.tone-good {
+  border-color: rgba(39, 217, 128, 0.38);
+  background: rgba(39, 217, 128, 0.06);
+}
+
+.stock-holdings-row.tone-warn {
+  border-color: rgba(245, 185, 66, 0.4);
+  background: rgba(245, 185, 66, 0.06);
+}
+
+.stock-holdings-row.tone-bad {
+  border-color: rgba(239, 104, 104, 0.42);
+  background: rgba(239, 104, 104, 0.06);
+}
+
+.stock-holdings-left {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.stock-holdings-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.stock-holdings-symbol {
+  font-size: 24px;
+  font-weight: 800;
+  color: #f1f6fb;
+}
+
+.stock-holdings-badge {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid rgba(151, 170, 188, 0.4);
+  border-radius: 999px;
+  padding: 8px 12px;
+  color: #d6e0ea;
+  background: rgba(255, 255, 255, 0.03);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.stock-holdings-badge.tone-good {
+  border-color: rgba(39, 217, 128, 0.42);
+  background: rgba(39, 217, 128, 0.14);
+  color: #c6f2dc;
+}
+
+.stock-holdings-badge.tone-warn {
+  border-color: rgba(245, 185, 66, 0.45);
+  background: rgba(245, 185, 66, 0.14);
+  color: #ffe4b0;
+}
+
+.stock-holdings-badge.tone-bad {
+  border-color: rgba(239, 104, 104, 0.45);
+  background: rgba(239, 104, 104, 0.14);
+  color: #ffc4c4;
+}
+
 .portfolio-status-indicator.tone-warn {
   border-color: rgba(240, 180, 41, 0.44);
   color: #ffe2aa;

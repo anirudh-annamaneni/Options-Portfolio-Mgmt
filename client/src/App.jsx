@@ -36,6 +36,18 @@ function fmtSigned(value, digits = 2) {
   return `${n >= 0 ? "+" : ""}${n.toFixed(digits)}`;
 }
 
+function stockHoldingTone(row = {}) {
+  const unrealizedPnl = toFinite(row?.unrealizedPnl);
+  const costBasis = toFinite(row?.costBasis);
+  if (unrealizedPnl === null || costBasis === null || costBasis <= 0) {
+    return { tone: "neutral", label: "Holding", pct: null };
+  }
+  const pct = unrealizedPnl / costBasis;
+  if (pct > 0.02) return { tone: "good", label: "Green", pct };
+  if (pct >= 0.004) return { tone: "warn", label: "Yellow", pct };
+  return { tone: "bad", label: "Red", pct };
+}
+
 function fmtDayChangePct(value) {
   const n = toFinite(value);
   if (n === null) return "—";
@@ -1148,6 +1160,7 @@ export default function App() {
   const account = data?.account || {};
   const portfolio = data?.portfolio || {};
   const capitalEfficiencyData = data?.capitalEfficiency || {};
+  const stockHoldingsData = data?.stockHoldings || {};
   const portfolioStatus = isFailedFetch
     ? "UNKNOWN"
     : String(portfolio.status || "UNKNOWN").toUpperCase();
@@ -1505,6 +1518,16 @@ export default function App() {
     [filteredPositionCards]
   );
   const hasOptionPositionCards = positionCards.length > 0;
+  const stockHoldingsSummary = useMemo(
+    () => (stockHoldingsData?.summary && typeof stockHoldingsData.summary === "object"
+      ? stockHoldingsData.summary
+      : {}),
+    [stockHoldingsData?.summary]
+  );
+  const stockHoldingRows = useMemo(
+    () => (Array.isArray(stockHoldingsData?.positions) ? stockHoldingsData.positions : []),
+    [stockHoldingsData?.positions]
+  );
   const strategyHealth = useMemo(() => {
     const rows = positionCards;
     const dtes = rows.map((row) => toFinite(row?.position?.dte)).filter((v) => v !== null);
@@ -2138,6 +2161,15 @@ export default function App() {
       if (score >= 60) return "warn";
       return "good";
     };
+    const bprAxisTone = (usedPct, capPct) => {
+      if (usedPct === null) return "good";
+      if (capPct !== null && capPct > 0) {
+        if (usedPct <= capPct) return "good";
+        if (usedPct <= capPct * 1.1) return "warn";
+        return "bad";
+      }
+      return axisTone(Math.round(clamp(usedPct, 0, 1.25) * 100));
+    };
 
     const deltaScoreRaw = deltaUtilization === null ? null : clamp(deltaUtilization, 0, 1.25) * 100;
     const gammaRatio = totalPositions > 0 ? (toFinite(strategyHealth?.positionsHighGammaRiskCount) ?? 0) / totalPositions : 0;
@@ -2151,7 +2183,7 @@ export default function App() {
     const coverageScoreRaw = clamp(weakCoverageRatio, 0, 1.25) * 100;
     const dteRiskScoreRaw = clamp(totalPositions > 0 ? nearGammaWindowCount / totalPositions : 0, 0, 1.25) * 100;
     const topSymbol = concentrationSummary?.topByBpr?.symbol || "N/A";
-    const toAxis = (key, label, shortLabel, rawScore, helper) => {
+    const toAxis = (key, label, shortLabel, rawScore, helper, toneOverride = null) => {
       const score = rawScore === null ? 0 : Math.round(clamp(rawScore, 0, 100));
       return {
         key,
@@ -2161,7 +2193,7 @@ export default function App() {
         rawScore,
         displayValue: rawScore === null ? "N/A" : `${Math.round(rawScore)}%`,
         helper,
-        tone: axisTone(score),
+        tone: toneOverride || axisTone(score),
       };
     };
     return [
@@ -2190,7 +2222,8 @@ export default function App() {
         bprScoreRaw,
         bprPct === null
           ? "BPR usage unavailable"
-          : `${fmtPct(bprPct)} used${bprCapPct === null ? "" : ` of ${fmtPct(bprCapPct)} cap`}`
+          : `${fmtPct(bprPct)} used${bprCapPct === null ? "" : ` of ${fmtPct(bprCapPct)} cap`}`,
+        bprAxisTone(bprPct, bprCapPct)
       ),
       toAxis(
         "concentration",
@@ -2533,7 +2566,7 @@ export default function App() {
           </div>
         </article>
         <article className="metric-card">
-          <p className="metric-label">Direction (Net Delta)</p>
+          <p className="metric-label">Options Net Delta</p>
           <p className="metric-value">{deltaDisplay}</p>
           <p className="metric-helper">
             {!hasOpenPositions
@@ -3549,6 +3582,71 @@ export default function App() {
               ) : null}
             </section>
           ) : null}
+
+          <section className="panel stock-holdings-panel">
+            <div className="stock-holdings-head">
+              <div>
+                <h2>Stock Holdings</h2>
+                <p className="metric-helper">Long stock inventory tracked separately from options strategies.</p>
+              </div>
+            </div>
+            {stockHoldingRows.length ? (
+              <>
+                <div className="stock-holdings-summary-grid">
+                  <span>Stock positions: {Math.round(toFinite(stockHoldingsSummary?.positionsCount) ?? 0)}</span>
+                  <span>Stock market value: {fmtUsd(stockHoldingsSummary?.totalMarketValue)}</span>
+                  <span>
+                    Largest stock holding: {stockHoldingsSummary?.largestHolding?.symbol || "N/A"}
+                    {stockHoldingsSummary?.largestHolding?.allocationPctStock === undefined
+                      ? ""
+                      : ` ${fmtPct(toFinite(stockHoldingsSummary.largestHolding.allocationPctStock), { digits: 1 })}`}
+                  </span>
+                  <span>
+                    Stock-only delta: {toFinite(stockHoldingsSummary?.totalDelta) === null
+                      ? "N/A"
+                      : fmtSigned(toFinite(stockHoldingsSummary.totalDelta), 0)}
+                  </span>
+                  <span>Stock P/L: {fmtUsd(stockHoldingsSummary?.totalUnrealizedPnl)}</span>
+                </div>
+                <ul className="stock-holdings-list">
+                  {stockHoldingRows.map((row) => {
+                    const tone = stockHoldingTone(row);
+                    return (
+                    <li
+                      key={`stock-${String(row?.symbol || "UNKNOWN")}`}
+                      className={`stock-holdings-row tone-${tone.tone}`}
+                    >
+                      <div className="stock-holdings-left">
+                        <span className="stock-holdings-symbol">{row?.symbol || "UNKNOWN"}</span>
+                        <span className="metric-helper">
+                          {[
+                            `${Math.round(toFinite(row?.shareQuantity) ?? 0)} shares`,
+                            toFinite(row?.avgOpenPrice) === null ? null : `Avg ${fmtUsd(toFinite(row.avgOpenPrice))}`,
+                            toFinite(row?.lastPrice) === null ? null : `Last ${fmtUsd(toFinite(row.lastPrice))}`,
+                            `Value ${fmtUsd(row?.marketValue)}`,
+                            `P/L ${fmtUsd(row?.unrealizedPnl)}`,
+                            tone.pct === null ? null : `${fmtPct(tone.pct, { digits: 2 })}`,
+                          ].filter(Boolean).join(" • ")}
+                        </span>
+                      </div>
+                      <div className="stock-holdings-right">
+                        <span className={`stock-holdings-badge tone-${tone.tone}`}>
+                          {tone.label}
+                        </span>
+                        {toFinite(row?.allocationPctStock) !== null ? (
+                          <span className="stock-holdings-badge">
+                            {fmtPct(toFinite(row.allocationPctStock), { digits: 1 })} of stock book
+                          </span>
+                        ) : null}
+                      </div>
+                    </li>
+                  );})}
+                </ul>
+              </>
+            ) : (
+              <p className="metric-helper">No standalone stock holdings are currently open.</p>
+            )}
+          </section>
 
           {hasPendingOrders ? (
           <section className="panel pending-panel">

@@ -2292,6 +2292,9 @@ function aggregateStrategyRow(symbol, group, sequence = 0) {
   );
   const positionKey = `${String(symbol || "UNKNOWN").toUpperCase()}|${strategy}|${expirationCycle}|${sequence + 1}`;
   const coveredShares = Math.max(0, asNumber(group?.covered_shares, 0));
+  const stockShareQuantity = rows
+    .filter((row) => strategyRowIsEquity(row))
+    .reduce((sum, row) => sum + Math.max(0, strategyRowAbsQuantity(row)), 0);
   const contracts = Math.max(1, optionRows.reduce((sum, row) => sum + Math.max(0, asNumber(row?.contracts, 0)), 0));
   const uniqueDirections = [...new Set(
     rows
@@ -2385,6 +2388,7 @@ function aggregateStrategyRow(symbol, group, sequence = 0) {
     premium_collected_usd: Number(premiumCollectedUsd.toFixed(2)),
     current_close_value_usd: Number(currentCloseValueUsd.toFixed(2)),
     current_pnl_usd: Number(currentPnlUsd.toFixed(2)),
+    stock_share_quantity: Math.round(stockShareQuantity),
     risk_defined: riskDefined,
     management_state: management.management_state,
     management_tier: management.management_tier,
@@ -2425,6 +2429,7 @@ function aggregateStrategyRow(symbol, group, sequence = 0) {
     premium_collected_usd: Number(premiumCollectedUsd.toFixed(2)),
     current_close_value_usd: Number(currentCloseValueUsd.toFixed(2)),
     current_pnl_usd: Number(currentPnlUsd.toFixed(2)),
+    stock_share_quantity: Math.round(stockShareQuantity),
     covered_share_quantity: strategy === "covered_call" ? Math.round(coveredShares) : 0,
     covered_capital_at_work: strategy === "covered_call" ? coveredCapitalAtWork : null,
     short_put_contracts: Number(shortPutContracts.toFixed(4)),
@@ -2699,38 +2704,80 @@ function buildStrategyGroupsForSymbol(symbol, rows = []) {
 
   const consolidated = [];
   const usedGroupIndexes = new Set();
-  for (let idx = 0; idx < groups.length; idx += 1) {
-    if (usedGroupIndexes.has(idx)) continue;
-    const group = groups[idx];
+  const tryMergeIntoJadeLizard = (groupIndex, allowLaterExpiry = false) => {
+    if (usedGroupIndexes.has(groupIndex)) return false;
+    const group = groups[groupIndex];
     const strategy = String(group?.strategy || "").toLowerCase();
-    if (strategy === "short_strangle") {
-      const shortRows = Array.isArray(group?.rows) ? group.rows : [];
-      const shortCallRow = shortRows.find((row) => rowDirection(row) === "SHORT" && rowOptionType(row) === "CALL");
-      const shortPutRow = shortRows.find((row) => rowDirection(row) === "SHORT" && rowOptionType(row) === "PUT");
-      const expirationCycle = normalizeExpirationCycle(group?.expiration_cycle || shortCallRow?.expiration_cycle || shortCallRow?.view?.expiration_date || "UNKNOWN");
-      const shortCallStrike = asNumber(shortCallRow?.strike, NaN);
-      for (let j = idx + 1; j < groups.length; j += 1) {
-        if (usedGroupIndexes.has(j)) continue;
-        const candidate = groups[j];
-        const candidateStrategy = String(candidate?.strategy || "").toLowerCase();
-        if (candidateStrategy !== "long_call") continue;
-        const candidateRows = Array.isArray(candidate?.rows) ? candidate.rows : [];
-        if (candidateRows.length !== 1) continue;
-        const longCallRow = candidateRows[0];
-        const candidateExpiry = normalizeExpirationCycle(candidate?.expiration_cycle || longCallRow?.expiration_cycle || longCallRow?.view?.expiration_date || "UNKNOWN");
-        const longCallStrike = asNumber(longCallRow?.strike, NaN);
-        if (candidateExpiry !== expirationCycle) continue;
-        if (!Number.isFinite(shortCallStrike) || !Number.isFinite(longCallStrike) || longCallStrike <= shortCallStrike) continue;
-        if (!shortPutRow || !shortCallRow) continue;
-        consolidated.push({
-          strategy: "jade_lizard",
-          expiration_cycle: expirationCycle,
-          rows: [...shortRows, ...candidateRows],
-        });
-        usedGroupIndexes.add(idx);
-        usedGroupIndexes.add(j);
-        break;
+    if (strategy !== "short_strangle") return false;
+    const shortRows = Array.isArray(group?.rows) ? group.rows : [];
+    const shortCallRow = shortRows.find((row) => rowDirection(row) === "SHORT" && rowOptionType(row) === "CALL");
+    const shortPutRow = shortRows.find((row) => rowDirection(row) === "SHORT" && rowOptionType(row) === "PUT");
+    if (!shortPutRow || !shortCallRow) return false;
+    const expirationCycle = normalizeExpirationCycle(group?.expiration_cycle || shortCallRow?.expiration_cycle || shortCallRow?.view?.expiration_date || "UNKNOWN");
+    const shortCallStrike = asNumber(shortCallRow?.strike, NaN);
+    const shortCallContracts = Math.max(0, asNumber(shortCallRow?.contracts, 0));
+    if (!Number.isFinite(shortCallStrike) || shortCallContracts <= 0) return false;
+
+    for (let j = groupIndex + 1; j < groups.length; j += 1) {
+      if (usedGroupIndexes.has(j)) continue;
+      const candidate = groups[j];
+      const candidateStrategy = String(candidate?.strategy || "").toLowerCase();
+      if (candidateStrategy !== "long_call") continue;
+      const candidateRows = Array.isArray(candidate?.rows) ? candidate.rows : [];
+      if (!candidateRows.length) continue;
+      const candidateExpiry = normalizeExpirationCycle(
+        candidate?.expiration_cycle || candidateRows[0]?.expiration_cycle || candidateRows[0]?.view?.expiration_date || "UNKNOWN"
+      );
+      if (candidateExpiry !== expirationCycle) {
+        if (!allowLaterExpiry) continue;
+        if (candidateExpiry === "UNKNOWN" || expirationCycle === "UNKNOWN") continue;
+        if (candidateExpiry.localeCompare(expirationCycle) < 0) continue;
       }
+
+      const totalLongCallContracts = candidateRows.reduce(
+        (sum, row) => sum + Math.max(0, asNumber(row?.contracts, 0)),
+        0
+      );
+      if (totalLongCallContracts < shortCallContracts) continue;
+      const allLongCallsAboveShort = candidateRows.every((row) => {
+        const longCallStrike = asNumber(row?.strike, NaN);
+        return Number.isFinite(longCallStrike) && longCallStrike > shortCallStrike;
+      });
+      if (!allLongCallsAboveShort) continue;
+
+      consolidated.push({
+        strategy: "jade_lizard",
+        expiration_cycle: expirationCycle,
+        rows: [...shortRows, ...candidateRows],
+      });
+      usedGroupIndexes.add(groupIndex);
+      usedGroupIndexes.add(j);
+      return true;
+    }
+    return false;
+  };
+
+  for (let idx = 0; idx < groups.length; idx += 1) {
+    if (tryMergeIntoJadeLizard(idx, false)) continue;
+  }
+
+  // Fallback for brokerage representations that keep the protective long call
+  // in a later expiry while the short strangle thesis is still managed as one package.
+  if (!usedGroupIndexes.size) {
+    for (let idx = 0; idx < groups.length; idx += 1) {
+      if (tryMergeIntoJadeLizard(idx, true)) continue;
+    }
+  }
+
+  if (!usedGroupIndexes.size) {
+    const shortStrangleIndexes = groups
+      .map((group, idx) => ({ group, idx }))
+      .filter(({ group }) => String(group?.strategy || "").toLowerCase() === "short_strangle");
+    const longCallIndexes = groups
+      .map((group, idx) => ({ group, idx }))
+      .filter(({ group }) => String(group?.strategy || "").toLowerCase() === "long_call");
+    if (shortStrangleIndexes.length === 1 && longCallIndexes.length === 1) {
+      tryMergeIntoJadeLizard(shortStrangleIndexes[0].idx, true);
     }
   }
 
@@ -2759,6 +2806,100 @@ function buildStrategyMappedRows(mappedRows = []) {
     });
   }
   return out;
+}
+
+function isLongStockStrategyRow(row = {}) {
+  return String(row?.strategy || row?.structure || "").trim().toLowerCase() === "long_stock";
+}
+
+function buildStockHoldingsSummary(stockRows = [], netLiq = 0) {
+  const rows = Array.isArray(stockRows) ? stockRows : [];
+  const positions = rows
+    .map((row) => {
+      const shareQuantity = Math.max(
+        0,
+        asNumber(
+          row?.stock_share_quantity,
+          Math.abs(asNumber(row?.delta, 0))
+        )
+      );
+      const avgOpenPrice = firstFiniteNumber(
+        row?.average_open_price,
+        row?.avg_open_price,
+        row?.view?.average_open_price,
+        row?.view?.avg_open_price
+      );
+      const lastPrice = firstFiniteNumber(
+        row?.live_underlying_price,
+        row?.market_price,
+        row?.mark_price,
+        row?.close_price,
+        row?.closePrice
+      );
+      const marketValue = shareQuantity > 0 && Number.isFinite(lastPrice)
+        ? shareQuantity * lastPrice
+        : 0;
+      const costBasis = shareQuantity > 0 && Number.isFinite(avgOpenPrice)
+        ? shareQuantity * avgOpenPrice
+        : 0;
+      const unrealizedPnl = marketValue - costBasis;
+      return {
+        symbol: String(row?.symbol || "UNKNOWN").toUpperCase(),
+        shareQuantity: Math.round(shareQuantity),
+        avgOpenPrice: Number.isFinite(avgOpenPrice) ? Number(avgOpenPrice.toFixed(2)) : null,
+        lastPrice: Number.isFinite(lastPrice) ? Number(lastPrice.toFixed(2)) : null,
+        marketValue: Number(marketValue.toFixed(2)),
+        costBasis: Number(costBasis.toFixed(2)),
+        unrealizedPnl: Number(unrealizedPnl.toFixed(2)),
+        delta: Math.round(shareQuantity),
+        allocationPctAccount: netLiq > 0 ? Number((marketValue / netLiq).toFixed(4)) : null,
+      };
+    })
+    .filter((row) => row.shareQuantity > 0)
+    .sort((a, b) => b.marketValue - a.marketValue || a.symbol.localeCompare(b.symbol));
+
+  const totalMarketValue = rows.reduce((sum, row) => {
+    const shareQuantity = Math.max(
+      0,
+      asNumber(
+        row?.stock_share_quantity,
+        Math.abs(asNumber(row?.delta, 0))
+      )
+    );
+    const lastPrice = firstFiniteNumber(
+      row?.live_underlying_price,
+      row?.market_price,
+      row?.mark_price,
+      row?.close_price,
+      row?.closePrice
+    );
+    return sum + (shareQuantity > 0 && Number.isFinite(lastPrice) ? shareQuantity * lastPrice : 0);
+  }, 0);
+
+  const totalUnrealizedPnl = positions.reduce((sum, row) => sum + asNumber(row?.unrealizedPnl, 0), 0);
+  const totalDelta = positions.reduce((sum, row) => sum + asNumber(row?.delta, 0), 0);
+  const positionsWithAllocation = positions.map((row) => ({
+    ...row,
+    allocationPctStock: totalMarketValue > 0 ? Number((row.marketValue / totalMarketValue).toFixed(4)) : null,
+  }));
+  const largestHolding = positionsWithAllocation[0] || null;
+
+  return {
+    summary: {
+      positionsCount: positionsWithAllocation.length,
+      totalMarketValue: Number(totalMarketValue.toFixed(2)),
+      totalUnrealizedPnl: Number(totalUnrealizedPnl.toFixed(2)),
+      totalDelta,
+      largestHolding: largestHolding
+        ? {
+            symbol: largestHolding.symbol,
+            allocationPctStock: largestHolding.allocationPctStock,
+            marketValue: largestHolding.marketValue,
+          }
+        : null,
+    },
+    positions: positionsWithAllocation,
+  };
 }
 
 function makeItem({
@@ -3221,7 +3362,7 @@ function computeDynamicLimits({ netLiq, bprUsed, bprUsedPct, netTheta, mapped })
       risk_mode: "NORMAL",
       volatility_regime: "UNKNOWN",
       avg_entry_ivr: null,
-      bpr_max_pct: 0.6,
+      bpr_max_pct: 0.8,
       bpr_watch_pct: 0.5,
       delta_abs_limit: null,
       delta_watch_abs: null,
@@ -3249,9 +3390,9 @@ function computeDynamicLimits({ netLiq, bprUsed, bprUsedPct, netTheta, mapped })
   const regime = volatilityRegimeFromState({ avgEntryIvr: entryIvrAvg, bprUsedPct });
 
   const bprCapByRegime = {
-    LOW: 0.65,
-    NORMAL: 0.6,
-    HIGH: 0.5,
+    LOW: 0.8,
+    NORMAL: 0.8,
+    HIGH: 0.8,
   };
   const bprMaxPct = asNumber(bprCapByRegime[regime], 0.6);
   const bprWatchPct = Math.max(0.35, bprMaxPct - 0.1);
@@ -3778,10 +3919,13 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
     };
   });
 
-  const mapped = (() => {
+  const allStrategyRows = (() => {
     const grouped = buildStrategyMappedRows(mappedLegs);
     return grouped.length ? grouped : mappedLegs;
   })();
+  const mapped = allStrategyRows.filter((row) => !isLongStockStrategyRow(row));
+  const stockRows = allStrategyRows.filter((row) => isLongStockStrategyRow(row));
+  const stockHoldings = buildStockHoldingsSummary(stockRows, netLiq);
 
   const totalBpr = mapped.reduce((sum, row) => sum + asNumber(row.bpr, 0), 0);
   const bprUsed =
@@ -4350,6 +4494,7 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
       portfolioSummary: capitalEfficiency.portfolioSummary,
       positions: capitalEfficiency.positions,
     },
+    stockHoldings,
     tickers: tickerRows
       .sort((a, b) => {
         if (b._sort_severity !== a._sort_severity) return b._sort_severity - a._sort_severity;

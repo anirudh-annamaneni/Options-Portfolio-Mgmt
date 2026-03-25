@@ -474,6 +474,16 @@
       }
     }
   },
+  "stockHoldings": {
+    "summary": {
+      "positionsCount": 0,
+      "totalMarketValue": 0,
+      "totalUnrealizedPnl": 0,
+      "totalDelta": 0,
+      "largestHolding": null
+    },
+    "positions": []
+  },
   "tickers": [
     {
       "symbol": "TSLA",
@@ -506,7 +516,8 @@
           "bpr_usd": 220,
           "ivx_5d_change_pct": null,
           "profit_pct_of_max_profit": 0.12,
-          "premium_collected_usd": 250
+          "premium_collected_usd": 250,
+          "stock_share_quantity": 0
         }
       ],
       "primary_driver": {
@@ -550,7 +561,8 @@
           "bpr_usd": 100,
           "ivx_5d_change_pct": null,
           "profit_pct_of_max_profit": 0.5,
-          "premium_collected_usd": 200
+          "premium_collected_usd": 200,
+          "stock_share_quantity": 0
         }
       ],
       "primary_driver": null,
