@@ -186,6 +186,8 @@ function closeWinnerIsShortPremiumStrategy(strategy) {
   const normalized = String(strategy || "").toLowerCase();
   return normalized === "short_strangle" ||
     normalized === "iron_condor" ||
+    normalized === "jade_lizard" ||
+    normalized === "earnings_iv_crush" ||
     normalized === "short_put" ||
     normalized === "short_call" ||
     normalized === "put_credit_spread" ||
@@ -267,6 +269,8 @@ function deriveCapitalEfficiencyStrategy(rows = []) {
     .map((row) => String(row?.strategy || "").toLowerCase())
     .filter(Boolean);
   if (normalizedStrategies.includes("covered_call")) return "covered_call";
+  if (normalizedStrategies.includes("jade_lizard")) return "jade_lizard";
+  if (normalizedStrategies.includes("earnings_iv_crush")) return "earnings_iv_crush";
   if (normalizedStrategies.includes("iron_condor")) return "iron_condor";
   if (normalizedStrategies.includes("short_strangle")) return "short_strangle";
   if (normalizedStrategies.includes("put_credit_spread")) return "put_credit_spread";
@@ -1122,7 +1126,10 @@ function computeCapitalEfficiency({ mapped, totalBpr, netLiq }) {
     const signal = {
       position_key: row.position_key,
       symbol: row.symbol,
+      displaySymbol: row.symbol,
       strategyType: row.strategy_type,
+      strategyLabel: strategyDisplayLabel(row.strategy_type),
+      thesisLabel: strategyThesisLabel(row.strategy_type),
       dte: row.dte,
       legs: row.legs,
       inScope: row.eligible,
@@ -1149,6 +1156,11 @@ function computeCapitalEfficiency({ mapped, totalBpr, netLiq }) {
       explainDrivers,
       explain,
       nextSteps: nextStep ? [nextStep] : [],
+      riskDefined: strategyIsRiskDefined(row.strategy_type),
+      eventFlag: row.has_earnings_before_expiry ? "earnings" : "non_earnings",
+      managementState: row.management_state || null,
+      managementUrgency: row.action_urgency || null,
+      statusReason: row.status_reason || "",
       rel_carry: relCarry === null ? null : Number(relCarry.toFixed(4)),
       debugScaling: {
         theta_day_raw: Number(row.theta_raw.toFixed(6)),
@@ -1926,7 +1938,309 @@ function buildStrategyLabel(strategy, rows = [], coveredShares = 0) {
   if (normalized === "short_call" && shortCalls.length) {
     return formatStrategyStrikeLabel(Math.min(...shortCalls), "CALL");
   }
+  if (normalized === "jade_lizard") {
+    const putStrike = shortPuts.length ? Math.max(...shortPuts) : null;
+    const shortCallStrike = shortCalls.length ? Math.min(...shortCalls) : null;
+    const longCallStrike = optionRows
+      .filter((row) => String(row?.quantity_direction || "").toUpperCase() === "LONG" && String(row?.option_type || "").toUpperCase() === "CALL")
+      .map((row) => asNumber(row?.strike, NaN))
+      .filter((v) => Number.isFinite(v) && (!Number.isFinite(shortCallStrike) || v > shortCallStrike))
+      .sort((a, b) => a - b)[0] ?? null;
+    if (Number.isFinite(putStrike) && Number.isFinite(shortCallStrike) && Number.isFinite(longCallStrike)) {
+      return `${formatStrategyStrikeLabel(putStrike, "PUT")} + ${formatStrategyStrikeLabel(shortCallStrike, "CALL")}/${formatStrategyStrikeLabel(longCallStrike, "CALL")}`;
+    }
+  }
+  if (normalized === "earnings_iv_crush") {
+    const shortCallStrike = shortCalls.length ? Math.min(...shortCalls) : null;
+    const supportLeg = optionRows
+      .filter((row) => {
+        const direction = String(row?.quantity_direction || "").toUpperCase();
+        const optionType = String(row?.option_type || "").toUpperCase();
+        return direction === "LONG" || (direction === "SHORT" && optionType === "PUT");
+      })
+      .map((row) => {
+        const strike = asNumber(row?.strike, NaN);
+        const optionType = String(row?.option_type || "").toUpperCase();
+        return Number.isFinite(strike) ? formatStrategyStrikeLabel(strike, optionType) : null;
+      })
+      .filter(Boolean)[0] || null;
+    if (Number.isFinite(shortCallStrike) && supportLeg) {
+      return `${formatStrategyStrikeLabel(shortCallStrike, "CALL")} vs ${supportLeg}`;
+    }
+  }
   return null;
+}
+
+function strategyDisplayLabel(strategy) {
+  const normalized = String(strategy || "").toLowerCase();
+  const labels = {
+    covered_call: "Covered Call",
+    short_strangle: "Short Strangle",
+    iron_condor: "Iron Condor",
+    put_credit_spread: "Put Credit Spread",
+    call_credit_spread: "Call Credit Spread",
+    short_put: "Short Put",
+    short_call: "Short Call",
+    long_put: "Long Put",
+    long_call: "Long Call",
+    long_stock: "Long Stock",
+    jade_lizard: "Jade Lizard",
+    earnings_iv_crush: "Earnings IV Crush Strategy",
+  };
+  if (labels[normalized]) return labels[normalized];
+  return String(normalized || "Strategy")
+    .split("_")
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ");
+}
+
+function strategyThesisLabel(strategy) {
+  const normalized = String(strategy || "").toLowerCase();
+  if (normalized === "jade_lizard") return "Neutral to Slightly Bullish";
+  if (normalized === "earnings_iv_crush") return "Earnings Premium Harvest";
+  if (normalized === "covered_call") return "Income / Theta Harvest";
+  if (normalized === "short_strangle") return "Neutral";
+  if (normalized === "iron_condor") return "Range Bound";
+  if (normalized === "put_credit_spread") return "Slightly Bullish";
+  if (normalized === "call_credit_spread") return "Slightly Bearish";
+  if (normalized === "short_put") return "Bullish";
+  if (normalized === "short_call") return "Bearish";
+  return "Options Strategy";
+}
+
+function strategyIsRiskDefined(strategy, rows = []) {
+  const normalized = String(strategy || "").toLowerCase();
+  if (["iron_condor", "put_credit_spread", "call_credit_spread", "jade_lizard", "covered_call"].includes(normalized)) {
+    return true;
+  }
+  const optionRows = rows.filter((row) => strategyRowIsOption(row));
+  const hasLongCall = optionRows.some((row) => String(row?.quantity_direction || "").toUpperCase() === "LONG" && String(row?.option_type || "").toUpperCase() === "CALL");
+  const hasLongPut = optionRows.some((row) => String(row?.quantity_direction || "").toUpperCase() === "LONG" && String(row?.option_type || "").toUpperCase() === "PUT");
+  if (normalized === "short_call") return hasLongCall;
+  if (normalized === "short_put") return hasLongPut;
+  return false;
+}
+
+function sumCurrentCloseValueUsd(rows = []) {
+  return rows.reduce((sum, row) => {
+    if (!strategyRowIsOption(row)) return sum;
+    const close = firstFiniteNumber(row?.close_price, row?.["close-price"], row?.mark_price, row?.["mark-price"], row?.average_open_price);
+    if (!Number.isFinite(close)) return sum;
+    const contracts = Math.max(0, asNumber(row?.contracts, 0));
+    const multiplier = Math.max(1, asNumber(row?.multiplier, 100));
+    const direction = String(row?.quantity_direction || "").toUpperCase();
+    if (direction === "SHORT") return sum + (close * contracts * multiplier);
+    if (direction === "LONG") return sum - (close * contracts * multiplier);
+    return sum;
+  }, 0);
+}
+
+function sumCurrentPnlUsd(rows = []) {
+  return rows.reduce((sum, row) => {
+    const direction = String(row?.quantity_direction || "").toUpperCase();
+    const avg = firstFiniteNumber(row?.average_open_price, row?.["average-open-price"]);
+    const close = firstFiniteNumber(row?.close_price, row?.["close-price"], row?.mark_price, row?.["mark-price"], avg);
+    if (!Number.isFinite(avg) || !Number.isFinite(close)) return sum;
+    const multiplier = strategyRowIsOption(row) ? Math.max(1, asNumber(row?.multiplier, 100)) : 1;
+    const qty = strategyRowIsEquity(row) ? Math.max(0, strategyRowAbsQuantity(row)) : Math.max(0, asNumber(row?.contracts, 0));
+    if (direction === "SHORT") return sum + ((avg - close) * qty * multiplier);
+    if (direction === "LONG") return sum + ((close - avg) * qty * multiplier);
+    return sum;
+  }, 0);
+}
+
+function buildStrategyLegDetails(rows = []) {
+  return rows.map((row) => ({
+    symbol: String(row?.symbol || row?.view?.contract_symbol || "").trim(),
+    contract_symbol: String(row?.view?.contract_symbol || row?.symbol || "").trim(),
+    quantity: asNumber(row?.quantity, 0),
+    quantity_direction: String(row?.quantity_direction || row?.view?.quantity_direction || "").toUpperCase() || null,
+    option_type: String(row?.option_type || "").toUpperCase() || null,
+    strike: Number.isFinite(asNumber(row?.strike, NaN)) ? Number(asNumber(row?.strike, NaN).toFixed(3)) : null,
+    expiration_date: row?.view?.expiration_date || row?.expiration_cycle || null,
+    dte: Number.isFinite(asNumber(row?.dte, NaN)) ? Math.max(0, Math.floor(asNumber(row?.dte, NaN))) : null,
+    delta: Number(asNumber(row?.delta, 0).toFixed(4)),
+    theta: Number(asNumber(row?.theta, 0).toFixed(4)),
+    gamma: Number(asNumber(row?.gamma, 0).toFixed(6)),
+    premium_collected_usd: Number(asNumber(row?.premium_collected_usd, 0).toFixed(2)),
+  }));
+}
+
+function classifyManagementTier(state) {
+  const normalized = String(state || "").toUpperCase();
+  if (normalized === "RED_ADJUST") return "RED";
+  if (normalized === "AMBER_MONITOR") return "YELLOW";
+  if (normalized === "NO_DATA") return "NO_DATA";
+  return "GREEN";
+}
+
+function computeStrategyManagement(strategy, rows = [], aggregate = {}) {
+  const normalized = String(strategy || "").toLowerCase();
+  const optionRows = rows.filter((row) => strategyRowIsOption(row));
+  const shortPuts = optionRows.filter((row) => String(row?.quantity_direction || "").toUpperCase() === "SHORT" && String(row?.option_type || "").toUpperCase() === "PUT");
+  const shortCalls = optionRows.filter((row) => String(row?.quantity_direction || "").toUpperCase() === "SHORT" && String(row?.option_type || "").toUpperCase() === "CALL");
+  const longCalls = optionRows.filter((row) => String(row?.quantity_direction || "").toUpperCase() === "LONG" && String(row?.option_type || "").toUpperCase() === "CALL");
+  const dte = Math.max(0, asNumber(aggregate?.dte, 9999));
+  const touch = clamp(asNumber(aggregate?.touch_probability, 0), 0, 1);
+  const shortDelta = Math.abs(asNumber(aggregate?.short_strike_abs_delta_max, 0));
+  const gammaAbs = Math.abs(asNumber(aggregate?.gamma, 0));
+  const gammaPressure = gammaAbs / Math.max(dte, 1);
+  const underlying = firstFiniteNumber(aggregate?.live_underlying_price, ...rows.map((row) => row?.live_underlying_price));
+  const credit = asNumber(aggregate?.premium_collected_usd, 0);
+  const currentClose = sumCurrentCloseValueUsd(rows);
+  const currentPnl = sumCurrentPnlUsd(rows);
+  const premiumExpansionPct = credit > 0 ? Number(((currentClose - credit) / Math.max(credit, 1e-9)).toFixed(4)) : null;
+  const vixChange = Math.abs(asNumber(aggregate?.ivx5d_ch_pct, 0));
+  const shortPutStrike = shortPuts.map((row) => asNumber(row?.strike, NaN)).filter((v) => Number.isFinite(v)).sort((a, b) => b - a)[0] ?? null;
+  const shortCallStrike = shortCalls.map((row) => asNumber(row?.strike, NaN)).filter((v) => Number.isFinite(v)).sort((a, b) => a - b)[0] ?? null;
+  const longCallStrike = longCalls
+    .map((row) => asNumber(row?.strike, NaN))
+    .filter((v) => Number.isFinite(v) && (!Number.isFinite(shortCallStrike) || v > shortCallStrike))
+    .sort((a, b) => a - b)[0] ?? null;
+  const putDistancePct = Number.isFinite(underlying) && Number.isFinite(shortPutStrike) ? ((underlying - shortPutStrike) / Math.max(underlying, 1e-9)) : null;
+  const callDistancePct = Number.isFinite(underlying) && Number.isFinite(shortCallStrike) ? ((shortCallStrike - underlying) / Math.max(underlying, 1e-9)) : null;
+  const minShortDistancePct = [putDistancePct, callDistancePct].filter((v) => Number.isFinite(v)).sort((a, b) => a - b)[0] ?? null;
+  const callSpreadWidth = Number.isFinite(shortCallStrike) && Number.isFinite(longCallStrike) ? Math.max(0, longCallStrike - shortCallStrike) : null;
+  const creditPerShare = credit > 0 && optionRows.length ? credit / (100 * Math.max(1, shortCalls.reduce((sum, row) => sum + Math.max(0, asNumber(row?.contracts, 0)), 0) || shortPuts.reduce((sum, row) => sum + Math.max(0, asNumber(row?.contracts, 0)), 0) || 1)) : 0;
+  const lowerBreakEven = Number.isFinite(shortPutStrike) ? shortPutStrike - creditPerShare : null;
+  const upperBreakEven = normalized === "jade_lizard" && Number.isFinite(callSpreadWidth) && callSpreadWidth > creditPerShare
+    ? shortCallStrike + (callSpreadWidth - creditPerShare)
+    : null;
+  const minBedistancePct = Number.isFinite(underlying)
+    ? [lowerBreakEven, upperBreakEven]
+      .filter((v) => Number.isFinite(v))
+      .map((be) => Math.abs((be - underlying) / Math.max(underlying, 1e-9)))
+      .sort((a, b) => a - b)[0] ?? null
+    : null;
+  const noGreeksData = optionRows.length > 0 &&
+    optionRows.every((row) => {
+      const delta = Math.abs(asNumber(row?.delta, 0));
+      const theta = Math.abs(asNumber(row?.theta, 0));
+      const gamma = Math.abs(asNumber(row?.gamma, 0));
+      const touchValue = Math.abs(asNumber(row?.touch_probability, 0));
+      return delta === 0 && theta === 0 && gamma === 0 && touchValue === 0;
+    });
+  if (noGreeksData) {
+    return {
+      management_state: "NO_DATA",
+      management_tier: "NO_DATA",
+      action_urgency: "NONE",
+      status_reason: "No live greeks or risk metrics available for this strategy.",
+      next_action: "Wait for live option data before making a management decision.",
+      green_recovery: "State clears automatically once live greeks and pricing resume.",
+      why_not_red: "No-data state suppresses false alerts until the strategy can be evaluated.",
+      premium_expansion_pct: premiumExpansionPct,
+      current_close_value_usd: Number(currentClose.toFixed(2)),
+      current_pnl_usd: Number(currentPnl.toFixed(2)),
+    };
+  }
+
+  if (normalized === "jade_lizard") {
+    const upsideCapped = Number.isFinite(callSpreadWidth) && callSpreadWidth > 0;
+    const upsideOffset = upsideCapped && credit >= (callSpreadWidth * 100);
+    if ((minBedistancePct !== null && minBedistancePct <= 0.03) || (dte <= 7 && touch >= 0.45) || (premiumExpansionPct !== null && premiumExpansionPct >= 0.25 && vixChange <= 0.10)) {
+      return {
+        management_state: "RED_ADJUST",
+        management_tier: "RED",
+        action_urgency: "NOW",
+        status_reason: "Downside or call-side pressure is now strong enough that the Jade Lizard thesis is breaking.",
+        next_action: "Roll or reduce the tested side now to restore room or close the package.",
+        green_recovery: "Green again if short-side distance improves above 8% and premium expansion contracts below 12%.",
+        why_not_red: "",
+        premium_expansion_pct: premiumExpansionPct,
+        current_close_value_usd: Number(currentClose.toFixed(2)),
+        current_pnl_usd: Number(currentPnl.toFixed(2)),
+      };
+    }
+    if ((minShortDistancePct !== null && minShortDistancePct <= 0.08) || dte <= 21 || touch >= 0.40 || (premiumExpansionPct !== null && premiumExpansionPct >= 0.18 && vixChange <= 0.10)) {
+      return {
+        management_state: "AMBER_MONITOR",
+        management_tier: "YELLOW",
+        action_urgency: "SOON",
+        status_reason: upsideOffset
+          ? "Short side is warming up, but the call spread credit still offsets upside risk. Thesis remains intact."
+          : "One side is tightening, but the Jade Lizard still has room and does not require immediate action.",
+        next_action: "Monitor the tested side and prepare a roll only if delta or strike pressure rises further.",
+        green_recovery: "Green again if short-side distance improves above 8% and touch falls back below 40%.",
+        why_not_red: upsideOffset
+          ? "Not red because upside risk is capped by the long call and the current move remains inside the planned thesis."
+          : "Not red because the structure is still behaving like a manageable neutral-bullish income trade.",
+        premium_expansion_pct: premiumExpansionPct,
+        current_close_value_usd: Number(currentClose.toFixed(2)),
+        current_pnl_usd: Number(currentPnl.toFixed(2)),
+      };
+    }
+    return {
+      management_state: "GREEN_ON_PLAN",
+      management_tier: "GREEN",
+      action_urgency: "NONE",
+      status_reason: upsideOffset
+        ? "Jade Lizard remains on script: downside is contained and upside is effectively capped by collected credit."
+        : "Jade Lizard remains balanced with adequate room on both sides.",
+      next_action: "Hold the structure and continue harvesting theta unless the tested side tightens materially.",
+      green_recovery: "Already green.",
+      why_not_red: "Not red because upside is capped and current movement remains inside the expected range.",
+      premium_expansion_pct: premiumExpansionPct,
+      current_close_value_usd: Number(currentClose.toFixed(2)),
+      current_pnl_usd: Number(currentPnl.toFixed(2)),
+    };
+  }
+
+  if (normalized === "earnings_iv_crush") {
+    if ((dte <= 3 && shortDelta >= 0.45) || (minShortDistancePct !== null && minShortDistancePct <= 0.03)) {
+      return {
+        management_state: "RED_ADJUST",
+        management_tier: "RED",
+        action_urgency: "NOW",
+        status_reason: "The front-end short premium is no longer decaying cleanly and the earnings thesis is being challenged.",
+        next_action: "Close or roll the short front leg now to avoid assignment or upside acceleration.",
+        green_recovery: "Green again after the tested front leg is rolled, closed, or price moves back inside the acceptable earnings range.",
+        why_not_red: "",
+        premium_expansion_pct: premiumExpansionPct,
+        current_close_value_usd: Number(currentClose.toFixed(2)),
+        current_pnl_usd: Number(currentPnl.toFixed(2)),
+      };
+    }
+    if (dte <= 7 || shortDelta >= 0.30 || touch >= 0.35 || (premiumExpansionPct !== null && premiumExpansionPct >= 0.18 && vixChange <= 0.10)) {
+      return {
+        management_state: "AMBER_MONITOR",
+        management_tier: "YELLOW",
+        action_urgency: "SOON",
+        status_reason: "The position is still aligned with the earnings premium decay thesis, but the front-end short leg is getting closer to a management decision.",
+        next_action: "Monitor through the event window and prepare to close or roll the short front leg if upside acceleration continues.",
+        green_recovery: "Green again if the front-week premium contracts cleanly or the short strike regains room after the event.",
+        why_not_red: "Not red because this trade is intentionally designed to harvest front-end IV crush, and risk is not yet beyond the planned range.",
+        premium_expansion_pct: premiumExpansionPct,
+        current_close_value_usd: Number(currentClose.toFixed(2)),
+        current_pnl_usd: Number(currentPnl.toFixed(2)),
+      };
+    }
+    return {
+      management_state: "GREEN_ON_PLAN",
+      management_tier: "GREEN",
+      action_urgency: "NONE",
+      status_reason: "Front-end premium harvest remains on script and the longer-dated support leg still anchors the thesis.",
+      next_action: "Let theta and IV contraction work; reassess only if price accelerates into the short strike.",
+      green_recovery: "Already green.",
+      why_not_red: "Not red because the short front-end premium is decaying as intended and the thesis remains intact.",
+      premium_expansion_pct: premiumExpansionPct,
+      current_close_value_usd: Number(currentClose.toFixed(2)),
+      current_pnl_usd: Number(currentPnl.toFixed(2)),
+    };
+  }
+
+  return {
+    management_state: "GREEN_ON_PLAN",
+    management_tier: "GREEN",
+    action_urgency: "NONE",
+    status_reason: "Strategy remains within its expected operating range.",
+    next_action: "No immediate action required.",
+    green_recovery: "Already green.",
+    why_not_red: "Not red because the combined strategy still has room and no immediate breach signal.",
+    premium_expansion_pct: premiumExpansionPct,
+    current_close_value_usd: Number(currentClose.toFixed(2)),
+    current_pnl_usd: Number(currentPnl.toFixed(2)),
+  };
 }
 
 function inferSingleLegStrategyFromRow(row = {}) {
@@ -2012,6 +2326,8 @@ function aggregateStrategyRow(symbol, group, sequence = 0) {
     ...rows.map((row) => row?.market_price),
     ...rows.map((row) => row?.mark_price)
   );
+  const currentCloseValueUsd = sumCurrentCloseValueUsd(rows);
+  const currentPnlUsd = sumCurrentPnlUsd(rows);
   const coveredCapitalAtWork = strategy === "covered_call"
     ? Number(
       rows
@@ -2026,6 +2342,19 @@ function aggregateStrategyRow(symbol, group, sequence = 0) {
     : null;
   const items = dedupeGroupItemsForPosition(rows, positionKey);
   const strikeLabel = buildStrategyLabel(strategy, rows, coveredShares);
+  const strategyLabel = strategyDisplayLabel(strategy);
+  const thesisLabel = strategyThesisLabel(strategy);
+  const riskDefined = strategyIsRiskDefined(strategy, rows);
+  const management = computeStrategyManagement(strategy, rows, {
+    dte,
+    touch_probability: touch,
+    short_strike_abs_delta_max: shortDelta,
+    gamma,
+    premium_collected_usd: premiumCollectedUsd,
+    live_underlying_price: liveUnderlyingPrice,
+    ivx5d_ch_pct: firstFiniteNumber(...rows.map((row) => row?.ivx5d_ch_pct)),
+  });
+  const strategyLegs = buildStrategyLegDetails(rows);
   const template = rows[0];
   const contractSymbol = strategy === "covered_call"
     ? `${Math.round(coveredShares)} shares + short call`
@@ -2039,6 +2368,8 @@ function aggregateStrategyRow(symbol, group, sequence = 0) {
     strategy_group_id: positionKey,
     structure: strategy,
     strategy_type: strategy,
+    strategy_label: strategyLabel,
+    thesis_label: thesisLabel,
     strategy_strike_label: strikeLabel,
     dte,
     days_to_earnings: Number.isFinite(daysToEarnings) ? Number(daysToEarnings.toFixed(2)) : null,
@@ -2052,6 +2383,18 @@ function aggregateStrategyRow(symbol, group, sequence = 0) {
     gamma_exposure: Number(gamma.toFixed(6)),
     bpr_usd: Number(bpr.toFixed(2)),
     premium_collected_usd: Number(premiumCollectedUsd.toFixed(2)),
+    current_close_value_usd: Number(currentCloseValueUsd.toFixed(2)),
+    current_pnl_usd: Number(currentPnlUsd.toFixed(2)),
+    risk_defined: riskDefined,
+    management_state: management.management_state,
+    management_tier: management.management_tier,
+    action_urgency: management.action_urgency,
+    status_reason: management.status_reason,
+    next_action: management.next_action,
+    green_recovery: management.green_recovery,
+    why_not_red: management.why_not_red,
+    premium_expansion_pct: management.premium_expansion_pct,
+    strategy_legs: strategyLegs,
     contract_symbol: contractSymbol,
     items,
   };
@@ -2080,6 +2423,8 @@ function aggregateStrategyRow(symbol, group, sequence = 0) {
     has_earnings_before_expiry: rows.some((row) => Boolean(row?.has_earnings_before_expiry)),
     is_earnings_intentional: rows.some((row) => Boolean(row?.is_earnings_intentional)),
     premium_collected_usd: Number(premiumCollectedUsd.toFixed(2)),
+    current_close_value_usd: Number(currentCloseValueUsd.toFixed(2)),
+    current_pnl_usd: Number(currentPnlUsd.toFixed(2)),
     covered_share_quantity: strategy === "covered_call" ? Math.round(coveredShares) : 0,
     covered_capital_at_work: strategy === "covered_call" ? coveredCapitalAtWork : null,
     short_put_contracts: Number(shortPutContracts.toFixed(4)),
@@ -2089,6 +2434,18 @@ function aggregateStrategyRow(symbol, group, sequence = 0) {
     items,
     close_winner_signal: null,
     capital_efficiency: null,
+    strategy_label: strategyLabel,
+    thesis_label: thesisLabel,
+    risk_defined: riskDefined,
+    management_state: management.management_state,
+    management_tier: management.management_tier,
+    action_urgency: management.action_urgency,
+    status_reason: management.status_reason,
+    next_action: management.next_action,
+    green_recovery: management.green_recovery,
+    why_not_red: management.why_not_red,
+    premium_expansion_pct: management.premium_expansion_pct,
+    strategy_legs: strategyLegs,
     strategy_strike_label: strikeLabel,
     view,
   };
@@ -2132,8 +2489,11 @@ function buildStrategyGroupsForSymbol(symbol, rows = []) {
 
   const groups = [];
   const optionRemainder = [];
+  const rowDirection = (row) => String(row?.quantity_direction || "").toUpperCase();
+  const rowOptionType = (row) => String(row?.option_type || "").toUpperCase();
+  const rowDte = (row) => asNumber(row?.dte, 9999);
   const shortCalls = optionRows
-    .filter((row) => String(row?.quantity_direction || "").toUpperCase() === "SHORT" && String(row?.option_type || "").toUpperCase() === "CALL")
+    .filter((row) => rowDirection(row) === "SHORT" && rowOptionType(row) === "CALL")
     .sort((a, b) => {
       const dteDiff = asNumber(a?.dte, 9999) - asNumber(b?.dte, 9999);
       if (dteDiff !== 0) return dteDiff;
@@ -2172,6 +2532,85 @@ function buildStrategyGroupsForSymbol(symbol, rows = []) {
     optionRemainder.push(row);
   }
 
+  const earliestOptionExpiry = (list = []) => {
+    const expiries = list
+      .map((row) => normalizeExpirationCycle(row?.expiration_cycle || row?.view?.expiration_date || "UNKNOWN"))
+      .filter((value) => value !== "UNKNOWN")
+      .sort((a, b) => a.localeCompare(b));
+    return expiries[0] || null;
+  };
+
+  const optionPoolIsSingleJadeLizard = (() => {
+    const shortPuts = optionRemainder.filter((row) => rowDirection(row) === "SHORT" && rowOptionType(row) === "PUT");
+    const shortCallsRem = optionRemainder.filter((row) => rowDirection(row) === "SHORT" && rowOptionType(row) === "CALL");
+    const longCalls = optionRemainder.filter((row) => rowDirection(row) === "LONG" && rowOptionType(row) === "CALL");
+    const longPuts = optionRemainder.filter((row) => rowDirection(row) === "LONG" && rowOptionType(row) === "PUT");
+    return optionRemainder.length === 3 &&
+      shortPuts.length === 1 &&
+      shortCallsRem.length === 1 &&
+      longCalls.length === 1 &&
+      longPuts.length === 0 &&
+      asNumber(longCalls[0]?.strike, NaN) > asNumber(shortCallsRem[0]?.strike, NaN);
+  })();
+  if (optionPoolIsSingleJadeLizard) {
+    groups.push({
+      strategy: "jade_lizard",
+      expiration_cycle: earliestOptionExpiry(optionRemainder) || "UNKNOWN",
+      rows: [...optionRemainder],
+    });
+    for (const lot of longEquityLots) {
+      const remainingShares = Math.max(0, asNumber(lot?.remainingShares, 0));
+      if (remainingShares <= 0) continue;
+      const leftover = cloneRowForShareQuantity(lot?.row, remainingShares);
+      if (!leftover) continue;
+      groups.push({
+        strategy: "long_stock",
+        expiration_cycle: "STOCK",
+        rows: [leftover],
+      });
+    }
+    return groups;
+  }
+
+  const allLaterExpirySupportive = (() => {
+    if (!optionRemainder.length) return null;
+    const shortestDte = Math.min(...optionRemainder.map((row) => rowDte(row)));
+    const earliestRows = optionRemainder.filter((row) => rowDte(row) === shortestDte);
+    const laterRows = optionRemainder.filter((row) => rowDte(row) > shortestDte);
+    const earliestShortCalls = earliestRows.filter((row) => rowDirection(row) === "SHORT" && rowOptionType(row) === "CALL");
+    if (earliestShortCalls.length !== 1 || !laterRows.length) return null;
+    if (shortestDte > 10) return null;
+    const supportiveLaterRows = laterRows.every((row) => {
+      if (!strategyRowIsOption(row)) return false;
+      if (rowDirection(row) === "LONG") return true;
+      if (rowDirection(row) === "SHORT" && rowOptionType(row) === "PUT") return true;
+      return false;
+    });
+    if (!supportiveLaterRows) return null;
+    const maxLaterDte = Math.max(...laterRows.map((row) => rowDte(row)));
+    if ((maxLaterDte - shortestDte) < 7) return null;
+    return {
+      strategy: "earnings_iv_crush",
+      expiration_cycle: normalizeExpirationCycle(earliestRows[0]?.expiration_cycle || earliestRows[0]?.view?.expiration_date || "UNKNOWN"),
+      rows: [...earliestRows, ...laterRows],
+    };
+  })();
+  if (allLaterExpirySupportive) {
+    groups.push(allLaterExpirySupportive);
+    for (const lot of longEquityLots) {
+      const remainingShares = Math.max(0, asNumber(lot?.remainingShares, 0));
+      if (remainingShares <= 0) continue;
+      const leftover = cloneRowForShareQuantity(lot?.row, remainingShares);
+      if (!leftover) continue;
+      groups.push({
+        strategy: "long_stock",
+        expiration_cycle: "STOCK",
+        rows: [leftover],
+      });
+    }
+    return groups;
+  }
+
   const byExpiry = new Map();
   for (const row of optionRemainder) {
     const key = normalizeExpirationCycle(row?.expiration_cycle || row?.view?.expiration_date || "UNKNOWN");
@@ -2184,6 +2623,18 @@ function buildStrategyGroupsForSymbol(symbol, rows = []) {
     const shortCallsRem = expiryRows.filter((row) => String(row?.quantity_direction || "").toUpperCase() === "SHORT" && String(row?.option_type || "").toUpperCase() === "CALL");
     const longPuts = expiryRows.filter((row) => String(row?.quantity_direction || "").toUpperCase() === "LONG" && String(row?.option_type || "").toUpperCase() === "PUT");
     const longCalls = expiryRows.filter((row) => String(row?.quantity_direction || "").toUpperCase() === "LONG" && String(row?.option_type || "").toUpperCase() === "CALL");
+
+    const hasSingleJadeLizardPackage =
+      shortPuts.length === 1 &&
+      shortCallsRem.length === 1 &&
+      longCalls.length === 1 &&
+      longPuts.length === 0 &&
+      expiryRows.length === 3 &&
+      asNumber(longCalls[0]?.strike, NaN) > asNumber(shortCallsRem[0]?.strike, NaN);
+    if (hasSingleJadeLizardPackage) {
+      groups.push({ strategy: "jade_lizard", expiration_cycle: expiryKey, rows: [...expiryRows] });
+      continue;
+    }
 
     const hasSingleCondorPackage =
       shortPuts.length === 1 &&
@@ -2246,7 +2697,49 @@ function buildStrategyGroupsForSymbol(symbol, rows = []) {
     });
   }
 
-  return groups;
+  const consolidated = [];
+  const usedGroupIndexes = new Set();
+  for (let idx = 0; idx < groups.length; idx += 1) {
+    if (usedGroupIndexes.has(idx)) continue;
+    const group = groups[idx];
+    const strategy = String(group?.strategy || "").toLowerCase();
+    if (strategy === "short_strangle") {
+      const shortRows = Array.isArray(group?.rows) ? group.rows : [];
+      const shortCallRow = shortRows.find((row) => rowDirection(row) === "SHORT" && rowOptionType(row) === "CALL");
+      const shortPutRow = shortRows.find((row) => rowDirection(row) === "SHORT" && rowOptionType(row) === "PUT");
+      const expirationCycle = normalizeExpirationCycle(group?.expiration_cycle || shortCallRow?.expiration_cycle || shortCallRow?.view?.expiration_date || "UNKNOWN");
+      const shortCallStrike = asNumber(shortCallRow?.strike, NaN);
+      for (let j = idx + 1; j < groups.length; j += 1) {
+        if (usedGroupIndexes.has(j)) continue;
+        const candidate = groups[j];
+        const candidateStrategy = String(candidate?.strategy || "").toLowerCase();
+        if (candidateStrategy !== "long_call") continue;
+        const candidateRows = Array.isArray(candidate?.rows) ? candidate.rows : [];
+        if (candidateRows.length !== 1) continue;
+        const longCallRow = candidateRows[0];
+        const candidateExpiry = normalizeExpirationCycle(candidate?.expiration_cycle || longCallRow?.expiration_cycle || longCallRow?.view?.expiration_date || "UNKNOWN");
+        const longCallStrike = asNumber(longCallRow?.strike, NaN);
+        if (candidateExpiry !== expirationCycle) continue;
+        if (!Number.isFinite(shortCallStrike) || !Number.isFinite(longCallStrike) || longCallStrike <= shortCallStrike) continue;
+        if (!shortPutRow || !shortCallRow) continue;
+        consolidated.push({
+          strategy: "jade_lizard",
+          expiration_cycle: expirationCycle,
+          rows: [...shortRows, ...candidateRows],
+        });
+        usedGroupIndexes.add(idx);
+        usedGroupIndexes.add(j);
+        break;
+      }
+    }
+  }
+
+  groups.forEach((group, idx) => {
+    if (usedGroupIndexes.has(idx)) return;
+    consolidated.push(group);
+  });
+
+  return consolidated;
 }
 
 function buildStrategyMappedRows(mappedRows = []) {

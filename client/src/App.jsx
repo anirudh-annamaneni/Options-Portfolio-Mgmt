@@ -314,6 +314,8 @@ function optionPositionLabel(position = {}) {
   const structure = String(position?.structure || "").toLowerCase();
   const structureMap = {
     covered_call: "COVERED CALL",
+    jade_lizard: "JADE LIZARD",
+    earnings_iv_crush: "EARNINGS IV CRUSH",
     short_put: "SHORT PUT",
     short_call: "SHORT CALL",
     long_put: "LONG PUT",
@@ -346,6 +348,8 @@ function isOptionPosition(position = {}) {
     structure.includes("spread") ||
     structure.includes("put") ||
     structure.includes("call") ||
+    structure.includes("lizard") ||
+    structure.includes("crush") ||
     structure === "option"
   ) {
     return true;
@@ -360,6 +364,27 @@ function earningsIndicatorLabel(position = {}) {
   const days = toFinite(position.days_to_earnings);
   if (days === null) return "Earnings";
   return `Earnings ${Math.max(0, Math.round(days))}D`;
+}
+
+function tierFromManagementState(state) {
+  const normalized = String(state || "").toUpperCase();
+  if (normalized === "RED_ADJUST") return "RED";
+  if (normalized === "AMBER_MONITOR") return "YELLOW";
+  if (normalized === "NO_DATA") return "GREY";
+  if (normalized === "GREEN_ON_PLAN") return "GREEN";
+  return null;
+}
+
+function managementBadgeLabel(position = {}, fallbackTier = "GREEN") {
+  const normalized = String(position?.management_state || "").toUpperCase();
+  if (normalized === "RED_ADJUST") return "Adjust";
+  if (normalized === "AMBER_MONITOR") return "Monitor";
+  if (normalized === "NO_DATA") return "No data available";
+  if (normalized === "GREEN_ON_PLAN") return "On plan";
+  if (fallbackTier === "RED") return "Adjust";
+  if (fallbackTier === "YELLOW") return "Monitor";
+  if (fallbackTier === "GREY") return "No data available";
+  return "On plan";
 }
 
 function toExpiryKey(value) {
@@ -1395,8 +1420,9 @@ export default function App() {
         const coverageMin = toFinite(position?.expected_move_coverage_min);
         const closeWinnerStatus = String(position?.close_winner_signal?.status || "NONE").toUpperCase();
         const premiumCollectedUsd = toFinite(position?.premium_collected_usd ?? ticker?.premium_collected_usd);
-        const rawTier = tierFromPositionItems(position?.items, ticker?.status);
-        const tier = enforceActionableTier(rawTier, position, { hasEarningsSoon });
+        const explicitManagementTier = tierFromManagementState(position?.management_state);
+        const rawTier = explicitManagementTier || tierFromPositionItems(position?.items, ticker?.status);
+        const tier = explicitManagementTier || enforceActionableTier(rawTier, position, { hasEarningsSoon });
         const positionGroup = String(
           ticker?.universe_group
           || ticker?.group
@@ -1425,13 +1451,20 @@ export default function App() {
           closeWinnerStatus,
           premiumCollectedUsd,
           positionGroup,
+          strategyLabel: String(position?.strategy_label || optionPositionLabel(position)).trim(),
+          thesisLabel: String(position?.thesis_label || "").trim(),
+          managementBadge: managementBadgeLabel(position, tier),
+          statusReason: String(position?.status_reason || "").trim(),
+          nextAction: String(position?.next_action || "").trim(),
+          greenRecovery: String(position?.green_recovery || "").trim(),
+          whyNotRed: String(position?.why_not_red || "").trim(),
         });
       }
     }
     const totalBpr = baseRows.reduce((sum, row) => sum + Math.max(0, row.positionBpr ?? 0), 0);
     const totalTheta = baseRows.reduce((sum, row) => sum + Math.max(0, row.thetaExposure ?? 0), 0);
     const totalAbsDelta = baseRows.reduce((sum, row) => sum + Math.max(0, row.deltaExposureAbs ?? 0), 0);
-    const tierRank = { RED: 0, YELLOW: 1, GREEN: 2 };
+    const tierRank = { RED: 0, YELLOW: 1, GREY: 2, GREEN: 3 };
     return baseRows
       .map((row) => {
         const bprShare = totalBpr > 0 && row.positionBpr !== null ? row.positionBpr / totalBpr : null;
@@ -1683,7 +1716,13 @@ export default function App() {
         <summary>
           <div className="capital-efficiency-row-main">
             <strong>{row.displaySymbol || row.symbol}</strong>
-            <span className="metric-helper">{formatStrategyLabel(row.strategyType)} • {dteValue === null ? "DTE N/A" : `${Math.round(dteValue)} DTE`}</span>
+            <span className="metric-helper">
+              {[
+                row.strategyLabel || formatStrategyLabel(row.strategyType),
+                row.thesisLabel || null,
+                dteValue === null ? "DTE N/A" : `${Math.round(dteValue)} DTE`,
+              ].filter(Boolean).join(" • ")}
+            </span>
           </div>
           <div className="capital-efficiency-row-metrics">
             <span title={thetaTooltip}>Theta/day {fmtSigned(row?.thetaPerDay, 1)}</span>
@@ -1710,6 +1749,7 @@ export default function App() {
             {(Array.isArray(row?.explainDrivers) && row.explainDrivers.length ? row.explainDrivers.slice(0, 2) : [row?.explain]).filter(Boolean).map((line) => (
               <p key={`${row.position_key}-${line}`} className="metric-helper">• {line}</p>
             ))}
+            {row?.statusReason ? <p className="metric-helper">• Thesis: {row.statusReason}</p> : null}
           </div>
           <div className="capital-efficiency-mini-bars">
             <div className="capital-efficiency-mini-bar">
@@ -1991,7 +2031,7 @@ export default function App() {
   const idleWindowLabel =
     idleWindow?.start && idleWindow?.end && idleWindow?.timezone
       ? `${idleWindow.start}-${idleWindow.end} ${idleWindow.timezone}`
-      : "06:00-21:00 America/Chicago";
+      : "05:00-22:00 America/Chicago";
   const dataStateText = demoMode
     ? "DEMO mode active — deterministic sample data."
     : isIdleFetch
@@ -3130,7 +3170,8 @@ export default function App() {
                       {filteredPositionCards.map((card) => {
                         const { ticker, position: p, tier, bprShare, thetaShare } = card;
                         const dte = Number(p.dte || 999);
-                        const strategyLabel = optionPositionLabel(p);
+                        const strategyLabel = card.strategyLabel || optionPositionLabel(p);
+                        const thesisLabel = card.thesisLabel;
                         const strategyStrikeLabel = String(p?.strategy_strike_label || "").trim();
                         const positionBprRaw = toFinite(p.bpr_usd);
                         const tickerBprRaw = toFinite(ticker.ticker_bpr_usd);
@@ -3167,12 +3208,16 @@ export default function App() {
                           null;
                         const issueBullets = (actionBundle?.issues?.length
                           ? actionBundle.issues
-                          : premiumExpansionIssue
+                          : card.statusReason
+                            ? [card.statusReason]
+                            : premiumExpansionIssue
                             ? [premiumExpansionIssue]
                             : []);
                         const nextBullets = (actionBundle?.nextSteps?.length
                           ? actionBundle.nextSteps
-                          : premiumExpansionNext
+                          : card.nextAction
+                            ? [card.nextAction]
+                            : premiumExpansionNext
                             ? [premiumExpansionNext]
                             : []);
                         const topIssue = issueBullets[0] || "";
@@ -3193,6 +3238,7 @@ export default function App() {
                         const deltaExposure = toFinite(p.delta_exposure ?? p.delta);
                         const thetaExposure = toFinite(p.theta_exposure ?? p.theta);
                         const gammaExposure = toFinite(p.gamma_exposure ?? p.gamma);
+                        const legDetails = Array.isArray(p?.strategy_legs) ? p.strategy_legs : [];
 
                         return (
                           <li key={rowKey} className={`open-position-row positions-tier-${tier.toLowerCase()}`}>
@@ -3203,6 +3249,7 @@ export default function App() {
                                 <span className="metric-helper">
                                   {[
                                     strategyLabel,
+                                    thesisLabel || null,
                                     strategyStrikeLabel || null,
                                     dteBadge,
                                     premiumCollectedUsd === null ? null : `Premium ${fmtUsd(premiumCollectedUsd)}`,
@@ -3219,6 +3266,7 @@ export default function App() {
                                 {premiumExpansionTriggered ? (
                                   <span className="snapshot-close-winner-chip suggest_close">Premium expansion</span>
                                 ) : null}
+                                <span className={`position-badge status-${tier.toLowerCase()}`}>{card.managementBadge}</span>
                                 {canReview ? (
                                   <button
                                     type="button"
@@ -3234,6 +3282,13 @@ export default function App() {
 
                             {canReview && isExpanded ? (
                               <div className="open-position-review-panel">
+                                <div className="open-position-top-actions">
+                                  {topIssue ? <p><strong>Status reason:</strong> {topIssue}</p> : null}
+                                  {topNextStep ? <p><strong>Next action:</strong> {topNextStep}</p> : null}
+                                  {card.whyNotRed ? <p><strong>Why this is not red:</strong> {card.whyNotRed}</p> : null}
+                                  {card.greenRecovery ? <p><strong>What returns it to green:</strong> {card.greenRecovery}</p> : null}
+                                </div>
+
                                 <div className="open-position-inline-metrics">
                                   <span>Δ {shortDelta.toFixed(2)}</span>
                                   <span>Touch {fmtPct(touch)}</span>
@@ -3250,13 +3305,6 @@ export default function App() {
                                   </div>
                                 ) : null}
 
-                                {topIssue ? (
-                                  <div className="open-position-top-actions">
-                                    <p><strong>Top issue:</strong> {topIssue}</p>
-                                    {topNextStep ? <p><strong>Next:</strong> {topNextStep}</p> : null}
-                                  </div>
-                                ) : null}
-
                                 <div className="risk-snapshot-grid">
                                   <span>Position Δ: {deltaExposure === null ? "N/A" : fmtSigned(deltaExposure, 1)}</span>
                                   <span>Theta/day: {thetaExposure === null ? "N/A" : fmtSigned(thetaExposure, 1)}</span>
@@ -3265,6 +3313,24 @@ export default function App() {
                                   <span>DTE: {Number.isFinite(dte) ? dte : "N/A"}</span>
                                   {contractLabel ? <span>Contract: {contractLabel}</span> : null}
                                 </div>
+                                {legDetails.length ? (
+                                  <div className="position-actions-block">
+                                    <p className="metric-helper"><strong>Leg details</strong></p>
+                                    <ul className="risk-checklist-bullets">
+                                      {legDetails.map((leg, idx) => (
+                                        <li key={`${rowKey}-leg-${idx}`}>
+                                          {[
+                                            String(leg?.quantity_direction || "").toUpperCase(),
+                                            leg?.contract_symbol || leg?.symbol || "",
+                                            toFinite(leg?.dte) === null ? null : `${Math.round(toFinite(leg.dte))} DTE`,
+                                            `Δ ${fmtSigned(leg?.delta, 2)}`,
+                                            `Θ ${fmtSigned(leg?.theta, 2)}`,
+                                          ].filter(Boolean).join(" • ")}
+                                        </li>
+                                      ))}
+                                    </ul>
+                                  </div>
+                                ) : null}
                                 {issueBullets.length ? (
                                   <div className="position-actions-block">
                                     <p className="metric-helper"><strong>Actions</strong></p>

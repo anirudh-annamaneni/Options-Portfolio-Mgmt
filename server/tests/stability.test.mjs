@@ -67,6 +67,20 @@ function sanitize(report) {
         delete position.items;
         delete position.close_winner_signal;
         delete position.capital_efficiency;
+        delete position.strategy_label;
+        delete position.thesis_label;
+        delete position.current_close_value_usd;
+        delete position.current_pnl_usd;
+        delete position.risk_defined;
+        delete position.management_state;
+        delete position.management_tier;
+        delete position.action_urgency;
+        delete position.status_reason;
+        delete position.next_action;
+        delete position.green_recovery;
+        delete position.why_not_red;
+        delete position.premium_expansion_pct;
+        delete position.strategy_legs;
       });
     });
   }

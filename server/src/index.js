@@ -90,8 +90,8 @@ const PREMIUM_EXPANSION_ALERT_COOLDOWN_MS = Math.max(
 );
 const APP_IDLE_MODE_ENABLED = toBoolean(process.env.APP_IDLE_MODE_ENABLED, true);
 const APP_ACTIVE_TIMEZONE = String(process.env.APP_ACTIVE_TIMEZONE || "America/Chicago").trim() || "America/Chicago";
-const APP_ACTIVE_START_HOUR = Math.min(23, Math.max(0, Number(process.env.APP_ACTIVE_START_HOUR || 6)));
-const APP_ACTIVE_END_HOUR = Math.min(24, Math.max(1, Number(process.env.APP_ACTIVE_END_HOUR || 21)));
+const APP_ACTIVE_START_HOUR = Math.min(23, Math.max(0, Number(process.env.APP_ACTIVE_START_HOUR || 5)));
+const APP_ACTIVE_END_HOUR = Math.min(24, Math.max(1, Number(process.env.APP_ACTIVE_END_HOUR || 22)));
 const smtpStatusState = {
   last_ok: null,
   last_error: "",
