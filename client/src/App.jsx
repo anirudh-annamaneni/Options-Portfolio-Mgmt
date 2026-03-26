@@ -24,6 +24,15 @@ function fmtUsd(v, { unknown = "N/A" } = {}) {
   return `$${n.toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
 }
 
+function fmtPrice(v, { unknown = "N/A", minDigits = 2, maxDigits = 4 } = {}) {
+  const n = toFinite(v);
+  if (n === null) return unknown;
+  return `$${n.toLocaleString(undefined, {
+    minimumFractionDigits: minDigits,
+    maximumFractionDigits: maxDigits,
+  })}`;
+}
+
 function fmtPct(v, { digits = 1, unknown = "N/A" } = {}) {
   const n = toFinite(v);
   if (n === null) return unknown;
@@ -3621,8 +3630,8 @@ export default function App() {
                         <span className="metric-helper">
                           {[
                             `${Math.round(toFinite(row?.shareQuantity) ?? 0)} shares`,
-                            toFinite(row?.avgOpenPrice) === null ? null : `Avg ${fmtUsd(toFinite(row.avgOpenPrice))}`,
-                            toFinite(row?.lastPrice) === null ? null : `Last ${fmtUsd(toFinite(row.lastPrice))}`,
+                            toFinite(row?.avgOpenPrice) === null ? null : `Avg ${fmtPrice(toFinite(row.avgOpenPrice))}`,
+                            toFinite(row?.lastPrice) === null ? null : `Last ${fmtPrice(toFinite(row.lastPrice))}`,
                             `Value ${fmtUsd(row?.marketValue)}`,
                             `P/L ${fmtUsd(row?.unrealizedPnl)}`,
                             tone.pct === null ? null : `${fmtPct(tone.pct, { digits: 2 })}`,

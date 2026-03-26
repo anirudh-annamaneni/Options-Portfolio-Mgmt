@@ -1925,6 +1925,13 @@ function buildStrategyLabel(strategy, rows = [], coveredShares = 0) {
       return `${formatStrategyStrikeLabel(putStrike, "PUT")} / ${formatStrategyStrikeLabel(callStrike, "CALL")}`;
     }
   }
+  if (normalized === "diagonal_strangle") {
+    const putStrike = shortPuts.length ? Math.max(...shortPuts) : null;
+    const callStrike = shortCalls.length ? Math.min(...shortCalls) : null;
+    if (Number.isFinite(putStrike) && Number.isFinite(callStrike)) {
+      return `${formatStrategyStrikeLabel(putStrike, "PUT")} / ${formatStrategyStrikeLabel(callStrike, "CALL")}`;
+    }
+  }
   if (normalized === "iron_condor") {
     const putStrike = shortPuts.length ? Math.max(...shortPuts) : null;
     const callStrike = shortCalls.length ? Math.min(...shortCalls) : null;
@@ -1976,6 +1983,7 @@ function strategyDisplayLabel(strategy) {
   const labels = {
     covered_call: "Covered Call",
     short_strangle: "Short Strangle",
+    diagonal_strangle: "Diagonal Strangle",
     iron_condor: "Iron Condor",
     put_credit_spread: "Put Credit Spread",
     call_credit_spread: "Call Credit Spread",
@@ -2000,6 +2008,7 @@ function strategyThesisLabel(strategy) {
   if (normalized === "earnings_iv_crush") return "Earnings Premium Harvest";
   if (normalized === "covered_call") return "Income / Theta Harvest";
   if (normalized === "short_strangle") return "Neutral";
+  if (normalized === "diagonal_strangle") return "Neutral";
   if (normalized === "iron_condor") return "Range Bound";
   if (normalized === "put_credit_spread") return "Slightly Bullish";
   if (normalized === "call_credit_spread") return "Slightly Bearish";
@@ -2135,11 +2144,36 @@ function computeStrategyManagement(strategy, rows = [], aggregate = {}) {
     };
   }
 
+  const applyEarningsMonitorOverride = (base) => {
+    const daysToEarnings = Number.isFinite(asNumber(aggregate?.days_to_earnings, NaN))
+      ? asNumber(aggregate?.days_to_earnings, NaN)
+      : null;
+    const hasEarningsBeforeExpiry = Boolean(aggregate?.has_earnings_before_expiry);
+    if (
+      base?.management_state === "GREEN_ON_PLAN" &&
+      hasEarningsBeforeExpiry &&
+      daysToEarnings !== null &&
+      daysToEarnings <= 2
+    ) {
+      return {
+        ...base,
+        management_state: "AMBER_MONITOR",
+        management_tier: "YELLOW",
+        action_urgency: "SOON",
+        status_reason: "Earnings is 2 days away. The position is still intact, but event risk now warrants active monitoring.",
+        next_action: "Monitor into earnings and prepare a post-event decision if price or implied volatility moves outside plan.",
+        green_recovery: "Green again after the earnings catalyst passes or if the trade is intentionally reduced ahead of the event.",
+        why_not_red: "Not red because this is an event-timing monitor state, not a thesis break.",
+      };
+    }
+    return base;
+  };
+
   if (normalized === "jade_lizard") {
     const upsideCapped = Number.isFinite(callSpreadWidth) && callSpreadWidth > 0;
     const upsideOffset = upsideCapped && credit >= (callSpreadWidth * 100);
     if ((minBedistancePct !== null && minBedistancePct <= 0.03) || (dte <= 7 && touch >= 0.45) || (premiumExpansionPct !== null && premiumExpansionPct >= 0.25 && vixChange <= 0.10)) {
-      return {
+      return applyEarningsMonitorOverride({
         management_state: "RED_ADJUST",
         management_tier: "RED",
         action_urgency: "NOW",
@@ -2150,10 +2184,10 @@ function computeStrategyManagement(strategy, rows = [], aggregate = {}) {
         premium_expansion_pct: premiumExpansionPct,
         current_close_value_usd: Number(currentClose.toFixed(2)),
         current_pnl_usd: Number(currentPnl.toFixed(2)),
-      };
+      });
     }
     if ((minShortDistancePct !== null && minShortDistancePct <= 0.08) || dte <= 21 || touch >= 0.40 || (premiumExpansionPct !== null && premiumExpansionPct >= 0.18 && vixChange <= 0.10)) {
-      return {
+      return applyEarningsMonitorOverride({
         management_state: "AMBER_MONITOR",
         management_tier: "YELLOW",
         action_urgency: "SOON",
@@ -2168,9 +2202,9 @@ function computeStrategyManagement(strategy, rows = [], aggregate = {}) {
         premium_expansion_pct: premiumExpansionPct,
         current_close_value_usd: Number(currentClose.toFixed(2)),
         current_pnl_usd: Number(currentPnl.toFixed(2)),
-      };
+      });
     }
-    return {
+    return applyEarningsMonitorOverride({
       management_state: "GREEN_ON_PLAN",
       management_tier: "GREEN",
       action_urgency: "NONE",
@@ -2183,12 +2217,12 @@ function computeStrategyManagement(strategy, rows = [], aggregate = {}) {
       premium_expansion_pct: premiumExpansionPct,
       current_close_value_usd: Number(currentClose.toFixed(2)),
       current_pnl_usd: Number(currentPnl.toFixed(2)),
-    };
+    });
   }
 
   if (normalized === "earnings_iv_crush") {
     if ((dte <= 3 && shortDelta >= 0.45) || (minShortDistancePct !== null && minShortDistancePct <= 0.03)) {
-      return {
+      return applyEarningsMonitorOverride({
         management_state: "RED_ADJUST",
         management_tier: "RED",
         action_urgency: "NOW",
@@ -2199,10 +2233,10 @@ function computeStrategyManagement(strategy, rows = [], aggregate = {}) {
         premium_expansion_pct: premiumExpansionPct,
         current_close_value_usd: Number(currentClose.toFixed(2)),
         current_pnl_usd: Number(currentPnl.toFixed(2)),
-      };
+      });
     }
     if (dte <= 7 || shortDelta >= 0.30 || touch >= 0.35 || (premiumExpansionPct !== null && premiumExpansionPct >= 0.18 && vixChange <= 0.10)) {
-      return {
+      return applyEarningsMonitorOverride({
         management_state: "AMBER_MONITOR",
         management_tier: "YELLOW",
         action_urgency: "SOON",
@@ -2213,9 +2247,9 @@ function computeStrategyManagement(strategy, rows = [], aggregate = {}) {
         premium_expansion_pct: premiumExpansionPct,
         current_close_value_usd: Number(currentClose.toFixed(2)),
         current_pnl_usd: Number(currentPnl.toFixed(2)),
-      };
+      });
     }
-    return {
+    return applyEarningsMonitorOverride({
       management_state: "GREEN_ON_PLAN",
       management_tier: "GREEN",
       action_urgency: "NONE",
@@ -2226,10 +2260,10 @@ function computeStrategyManagement(strategy, rows = [], aggregate = {}) {
       premium_expansion_pct: premiumExpansionPct,
       current_close_value_usd: Number(currentClose.toFixed(2)),
       current_pnl_usd: Number(currentPnl.toFixed(2)),
-    };
+    });
   }
 
-  return {
+  return applyEarningsMonitorOverride({
     management_state: "GREEN_ON_PLAN",
     management_tier: "GREEN",
     action_urgency: "NONE",
@@ -2240,7 +2274,7 @@ function computeStrategyManagement(strategy, rows = [], aggregate = {}) {
     premium_expansion_pct: premiumExpansionPct,
     current_close_value_usd: Number(currentClose.toFixed(2)),
     current_pnl_usd: Number(currentPnl.toFixed(2)),
-  };
+  });
 }
 
 function inferSingleLegStrategyFromRow(row = {}) {
@@ -2356,6 +2390,8 @@ function aggregateStrategyRow(symbol, group, sequence = 0) {
     premium_collected_usd: premiumCollectedUsd,
     live_underlying_price: liveUnderlyingPrice,
     ivx5d_ch_pct: firstFiniteNumber(...rows.map((row) => row?.ivx5d_ch_pct)),
+    days_to_earnings: Number.isFinite(daysToEarnings) ? Number(daysToEarnings.toFixed(2)) : null,
+    has_earnings_before_expiry: rows.some((row) => Boolean(row?.has_earnings_before_expiry)),
   });
   const strategyLegs = buildStrategyLegDetails(rows);
   const template = rows[0];
@@ -2778,6 +2814,59 @@ function buildStrategyGroupsForSymbol(symbol, rows = []) {
       .filter(({ group }) => String(group?.strategy || "").toLowerCase() === "long_call");
     if (shortStrangleIndexes.length === 1 && longCallIndexes.length === 1) {
       tryMergeIntoJadeLizard(shortStrangleIndexes[0].idx, true);
+    }
+  }
+
+  const tryMergeIntoDiagonalStrangle = (putIdx, callIdx) => {
+    if (usedGroupIndexes.has(putIdx) || usedGroupIndexes.has(callIdx)) return false;
+    const putGroup = groups[putIdx];
+    const callGroup = groups[callIdx];
+    if (String(putGroup?.strategy || "").toLowerCase() !== "short_put") return false;
+    if (String(callGroup?.strategy || "").toLowerCase() !== "short_call") return false;
+    const putRows = Array.isArray(putGroup?.rows) ? putGroup.rows : [];
+    const callRows = Array.isArray(callGroup?.rows) ? callGroup.rows : [];
+    if (putRows.length !== 1 || callRows.length !== 1) return false;
+    const putRow = putRows[0];
+    const callRow = callRows[0];
+    const putExpiry = normalizeExpirationCycle(putGroup?.expiration_cycle || putRow?.expiration_cycle || putRow?.view?.expiration_date || "UNKNOWN");
+    const callExpiry = normalizeExpirationCycle(callGroup?.expiration_cycle || callRow?.expiration_cycle || callRow?.view?.expiration_date || "UNKNOWN");
+    if (putExpiry === callExpiry) return false;
+    if (Math.max(0, asNumber(putRow?.contracts, 0)) <= 0 || Math.max(0, asNumber(callRow?.contracts, 0)) <= 0) return false;
+
+    consolidated.push({
+      strategy: "diagonal_strangle",
+      expiration_cycle: [putExpiry, callExpiry].filter((value) => value && value !== "UNKNOWN").sort().join(" / ") || "MULTI",
+      rows: [putRow, callRow],
+    });
+    usedGroupIndexes.add(putIdx);
+    usedGroupIndexes.add(callIdx);
+    return true;
+  };
+
+  for (let idx = 0; idx < groups.length; idx += 1) {
+    if (usedGroupIndexes.has(idx)) continue;
+    const group = groups[idx];
+    if (String(group?.strategy || "").toLowerCase() !== "short_put") continue;
+    const groupRows = Array.isArray(group?.rows) ? group.rows : [];
+    if (groupRows.length !== 1) continue;
+
+    const candidates = groups
+      .map((candidate, candidateIdx) => ({ candidate, candidateIdx }))
+      .filter(({ candidate, candidateIdx }) =>
+        candidateIdx !== idx &&
+        !usedGroupIndexes.has(candidateIdx) &&
+        String(candidate?.strategy || "").toLowerCase() === "short_call" &&
+        Array.isArray(candidate?.rows) &&
+        candidate.rows.length === 1
+      )
+      .sort((a, b) => {
+        const aDte = Math.abs(asNumber(a.candidate?.rows?.[0]?.dte, 9999) - asNumber(groupRows[0]?.dte, 9999));
+        const bDte = Math.abs(asNumber(b.candidate?.rows?.[0]?.dte, 9999) - asNumber(groupRows[0]?.dte, 9999));
+        return aDte - bDte;
+      });
+
+    for (const { candidateIdx } of candidates) {
+      if (tryMergeIntoDiagonalStrangle(idx, candidateIdx)) break;
     }
   }
 
@@ -3397,7 +3486,7 @@ function computeDynamicLimits({ netLiq, bprUsed, bprUsedPct, netTheta, mapped })
   const bprMaxPct = asNumber(bprCapByRegime[regime], 0.6);
   const bprWatchPct = Math.max(0.35, bprMaxPct - 0.1);
 
-  const deltaAbsLimit = Math.max(8, netLiq * 0.0004);
+  const deltaAbsLimit = Math.max(40, netLiq * 0.0004);
   const deltaWatchAbs = deltaAbsLimit * 0.8;
 
   const shortDeltaWatch = asNumber(ruleset.thresholds?.short_strike_abs_delta?.watch_range?.[0], 0.3);

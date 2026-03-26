@@ -2140,7 +2140,7 @@ function ensureDynamicLimits(report) {
   const status = String(report?.portfolio?.status || "").toUpperCase();
   const bprUsedPct = asFinite(report?.account?.bpr_used_pct_netliq, null);
   const bprMaxPct = status === "RED" ? 0.5 : 0.6;
-  const deltaAbsLimit = Number.isFinite(netLiq) && netLiq > 0 ? Math.max(8, netLiq * 0.0004) : null;
+  const deltaAbsLimit = Number.isFinite(netLiq) && netLiq > 0 ? Math.max(40, netLiq * 0.0004) : null;
   const thetaBandMinPct = 0.001;
   const thetaBandMaxPct = 0.003;
   const thetaRatio = Number.isFinite(netLiq) && Number.isFinite(netTheta) && netLiq > 0 ? netTheta / netLiq : null;
