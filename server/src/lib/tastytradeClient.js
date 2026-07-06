@@ -672,6 +672,19 @@ export class TastytradeClient {
     });
   }
 
+  async getTradeHistory(accountNumber = "", { symbol = "", startDate = "", endDate = "" } = {}) {
+    const resolvedAccount = accountNumber || await this.resolveAccountNumber();
+    const params = new URLSearchParams();
+    if (symbol) params.set("underlying-symbol", symbol);
+    if (startDate) params.set("start-date", startDate);
+    if (endDate) params.set("end-date", endDate);
+    const query = params.toString();
+    const payload = await this.apiGet(`/accounts/${resolvedAccount}/transactions${query ? `?${query}` : ""}`);
+    const data = firstData(payload);
+    if (Array.isArray(data?.items)) return data.items;
+    return Array.isArray(data) ? data : [];
+  }
+
   async getAccountProfile() {
     try {
       const accountNumber = await this.resolveAccountNumber();

@@ -2586,7 +2586,9 @@ function buildIdleModeReport(baseReport = null, reason = "") {
 
 function attachDailyActionItemsToReport(report, { persist = false, source = "live", now = new Date() } = {}) {
   if (!report || typeof report !== "object") return report;
-  const dailyActionItems = buildDailyActionItems(report, { now });
+  const lifecycleState = positionLifecycleStore.readState();
+  const managementState = positionLifecycleStore.readManagementState();
+  const dailyActionItems = buildDailyActionItems(report, { now, lifecycleState, managementState });
   report.dailyActionItems = dailyActionItems;
   report.position_management = {
     version: "1.0.0",
@@ -3180,6 +3182,33 @@ app.get("/api/position-management/history", (_req, res) => {
 app.get("/api/position-management/daily-log", (req, res) => {
   const date = String(req.query.date || "").trim() || new Date().toISOString().slice(0, 10);
   res.json(positionLifecycleStore.readDailySnapshot(date));
+});
+
+app.post("/api/position-management/action", (req, res) => {
+  try {
+    const body = req?.body && typeof req.body === "object" ? req.body : {};
+    const positionKey = String(body.positionKey || body.position_key || "").trim();
+    const actionType = String(body.actionType || body.action_type || "").trim().toUpperCase();
+    const actionNote = String(body.actionNote || body.action_note || "").trim();
+    const executedAt = body.executedAt || body.executed_at || new Date().toISOString();
+    const manualPnl = body.manualPnl ?? body.manual_pnl ?? null;
+    const snoozedUntil = body.snoozedUntil || body.snoozed_until || null;
+    const result = positionLifecycleStore.appendUserAction({
+      positionKey,
+      actionType,
+      actionNote,
+      executedAt,
+      manualPnl,
+      snoozedUntil,
+      now: new Date(),
+    });
+    if (!result?.ok) {
+      return res.status(400).json({ ok: false, error: result?.error || "Unable to record position action" });
+    }
+    return res.json(result);
+  } catch (error) {
+    return res.status(500).json({ ok: false, error: error instanceof Error ? error.message : String(error) });
+  }
 });
 
 app.get("/api/market/daily-changes", async (req, res) => {

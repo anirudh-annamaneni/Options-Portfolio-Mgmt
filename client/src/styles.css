@@ -4328,6 +4328,21 @@ body {
   font-size: 12px;
 }
 
+.daily-action-state-note {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  color: #cbd8e6;
+  font-size: 12px;
+}
+
+.daily-action-state-note span {
+  border: 1px solid rgba(151, 163, 184, 0.28);
+  border-radius: 999px;
+  padding: 4px 8px;
+  background: rgba(151, 163, 184, 0.08);
+}
+
 .daily-action-reason {
   color: #cbd8e6;
   font-size: 13px;
@@ -4336,6 +4351,39 @@ body {
 
 .daily-action-reason span {
   min-width: min(100%, 260px);
+}
+
+.daily-action-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.mini-button {
+  border: 1px solid rgba(140, 207, 255, 0.36);
+  border-radius: 999px;
+  background: rgba(140, 207, 255, 0.08);
+  color: #9fd6ff;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.mini-button:hover:not(:disabled) {
+  border-color: rgba(140, 207, 255, 0.65);
+  background: rgba(140, 207, 255, 0.14);
+}
+
+.mini-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.mini-button.subtle-danger {
+  border-color: rgba(255, 111, 113, 0.4);
+  background: rgba(255, 111, 113, 0.08);
+  color: #ffc7c8;
 }
 
 .daily-action-empty {

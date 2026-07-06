@@ -858,6 +858,7 @@ export default function App() {
   });
   const [smtpTesting, setSmtpTesting] = useState(false);
   const [harvestActionBusy, setHarvestActionBusy] = useState({});
+  const [positionActionBusy, setPositionActionBusy] = useState({});
   const [capitalEfficiencySort, setCapitalEfficiencySort] = useState("best");
   const [hideNeutralEfficiency, setHideNeutralEfficiency] = useState(false);
   const [hideReviewEfficiency, setHideReviewEfficiency] = useState(false);
@@ -998,6 +999,49 @@ export default function App() {
       });
     }
   }, [data?.bundle_id, loadReport]);
+
+  const runPositionManagementAction = useCallback(async (item, actionType) => {
+    const positionKey = item?.positionKey;
+    if (!positionKey) return;
+    if (actionType === "CLOSED") {
+      const ok = window.confirm(`Mark ${item?.symbol || "this position"} as manually closed? This only updates the app lifecycle history.`);
+      if (!ok) return;
+    }
+    const busyKey = `${positionKey}:${actionType}`;
+    setPositionActionBusy((prev) => ({ ...prev, [busyKey]: true }));
+    try {
+      const now = new Date();
+      const noteByAction = {
+        IGNORED: "Acknowledged from Daily Action Items.",
+        SNOOZED: "Snoozed from Daily Action Items for 24 hours.",
+        CLOSED: "Manually marked closed from Daily Action Items.",
+      };
+      const body = {
+        positionKey,
+        actionType,
+        actionNote: noteByAction[actionType] || "Updated from Daily Action Items.",
+        executedAt: now.toISOString(),
+      };
+      if (actionType === "SNOOZED") {
+        body.snoozedUntil = new Date(now.getTime() + 24 * 60 * 60 * 1000).toISOString();
+      }
+      const resp = await fetch(`${API_BASE}/api/position-management/action`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (!resp.ok) throw new Error(`Request failed (${resp.status})`);
+      await loadReport({ showRefreshing: false });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update position action");
+    } finally {
+      setPositionActionBusy((prev) => {
+        const next = { ...prev };
+        delete next[busyKey];
+        return next;
+      });
+    }
+  }, [loadReport]);
 
   const loadMarketTape = useCallback(async () => {
     try {
@@ -2717,6 +2761,12 @@ export default function App() {
               const bpr = toFinite(item?.risk?.buyingPowerUsed);
               const dte = toFinite(item?.currentDte);
               const rowKey = "daily-action-" + (item?.positionKey || item?.symbol || item?.ruleId || "row");
+              const acknowledged = Boolean(item?.acknowledged);
+              const snoozedUntil = item?.snoozedUntil ? new Date(item.snoozedUntil) : null;
+              const snoozedLabel = snoozedUntil && !Number.isNaN(snoozedUntil.getTime())
+                ? `Snoozed until ${snoozedUntil.toLocaleString()}`
+                : "";
+              const busyPrefix = item?.positionKey || "";
               return (
                 <li key={rowKey} className={`daily-action-row tone-${tone}`}>
                   <div className="daily-action-row-main">
@@ -2725,6 +2775,12 @@ export default function App() {
                     <span className="metric-helper">{item?.strategyLabel || formatStrategyLabel(item?.strategyType || "Option Strategy")}</span>
                     <span className={`daily-action-verdict tone-${tone}`}>{dailyActionShortLabel(item?.verdict, item?.verdictLabel)}</span>
                   </div>
+                  {acknowledged || snoozedLabel ? (
+                    <div className="daily-action-state-note">
+                      {acknowledged ? <span>Acknowledged</span> : null}
+                      {snoozedLabel ? <span>{snoozedLabel}</span> : null}
+                    </div>
+                  ) : null}
                   <div className="daily-action-row-metrics">
                     <span>{dte === null ? "DTE N/A" : `${Math.round(dte)} DTE`}</span>
                     <span>{profitPct === null ? "P/L N/A" : `${fmtPct(profitPct)} of max profit`}</span>
@@ -2735,6 +2791,32 @@ export default function App() {
                     <span><strong>Rule:</strong> {item?.ruleId || "N/A"}</span>
                     <span><strong>Why:</strong> {item?.reason || "No mechanical trigger details available."}</span>
                     <span><strong>Action:</strong> {item?.recommendedAction || "Hold and continue monitoring."}</span>
+                  </div>
+                  <div className="daily-action-controls">
+                    <button
+                      type="button"
+                      className="mini-button"
+                      disabled={!item?.positionKey || Boolean(positionActionBusy[`${busyPrefix}:IGNORED`])}
+                      onClick={() => runPositionManagementAction(item, "IGNORED")}
+                    >
+                      {positionActionBusy[`${busyPrefix}:IGNORED`] ? "Saving..." : "Acknowledge"}
+                    </button>
+                    <button
+                      type="button"
+                      className="mini-button"
+                      disabled={!item?.positionKey || Boolean(positionActionBusy[`${busyPrefix}:SNOOZED`])}
+                      onClick={() => runPositionManagementAction(item, "SNOOZED")}
+                    >
+                      {positionActionBusy[`${busyPrefix}:SNOOZED`] ? "Saving..." : "Snooze 24h"}
+                    </button>
+                    <button
+                      type="button"
+                      className="mini-button subtle-danger"
+                      disabled={!item?.positionKey || Boolean(positionActionBusy[`${busyPrefix}:CLOSED`])}
+                      onClick={() => runPositionManagementAction(item, "CLOSED")}
+                    >
+                      {positionActionBusy[`${busyPrefix}:CLOSED`] ? "Saving..." : "Mark closed"}
+                    </button>
                   </div>
                 </li>
               );
