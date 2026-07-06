@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "node --watch src/index.js",
     "start": "node src/index.js",
-    "test": "node tests/ruleEngine.test.mjs && node tests/stability.test.mjs"
+    "test": "node tests/ruleEngine.test.mjs && node tests/stability.test.mjs && node tests/optionsManagement.test.mjs"
   },
   "dependencies": {
     "cors": "^2.8.5",

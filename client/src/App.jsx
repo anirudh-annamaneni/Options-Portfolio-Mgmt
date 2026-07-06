@@ -423,6 +423,29 @@ function severityRank(items = []) {
   }, 0);
 }
 
+
+function dailyActionTone(status, verdict) {
+  const normalizedStatus = String(status || "").toUpperCase();
+  const normalizedVerdict = String(verdict || "").toUpperCase();
+  if (normalizedStatus === "RED" || normalizedVerdict.includes("WARNING")) return "red";
+  if (normalizedStatus === "YELLOW" || normalizedVerdict.includes("CLOSE") || normalizedVerdict.includes("MANAGE") || normalizedVerdict.includes("ADJUST") || normalizedVerdict.includes("REDUCE")) return "yellow";
+  if (normalizedStatus === "GREY" || normalizedVerdict.includes("DATA")) return "grey";
+  return "green";
+}
+
+function dailyActionShortLabel(verdict, fallback) {
+  const normalized = String(verdict || "").toUpperCase();
+  if (normalized === "CLOSE_50_PROFIT") return "Close 50%";
+  if (normalized === "MANAGE_21_DTE") return "21 DTE";
+  if (normalized === "ADJUST_TESTED_SIDE") return "Adjust side";
+  if (normalized === "REDUCE_RISK") return "Reduce risk";
+  if (normalized === "WARNING_RISK_LIMITS") return "Risk limit";
+  if (normalized === "DATA_UNAVAILABLE") return "No data";
+  if (normalized === "EXPIRED_OR_CLOSED") return "Reconcile";
+  if (normalized === "AVOID_ACTION") return "Hold";
+  return fallback || "Hold";
+}
+
 function closeWinnerRank(status) {
   const rankMap = { NONE: 0, INFO: 1, SUGGEST_CLOSE: 2, STRONG_CLOSE: 3 };
   return rankMap[String(status || "NONE").toUpperCase()] || 0;
@@ -1423,6 +1446,22 @@ export default function App() {
     Number.isFinite(marketTapeTtlSeconds) &&
     Date.now() - marketTapeAsOfMs > marketTapeTtlSeconds * 3 * 1000;
   const showTapeSkeleton = marketTapeLoading && !(marketTape?.items?.length);
+
+  const dailyActionData = data?.dailyActionItems || {};
+  const dailyActionSummary = dailyActionData?.summary || {};
+  const dailyActionRows = useMemo(() => {
+    const rows = Array.isArray(dailyActionData?.items) ? dailyActionData.items : [];
+    const urgencyRank = { NOW: 0, SOON: 1, INFO: 2, NONE: 3 };
+    return [...rows].sort((a, b) => {
+      const requiresDiff = Number(Boolean(b?.requiresAction)) - Number(Boolean(a?.requiresAction));
+      if (requiresDiff !== 0) return requiresDiff;
+      const urgencyDiff = (urgencyRank[String(a?.urgency || "NONE").toUpperCase()] ?? 9) - (urgencyRank[String(b?.urgency || "NONE").toUpperCase()] ?? 9);
+      if (urgencyDiff !== 0) return urgencyDiff;
+      const dteDiff = (toFinite(a?.currentDte) ?? 9999) - (toFinite(b?.currentDte) ?? 9999);
+      if (dteDiff !== 0) return dteDiff;
+      return String(a?.symbol || "").localeCompare(String(b?.symbol || ""));
+    });
+  }, [dailyActionData?.items]);
   const positionCards = useMemo(() => {
     const baseRows = [];
     for (const ticker of tickers || []) {
@@ -2644,6 +2683,69 @@ export default function App() {
         </div>
         {marketTapeLoading ? <p className="metric-helper market-tape-loading">Loading market tape...</p> : null}
         {!marketTapeLoading && marketTapeError ? <p className="metric-helper market-tape-loading">{marketTapeError}</p> : null}
+      </section>
+
+      <section className="panel daily-action-panel" aria-label="Daily action items">
+        <div className="daily-action-head">
+          <div>
+            <p className="eyebrow">Daily Action Items</p>
+            <h2>Mechanical Position Decisions</h2>
+            <p className="metric-helper daily-action-objective">
+              {dailyActionData?.objective || "For today, here are the positions that need action, why they need action, and what mechanical rule triggered the recommendation."}
+            </p>
+          </div>
+          <div className="daily-action-generated">
+            <span>{dailyActionData?.tradingDate || "Today"}</span>
+            <span>{dailyActionData?.generatedAt ? new Date(dailyActionData.generatedAt).toLocaleTimeString() : "Not generated"}</span>
+          </div>
+        </div>
+        <div className="daily-action-summary">
+          <span>Positions {dailyActionSummary.total ?? dailyActionRows.length}</span>
+          <span className={(dailyActionSummary.actionRequired || 0) > 0 ? "tone-warn" : "tone-good"}>Action required {dailyActionSummary.actionRequired ?? 0}</span>
+          <span>Close 50% {dailyActionSummary.closeAt50Profit ?? 0}</span>
+          <span>21 DTE {dailyActionSummary.manage21Dte ?? 0}</span>
+          <span>Adjust {dailyActionSummary.adjustTestedSide ?? 0}</span>
+          <span>Reduce risk {dailyActionSummary.reduceRisk ?? 0}</span>
+          <span>Warnings {dailyActionSummary.warnings ?? 0}</span>
+        </div>
+        {dailyActionRows.length ? (
+          <ul className="daily-action-list">
+            {dailyActionRows.map((item) => {
+              const tone = dailyActionTone(item?.status, item?.verdict);
+              const profitPct = toFinite(item?.pnl?.pctOfMaxProfit);
+              const harvestPct = toFinite(item?.premium?.harvestPercent);
+              const bpr = toFinite(item?.risk?.buyingPowerUsed);
+              const dte = toFinite(item?.currentDte);
+              const rowKey = "daily-action-" + (item?.positionKey || item?.symbol || item?.ruleId || "row");
+              return (
+                <li key={rowKey} className={`daily-action-row tone-${tone}`}>
+                  <div className="daily-action-row-main">
+                    <span className={`daily-action-dot tone-${tone}`} />
+                    <strong>{item?.symbol || "N/A"}</strong>
+                    <span className="metric-helper">{item?.strategyLabel || formatStrategyLabel(item?.strategyType || "Option Strategy")}</span>
+                    <span className={`daily-action-verdict tone-${tone}`}>{dailyActionShortLabel(item?.verdict, item?.verdictLabel)}</span>
+                  </div>
+                  <div className="daily-action-row-metrics">
+                    <span>{dte === null ? "DTE N/A" : `${Math.round(dte)} DTE`}</span>
+                    <span>{profitPct === null ? "P/L N/A" : `${fmtPct(profitPct)} of max profit`}</span>
+                    <span>{harvestPct === null ? "Harvest N/A" : `${fmtPct(harvestPct)} harvested`}</span>
+                    <span>{bpr === null ? "BPR N/A" : `BPR ${fmtUsd(bpr)}`}</span>
+                  </div>
+                  <div className="daily-action-reason">
+                    <span><strong>Rule:</strong> {item?.ruleId || "N/A"}</span>
+                    <span><strong>Why:</strong> {item?.reason || "No mechanical trigger details available."}</span>
+                    <span><strong>Action:</strong> {item?.recommendedAction || "Hold and continue monitoring."}</span>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        ) : (
+          <div className="daily-action-empty">
+            <strong>No option positions available for daily action review.</strong>
+            <span className="metric-helper">This section will populate after the report contains option strategy rows.</span>
+          </div>
+        )}
       </section>
 
       {showSignalModules ? (

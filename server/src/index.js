@@ -13,6 +13,7 @@ import { PendingOrdersReviewService } from "./lib/pendingOrdersReview.js";
 import { RecommendationsService } from "./lib/recommendationsService.js";
 import { MarketRegimeService } from "./lib/marketRegimeService.js";
 import { sendSmtpEmail } from "./lib/smtpEmailClient.js";
+import { buildDailyActionItems, PositionLifecycleStore } from "./lib/optionsPositionManagement.js";
 
 loadTastytradeEnv();
 const __filename = fileURLToPath(import.meta.url);
@@ -41,6 +42,9 @@ const sseClientsByMode = {
 const liveQuoteStream = new LiveQuoteStream({ logger: console });
 const MONITOR_WATCHLIST_NAME = process.env.MONITOR_WATCHLIST_NAME || "Calm Risk Monitor";
 const pendingOrdersService = new PendingOrdersReviewService();
+const positionLifecycleStore = new PositionLifecycleStore({
+  rootDir: path.resolve(__dirname, "../data/options-position-management"),
+});
 let lastPendingHash = "";
 let reportVersion = 0;
 let latestBundleId = "";
@@ -2494,6 +2498,7 @@ function withDashboardContract(baseReport, { mode, fetchState, errors = [] } = {
       history_freshness: "UNAVAILABLE",
     },
   };
+  attachDailyActionItemsToReport(report, { persist: false, source: `contract-${mode || "live"}` });
   report.market_alignment = report.market_alignment || {
     enabled: true,
     evaluated: false,
@@ -2575,7 +2580,49 @@ function buildIdleModeReport(baseReport = null, reason = "") {
   contract.errors = [];
   contract.partial = false;
   contract.source = "idle";
+  attachDailyActionItemsToReport(contract, { persist: false, source: "idle" });
   return contract;
+}
+
+function attachDailyActionItemsToReport(report, { persist = false, source = "live", now = new Date() } = {}) {
+  if (!report || typeof report !== "object") return report;
+  const dailyActionItems = buildDailyActionItems(report, { now });
+  report.dailyActionItems = dailyActionItems;
+  report.position_management = {
+    version: "1.0.0",
+    objective: dailyActionItems.objective,
+    data_model: dailyActionItems.dataModel,
+    lifecycle_tracking: {
+      enabled: true,
+      storage: "server/data/options-position-management",
+      daily_snapshots: "daily_snapshots/YYYY-MM-DD.json",
+      open_lifecycle: "position_lifecycle.json",
+      closed_trades: "closed_trades.json",
+    },
+  };
+  if (persist) {
+    const missingSections = new Set([
+      ...(Array.isArray(report?.missing_sections) ? report.missing_sections : []),
+      ...(Array.isArray(report?.data_quality?.missing_sections) ? report.data_quality.missing_sections : []),
+    ].map((item) => String(item || "").toLowerCase()));
+    if (missingSections.has("positions")) {
+      report.dailyActionItems.persistence = {
+        ok: false,
+        skipped: true,
+        reason: "Skipped lifecycle persistence because the positions section is unavailable.",
+      };
+      return report;
+    }
+    try {
+      report.dailyActionItems.persistence = positionLifecycleStore.record(report, dailyActionItems, { now, source });
+    } catch (error) {
+      report.dailyActionItems.persistence = {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+  return report;
 }
 
 function buildDemoReport() {
@@ -2621,6 +2668,7 @@ function buildDemoReport() {
     },
     reasons: ["Portfolio status is not RED."],
   };
+  attachDailyActionItemsToReport(report, { persist: false, source: "demo" });
   return report;
 }
 
@@ -3094,6 +3142,7 @@ app.get("/api/report", async (req, res) => {
       fetchState,
       errors: sectionErrors,
     });
+    attachDailyActionItemsToReport(contract, { persist: String(fetchState).toUpperCase() !== "FAILED", source: "api-report" });
     const previousLiveReport = lastGoodLiveReport;
     if (String(fetchState).toUpperCase() === "FAILED") {
       lastError = contract.errors?.[0] || "Live data unavailable";
@@ -3118,6 +3167,19 @@ app.get("/api/report", async (req, res) => {
     }
     return res.status(200).json(failed);
   }
+});
+
+
+app.get("/api/position-management/history", (_req, res) => {
+  res.json({
+    lifecycle: positionLifecycleStore.readState(),
+    closedTrades: positionLifecycleStore.readClosedTrades(),
+  });
+});
+
+app.get("/api/position-management/daily-log", (req, res) => {
+  const date = String(req.query.date || "").trim() || new Date().toISOString().slice(0, 10);
+  res.json(positionLifecycleStore.readDailySnapshot(date));
 });
 
 app.get("/api/market/daily-changes", async (req, res) => {
@@ -5077,6 +5139,7 @@ liveQuoteStream.on("tick", (tick) => {
     fetchState: report.partial ? "PARTIAL" : "OK",
     errors: (lastGoodLiveReport?.errors || []),
   });
+  attachDailyActionItemsToReport(nextLiveReport, { persist: true, source: "stream-tick" });
   lastGoodLiveReport = nextLiveReport;
   void maybeSendRedTransitionEmails(previousLiveReport, nextLiveReport, "stream-tick");
   void maybeSendCloseWinnerEmails(previousLiveReport, nextLiveReport, "stream-tick");
