@@ -445,4 +445,29 @@ const baseBalances = { equity: 50000, 'buying-power': 35000 };
   assert.equal(Number(summary.efficientCapitalBpr.toFixed(2)), Number(efficientBpr.toFixed(2)));
 }
 
+// 23) Monthly return target and entry policy are emitted for future planning workflows.
+{
+  const report = run({
+    balances: { equity: 130000, 'buying-power': 100000 },
+    positions: [],
+  });
+  assert.ok(report.returnTarget);
+  assert.equal(report.returnTarget.requiredProfitUsd, 6500);
+  assert.equal(report.returnTarget.targetMonthlyPct, 0.05);
+  assert.equal(report.strategyEntryRules.preferredDteRange.target, 45);
+  assert.equal(report.strategyEntryRules.shortDeltaRange.target, 0.16);
+  assert.match(report.strategyEntryRules.hardRule, /Never suggest/);
+}
+
+// 24) Being behind target with elevated BPR must never recommend adding risk to catch up.
+{
+  const report = run({
+    balances: { equity: 130000, 'buying-power': 15000 },
+    positions: [],
+  });
+  assert.equal(report.returnTarget.status, "OVER_RISKED_WHILE_CHASING_TARGET");
+  assert.doesNotMatch(report.returnTarget.recommendation, /add risk|increase risk/i);
+  assert.match(report.returnTarget.hardRule, /Never recommend increasing risk/);
+}
+
 console.log('ruleEngine fixtures: all passed');

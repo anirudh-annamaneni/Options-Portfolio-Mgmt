@@ -135,6 +135,17 @@ const CAPITAL_EFFICIENCY_RISK_WEIGHT_IVSHOCK = clamp(asNumber(process.env.CAPITA
 const CAPITAL_EFFICIENCY_RISK_MULTIPLIER_LINEAR_FACTOR = clamp(asNumber(process.env.CAPITAL_EFFICIENCY_RISK_MULTIPLIER_LINEAR_FACTOR, 0.80), 0, 2);
 const CAPITAL_EFFICIENCY_RISK_MULTIPLIER_FLOOR = clamp(asNumber(process.env.CAPITAL_EFFICIENCY_RISK_MULTIPLIER_FLOOR, 0.50), 0, 1);
 
+const MONTHLY_RETURN_TARGET_PCT = clamp(asNumber(process.env.MONTHLY_RETURN_TARGET_PCT, 0.05), 0, 0.5);
+const MONTHLY_RETURN_TARGET_CAPITAL_USD = asNumber(process.env.MONTHLY_RETURN_TARGET_CAPITAL_USD, NaN);
+const ENTRY_TARGET_DTE = Math.max(1, Math.floor(asNumber(process.env.ENTRY_TARGET_DTE, 45)));
+const ENTRY_MIN_DTE = Math.max(1, Math.floor(asNumber(process.env.ENTRY_MIN_DTE, 35)));
+const ENTRY_MAX_DTE = Math.max(ENTRY_MIN_DTE, Math.floor(asNumber(process.env.ENTRY_MAX_DTE, 55)));
+const ENTRY_SHORT_DELTA_MIN = clamp(asNumber(process.env.ENTRY_SHORT_DELTA_MIN, 0.10), 0, 1);
+const ENTRY_SHORT_DELTA_MAX = clamp(asNumber(process.env.ENTRY_SHORT_DELTA_MAX, 0.20), 0, 1);
+const ENTRY_SHORT_DELTA_TARGET = clamp(asNumber(process.env.ENTRY_SHORT_DELTA_TARGET, 0.16), 0, 1);
+const ENTRY_IVR_MIN = Math.max(0, asNumber(process.env.ENTRY_IVR_MIN, 30));
+const ENTRY_MAX_SINGLE_UNDEFINED_BPR_PCT = clamp(asNumber(process.env.ENTRY_MAX_SINGLE_UNDEFINED_BPR_PCT, 0.05), 0, 1);
+
 const CLOSE_WINNER_STATUS_RANK = {
   NONE: 0,
   INFO: 1,
@@ -2058,6 +2069,19 @@ function sumCurrentPnlUsd(rows = []) {
   }, 0);
 }
 
+function sumRealizedPnlUsd(rows = []) {
+  return rows.reduce((sum, row) => sum + asNumber(
+    row?.realized_pnl_usd ??
+      row?.realizedPnlUsd ??
+      row?.realized_pnl ??
+      row?.["realized-day-gain"] ??
+      row?.realized_day_gain ??
+      row?.["realized-today"] ??
+      row?.realized_today,
+    0
+  ), 0);
+}
+
 function buildStrategyLegDetails(rows = []) {
   return rows.map((row) => ({
     symbol: String(row?.symbol || row?.view?.contract_symbol || "").trim(),
@@ -2365,6 +2389,7 @@ function aggregateStrategyRow(symbol, group, sequence = 0) {
   );
   const currentCloseValueUsd = sumCurrentCloseValueUsd(rows);
   const currentPnlUsd = sumCurrentPnlUsd(rows);
+  const realizedPnlUsd = sumRealizedPnlUsd(rows);
   const coveredCapitalAtWork = strategy === "covered_call"
     ? Number(
       rows
@@ -2424,6 +2449,7 @@ function aggregateStrategyRow(symbol, group, sequence = 0) {
     premium_collected_usd: Number(premiumCollectedUsd.toFixed(2)),
     current_close_value_usd: Number(currentCloseValueUsd.toFixed(2)),
     current_pnl_usd: Number(currentPnlUsd.toFixed(2)),
+    realized_pnl_usd: Number(realizedPnlUsd.toFixed(2)),
     stock_share_quantity: Math.round(stockShareQuantity),
     risk_defined: riskDefined,
     management_state: management.management_state,
@@ -2465,6 +2491,7 @@ function aggregateStrategyRow(symbol, group, sequence = 0) {
     premium_collected_usd: Number(premiumCollectedUsd.toFixed(2)),
     current_close_value_usd: Number(currentCloseValueUsd.toFixed(2)),
     current_pnl_usd: Number(currentPnlUsd.toFixed(2)),
+    realized_pnl_usd: Number(realizedPnlUsd.toFixed(2)),
     stock_share_quantity: Math.round(stockShareQuantity),
     covered_share_quantity: strategy === "covered_call" ? Math.round(coveredShares) : 0,
     covered_capital_at_work: strategy === "covered_call" ? coveredCapitalAtWork : null,
@@ -3549,6 +3576,165 @@ function computeDynamicLimits({ netLiq, bprUsed, bprUsedPct, netTheta, mapped })
   };
 }
 
+function utcMonthBounds(now = new Date()) {
+  const d = now instanceof Date ? now : new Date(now);
+  const safeDate = Number.isNaN(d.getTime()) ? new Date() : d;
+  const year = safeDate.getUTCFullYear();
+  const month = safeDate.getUTCMonth();
+  const start = new Date(Date.UTC(year, month, 1));
+  const end = new Date(Date.UTC(year, month + 1, 1));
+  const totalDays = Math.max(1, Math.ceil((end.getTime() - start.getTime()) / (24 * 60 * 60 * 1000)));
+  const elapsedDays = clamp(Math.ceil((safeDate.getTime() - start.getTime()) / (24 * 60 * 60 * 1000)), 1, totalDays);
+  const remainingDays = Math.max(0, totalDays - elapsedDays);
+  return {
+    monthKey: `${year}-${String(month + 1).padStart(2, "0")}`,
+    start: start.toISOString(),
+    end: end.toISOString(),
+    elapsedDays,
+    totalDays,
+    remainingDays,
+    progressPct: elapsedDays / totalDays,
+  };
+}
+
+function computeReturnTarget({
+  netLiq = 0,
+  bprUsed = 0,
+  bprUsedPct = 0,
+  netTheta = 0,
+  mapped = [],
+  dynamicLimits = {},
+  now = new Date(),
+} = {}) {
+  const month = utcMonthBounds(now);
+  const targetCapital = Number.isFinite(MONTHLY_RETURN_TARGET_CAPITAL_USD) && MONTHLY_RETURN_TARGET_CAPITAL_USD > 0
+    ? MONTHLY_RETURN_TARGET_CAPITAL_USD
+    : Math.max(0, asNumber(netLiq, 0));
+  const requiredProfitUsd = targetCapital * MONTHLY_RETURN_TARGET_PCT;
+  const realizedPnlMtdUsd = mapped.reduce((sum, row) => sum + asNumber(row?.realized_pnl_usd, 0), 0);
+  const unrealizedPnlUsd = mapped.reduce((sum, row) => sum + asNumber(row?.current_pnl_usd, 0), 0);
+  const realizedPlusUnrealizedUsd = realizedPnlMtdUsd + unrealizedPnlUsd;
+  const premiumCollectedUsd = mapped.reduce((sum, row) => sum + Math.max(0, asNumber(row?.premium_collected_usd, 0)), 0);
+  const currentCloseValueUsd = mapped.reduce((sum, row) => sum + Math.max(0, asNumber(row?.current_close_value_usd, 0)), 0);
+  const thetaDecayCapturedUsd = mapped.reduce((sum, row) => {
+    const credit = Math.max(0, asNumber(row?.premium_collected_usd, 0));
+    const closeValue = Math.max(0, asNumber(row?.current_close_value_usd, 0));
+    return sum + (credit > 0 && closeValue > 0 ? Math.max(0, credit - closeValue) : 0);
+  }, 0);
+  const captureFactor = asNumber(dynamicLimits?.theta?.realized_capture_factor, 0.25);
+  const openThetaProjectionUsd = Math.max(0, asNumber(netTheta, 0)) * month.remainingDays * captureFactor;
+  const expectedLowUsd = realizedPlusUnrealizedUsd + (openThetaProjectionUsd * 0.5);
+  const expectedHighUsd = realizedPlusUnrealizedUsd + (openThetaProjectionUsd * 1.25);
+  const expectedMidUsd = realizedPlusUnrealizedUsd + openThetaProjectionUsd;
+  const elapsedTargetUsd = requiredProfitUsd * month.progressPct;
+  const progressPct = requiredProfitUsd > 0 ? realizedPlusUnrealizedUsd / requiredProfitUsd : null;
+  const onPaceRatio = elapsedTargetUsd > 0 ? realizedPlusUnrealizedUsd / elapsedTargetUsd : null;
+  const bprWatchPct = asNumber(dynamicLimits?.bpr_watch_pct, 0.5);
+  const bprCapPct = asNumber(dynamicLimits?.bpr_max_pct, 0.8);
+  const behindTarget = realizedPlusUnrealizedUsd < elapsedTargetUsd * 0.9 && expectedMidUsd < requiredProfitUsd * 0.95;
+  const aheadTarget = realizedPlusUnrealizedUsd >= elapsedTargetUsd * 1.15 || expectedLowUsd >= requiredProfitUsd;
+  const overRisked = bprUsedPct >= bprWatchPct && behindTarget;
+
+  let status = "ON_PACE";
+  if (overRisked) status = "OVER_RISKED_WHILE_CHASING_TARGET";
+  else if (behindTarget) status = "BEHIND_TARGET";
+  else if (aheadTarget) status = "AHEAD_TARGET";
+
+  const recommendation =
+    status === "OVER_RISKED_WHILE_CHASING_TARGET"
+      ? "Behind target with elevated BPR. Risk expansion is blocked; wait for better opportunities or use defined-risk trades only."
+      : status === "BEHIND_TARGET"
+        ? "Behind target. Keep sizing mechanical and wait for qualified setups that pass entry filters."
+        : status === "AHEAD_TARGET"
+          ? "Ahead of target. Prioritize profit capture, BPR reduction, and rule-following over additional risk."
+          : "On pace. Continue following mechanical hold/close/manage rules.";
+
+  return {
+    monthKey: month.monthKey,
+    targetMonthlyPct: Number(MONTHLY_RETURN_TARGET_PCT.toFixed(4)),
+    targetCapitalUsd: Number(targetCapital.toFixed(2)),
+    requiredProfitUsd: Number(requiredProfitUsd.toFixed(2)),
+    realizedPnlMtdUsd: Number(realizedPnlMtdUsd.toFixed(2)),
+    unrealizedPnlUsd: Number(unrealizedPnlUsd.toFixed(2)),
+    realizedPlusUnrealizedUsd: Number(realizedPlusUnrealizedUsd.toFixed(2)),
+    premiumCollectedUsd: Number(premiumCollectedUsd.toFixed(2)),
+    thetaDecayCapturedUsd: Number(thetaDecayCapturedUsd.toFixed(2)),
+    currentCloseValueUsd: Number(currentCloseValueUsd.toFixed(2)),
+    openThetaProjectionUsd: Number(openThetaProjectionUsd.toFixed(2)),
+    expectedMonthlyRangeUsd: {
+      low: Number(expectedLowUsd.toFixed(2)),
+      high: Number(expectedHighUsd.toFixed(2)),
+    },
+    requiredRemainingProfitUsd: Number(Math.max(0, requiredProfitUsd - realizedPlusUnrealizedUsd).toFixed(2)),
+    returnOnCapitalPct: targetCapital > 0 ? Number((realizedPlusUnrealizedUsd / targetCapital).toFixed(4)) : null,
+    progressPct: progressPct === null ? null : Number(progressPct.toFixed(4)),
+    onPaceRatio: onPaceRatio === null ? null : Number(onPaceRatio.toFixed(4)),
+    status,
+    recommendation,
+    bprUsedUsd: Number(asNumber(bprUsed, 0).toFixed(2)),
+    bprUsedPct: Number(asNumber(bprUsedPct, 0).toFixed(4)),
+    bprWatchPct: Number(bprWatchPct.toFixed(4)),
+    bprCapPct: Number(bprCapPct.toFixed(4)),
+    monthProgressPct: Number(month.progressPct.toFixed(4)),
+    elapsedDays: month.elapsedDays,
+    remainingDays: month.remainingDays,
+    hardRule: "Never recommend increasing risk solely to meet the monthly return target.",
+  };
+}
+
+function computeStrategyEntryPolicy({ dynamicLimits = {}, netLiq = 0, bprUsedPct = 0, netDelta = 0, mapped = [] } = {}) {
+  const bprCapPct = asNumber(dynamicLimits?.bpr_max_pct, 0.8);
+  const deltaLimit = asNumber(dynamicLimits?.delta_abs_limit, null);
+  const blockers = [];
+  if (bprUsedPct >= bprCapPct) blockers.push("Buying power is at or above the configured cap.");
+  if (deltaLimit !== null && Math.abs(asNumber(netDelta, 0)) >= deltaLimit) blockers.push("Portfolio delta is at or outside the configured envelope.");
+  const undefinedRiskMaxUsd = Math.max(0, asNumber(netLiq, 0) * ENTRY_MAX_SINGLE_UNDEFINED_BPR_PCT);
+  const currentConcentration = mapped.reduce((max, row) => {
+    const share = asNumber(row?.bpr, 0) / Math.max(1, asNumber(netLiq, 0));
+    return Math.max(max, share);
+  }, 0);
+  if (currentConcentration >= ENTRY_MAX_SINGLE_UNDEFINED_BPR_PCT * 1.25) {
+    blockers.push("Single-name undefined-risk concentration is already elevated.");
+  }
+  return {
+    supportedStrategies: [
+      "short_strangle",
+      "iron_condor",
+      "short_put",
+      "covered_call",
+      "jade_lizard",
+      "put_credit_spread",
+    ],
+    preferredDteRange: { min: ENTRY_MIN_DTE, max: ENTRY_MAX_DTE, target: ENTRY_TARGET_DTE },
+    shortDeltaRange: {
+      min: Number(ENTRY_SHORT_DELTA_MIN.toFixed(3)),
+      max: Number(ENTRY_SHORT_DELTA_MAX.toFixed(3)),
+      target: Number(ENTRY_SHORT_DELTA_TARGET.toFixed(3)),
+    },
+    filters: {
+      minIvr: ENTRY_IVR_MIN,
+      liquidityRequired: true,
+      bidAskSpreadRequired: true,
+      minimumPremiumRequired: true,
+      earningsChecked: true,
+      portfolioBprWithinLimit: bprUsedPct < bprCapPct,
+      portfolioDeltaWithinLimit: deltaLimit === null || Math.abs(asNumber(netDelta, 0)) < deltaLimit,
+      maxSingleUndefinedRiskBprPctOfNetLiq: Number(ENTRY_MAX_SINGLE_UNDEFINED_BPR_PCT.toFixed(4)),
+      maxSingleUndefinedRiskBprUsd: Number(undefinedRiskMaxUsd.toFixed(2)),
+    },
+    currentPortfolioContext: {
+      bprUsedPct: Number(asNumber(bprUsedPct, 0).toFixed(4)),
+      bprCapPct: Number(bprCapPct.toFixed(4)),
+      netDelta: Number(asNumber(netDelta, 0).toFixed(2)),
+      deltaAbsLimit: deltaLimit === null ? null : Number(deltaLimit.toFixed(2)),
+      optionStrategyRows: mapped.length,
+    },
+    newTradePermission: blockers.length ? "BLOCKED_OR_RESTRICTED" : "ALLOWED_IF_SETUP_PASSES_FILTERS",
+    blockers,
+    hardRule: "Never suggest a new trade or larger size solely to meet the monthly return target.",
+  };
+}
+
 function scoreBand(score) {
   const bands = ruleset.severity_scoring.score_bands || [];
   for (const band of bands) {
@@ -3806,6 +3992,34 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
     const quantityDirection = String(raw["quantity-direction"] || raw.quantity_direction || "").toLowerCase() ||
       (asNumber(raw.quantity, 0) < 0 ? "short" : "long");
     const quantityRaw = asNumber(raw.quantity, 0);
+    const legAverageOpenPrice = asNumber(raw["average-open-price"] ?? raw.average_open_price, NaN);
+    const legMarketPrice = firstFiniteNumber(
+      raw["close-price"],
+      raw.close_price,
+      raw["mark-price"],
+      raw.mark_price,
+      raw["last-price"],
+      legAverageOpenPrice
+    );
+    const legMultiplier = Math.max(1, asNumber(raw.multiplier, isOptionInstrument ? 100 : 1));
+    const legQuantityAbs = Math.max(0, Math.abs(quantityRaw));
+    const legCurrentCloseValueUsd = isOptionInstrument && Number.isFinite(legMarketPrice)
+      ? Number((legMarketPrice * legQuantityAbs * legMultiplier * (quantityDirection.toUpperCase() === "SHORT" ? 1 : -1)).toFixed(2))
+      : null;
+    const legCurrentPnlUsd = Number.isFinite(legAverageOpenPrice) && Number.isFinite(legMarketPrice)
+      ? Number(((quantityDirection.toUpperCase() === "SHORT"
+        ? legAverageOpenPrice - legMarketPrice
+        : legMarketPrice - legAverageOpenPrice) * legQuantityAbs * legMultiplier).toFixed(2))
+      : 0;
+    const legRealizedPnlUsd = asNumber(
+      raw.realized_pnl_usd ??
+        raw.realizedPnlUsd ??
+        raw["realized-day-gain"] ??
+        raw.realized_day_gain ??
+        raw["realized-today"] ??
+        raw.realized_today,
+      0
+    );
     const deltaExposureNormalized = deltaExposure !== null
       ? deltaExposure
       : isEquityInstrument
@@ -3909,15 +4123,9 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
       strategy_group_id: null,
       position_key: pid,
       bpr,
-      average_open_price: asNumber(raw["average-open-price"] ?? raw.average_open_price, NaN),
+      average_open_price: legAverageOpenPrice,
       mark_price: asNumber(raw["mark-price"] ?? raw.mark_price ?? raw["last-price"], NaN),
-      market_price: firstFiniteNumber(
-        raw["close-price"],
-        raw.close_price,
-        raw["mark-price"],
-        raw.mark_price,
-        raw["last-price"]
-      ),
+      market_price: legMarketPrice,
       instrument_type: String(raw["instrument-type"] || raw.instrument_type || ""),
       multiplier: asNumber(raw.multiplier, 100),
       quantity: quantityRaw,
@@ -3963,6 +4171,9 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
       is_single_name: !["SPY", "QQQ", "IWM", "DIA", "XSP", "SPX", "NDX", "RUT", "VIX"].includes(symbol),
       tech_bucket: TECH_SYMBOLS.has(symbol),
       premium_collected_usd: null,
+      current_close_value_usd: legCurrentCloseValueUsd,
+      current_pnl_usd: legCurrentPnlUsd,
+      realized_pnl_usd: legRealizedPnlUsd,
       covered_share_quantity: 0,
       covered_capital_at_work: null,
       strategy_strike_label: null,
@@ -4001,6 +4212,9 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
         ),
         profit_pct_of_max_profit: metrics.profit_pct_of_max_profit === null ? null : Number(metrics.profit_pct_of_max_profit.toFixed(3)),
         premium_collected_usd: null,
+        current_close_value_usd: legCurrentCloseValueUsd,
+        current_pnl_usd: legCurrentPnlUsd,
+        realized_pnl_usd: Number(legRealizedPnlUsd.toFixed(2)),
         close_winner_signal: null,
         capital_efficiency: null,
         items: filteredItems,
@@ -4041,6 +4255,23 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
     riskMode: dynamicLimits.risk_mode,
   });
   const capitalEfficiency = computeCapitalEfficiency({ mapped, totalBpr, netLiq });
+  const bprUsedPctNetliq = netLiq > 0 ? bprUsed / netLiq : 0;
+  const returnTarget = computeReturnTarget({
+    netLiq,
+    bprUsed,
+    bprUsedPct: bprUsedPctNetliq,
+    netTheta,
+    mapped,
+    dynamicLimits,
+    now,
+  });
+  const strategyEntryRules = computeStrategyEntryPolicy({
+    dynamicLimits,
+    netLiq,
+    bprUsedPct: bprUsedPctNetliq,
+    netDelta,
+    mapped,
+  });
   for (const row of mapped) {
     const signal = closeWinnerSignals.by_position_key.get(closeWinnerGroupKey(row)) || null;
     const efficiencySignal = capitalEfficiency.by_position_key.get(capitalEfficiencyGroupKey(row)) || null;
@@ -4509,6 +4740,14 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
     open_positions_action_queue_count: actionQueueCount,
     portfolio_confidence: portfolioConfidence,
     close_winner: closeWinnerSnapshot,
+    return_target: {
+      month_key: returnTarget.monthKey,
+      status: returnTarget.status,
+      progress_pct: returnTarget.progressPct,
+      realized_plus_unrealized_usd: returnTarget.realizedPlusUnrealizedUsd,
+      required_profit_usd: returnTarget.requiredProfitUsd,
+      bpr_used_pct: returnTarget.bprUsedPct,
+    },
   };
   state.open_positions_risk_ema = openPositionsRisk.risk_ema;
   writeEngineState(state);
@@ -4551,6 +4790,8 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
       drawdown_pct_from_peak: Number.isFinite(drawdownPct) ? Number(drawdownPct.toFixed(3)) : null,
     },
     data_quality: dataQuality,
+    returnTarget,
+    strategyEntryRules,
     portfolio: {
       health_score: healthScore,
       status: portfolioStatus,
@@ -4559,6 +4800,8 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
       net_theta_usd_per_day: Number(netTheta.toFixed(2)),
       tech_bpr_pct_total_bpr: Number(techBprPct.toFixed(3)),
       dynamic_limits: dynamicLimits,
+      return_target: returnTarget,
+      strategy_entry_rules: strategyEntryRules,
       primary_driver: portfolioDriver.primary,
       other_signals_count: portfolioDriver.other_signals_count,
       top_drivers: topDriversOut,

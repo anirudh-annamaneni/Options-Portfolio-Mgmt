@@ -160,6 +160,11 @@ function firstDecision(position, options = {}) {
   assert.equal(result.items[0].verdict, OPTION_MANAGEMENT_VERDICTS.MONITOR_PREPARE);
   assert.equal(result.items[0].ruleId, "MANAGEMENT_AMBER_MONITOR");
   assert.ok(result.items[0].sourceSignals.some((signal) => signal.source === "strategy_row"));
+  assert.equal(result.items[0].recommendation, "MONITOR");
+  assert.equal(typeof result.items[0].confidenceScore, "number");
+  assert.equal(typeof result.items[0].positionHealthScore, "number");
+  assert.ok(Array.isArray(result.items[0].quantitativeReasons));
+  assert.ok(result.summary.disciplineScore <= 100);
 }
 
 // One normalized strategy row, even with multiple legs, produces one Daily Action Item.
@@ -220,6 +225,8 @@ function firstDecision(position, options = {}) {
   assert.equal(decision.verdict, OPTION_MANAGEMENT_VERDICTS.CLOSE_50_PROFIT);
   assert.equal(decision.ruleId, "PROFIT_50_PERCENT");
   assert.equal(decision.urgency, "NOW");
+  assert.equal(decision.recommendation, "CLOSE");
+  assert.match(decision.recommendedAction, /Remaining reward is smaller than remaining tail risk/);
 }
 
 // Missing current close value suppresses 50% profit capture, even if close-winner data is present.
@@ -248,6 +255,8 @@ function firstDecision(position, options = {}) {
   assert.equal(decision.verdict, OPTION_MANAGEMENT_VERDICTS.MANAGE_21_DTE);
   assert.equal(decision.ruleId, "MANAGE_21_DTE_45_DTE_ENTRY");
   assert.equal(decision.urgency, "NOW");
+  assert.equal(decision.recommendation, "MONITOR");
+  assert.match(decision.recommendedAction, /21 DTE rule/);
 }
 
 // Unknown entry DTE must not be assumed to be a 45-DTE trade.
@@ -353,6 +362,20 @@ function recordEmpty(store, now, overrides = {}) {
   assert.equal(closed.length, 1);
   assert.equal(closed[0].closeDetectionMethod, "USER_MANUAL_CONFIRMATION");
   assert.equal(closed[0].realizedPnl, 245.5);
+}
+
+// Manual overrides require an explicit reason for auditability.
+{
+  const store = newStore();
+  recordOpen(store);
+  const result = store.appendUserAction({
+    positionKey: "TEST|life|1",
+    actionType: "MANUAL_OVERRIDE",
+    actionNote: "",
+    executedAt: "2026-03-20T18:00:00.000Z",
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /requires a reason/);
 }
 
 // Snooze/ignore controls persist across store restarts.

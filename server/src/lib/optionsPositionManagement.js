@@ -513,6 +513,167 @@ function pushSignal(signals, source, field, value, rule = null) {
   signals.push({ source, field, value, rule });
 }
 
+function positionHealthBand(score) {
+  if (score === null || score === undefined) return "Data unavailable";
+  if (score >= 85) return "Healthy";
+  if (score >= 70) return "Hold / monitor";
+  if (score >= 50) return "Adjustment candidate";
+  return "Reduce risk candidate";
+}
+
+function computePositionHealth(model = {}) {
+  const dataReasons = hasCriticalDataUnavailable(model, { profitDecisionRequired: false });
+  if (dataReasons.length) {
+    return {
+      score: null,
+      band: "Data unavailable",
+      drivers: dataReasons.slice(0, 3),
+    };
+  }
+
+  let score = 100;
+  const drivers = [];
+  const dte = model.currentDte;
+  if (dte !== null) {
+    if (dte <= 7) {
+      score -= 24;
+      drivers.push("DTE inside 7-day gamma window");
+    } else if (dte <= 14) {
+      score -= 16;
+      drivers.push("DTE inside 14-day gamma window");
+    } else if (dte <= 21) {
+      score -= 10;
+      drivers.push("Inside 21 DTE management window");
+    }
+  }
+
+  const touch = model.touchProbability;
+  if (touch !== null) {
+    if (touch >= 0.65) {
+      score -= 22;
+      drivers.push(`Touch probability ${Math.round(touch * 100)}%`);
+    } else if (touch >= 0.45) {
+      score -= 13;
+      drivers.push(`Touch probability ${Math.round(touch * 100)}%`);
+    } else if (touch >= 0.35) {
+      score -= 7;
+      drivers.push(`Touch probability ${Math.round(touch * 100)}%`);
+    }
+  }
+
+  const shortDelta = model.shortStrikeAbsDeltaMax;
+  if (shortDelta !== null) {
+    if (shortDelta >= 0.45) {
+      score -= 18;
+      drivers.push(`Short strike delta ${round(shortDelta, 2)}`);
+    } else if (shortDelta >= 0.3) {
+      score -= 10;
+      drivers.push(`Short strike delta ${round(shortDelta, 2)}`);
+    }
+  }
+
+  const bprShare = model.bprPctOfPortfolio;
+  if (bprShare !== null) {
+    if (bprShare >= 0.18) {
+      score -= 20;
+      drivers.push(`BPR share ${Math.round(bprShare * 100)}%`);
+    } else if (bprShare >= 0.12) {
+      score -= 10;
+      drivers.push(`BPR share ${Math.round(bprShare * 100)}%`);
+    }
+  }
+
+  const harvest = model.premium?.harvestPercent;
+  if (harvest !== null && harvest >= 0.5) {
+    score -= harvest >= 0.75 ? 10 : 6;
+    drivers.push(`${Math.round(harvest * 100)}% premium harvested`);
+  }
+
+  const gammaAbs = Math.abs(model.positionGamma ?? 0);
+  const thetaAbs = Math.abs(model.positionTheta ?? 0);
+  if (dte !== null && dte <= 14 && gammaAbs > 0 && thetaAbs > 0 && gammaAbs / Math.max(thetaAbs, 1) >= 0.08) {
+    score -= 12;
+    drivers.push("Gamma rising relative to theta");
+  }
+
+  if (model.managementState === "RED_ADJUST") {
+    score -= 25;
+    drivers.push("Existing strategy state is Adjust");
+  } else if (model.managementState === "AMBER_MONITOR") {
+    score -= 10;
+    drivers.push("Existing strategy state is Monitor");
+  }
+
+  const finalScore = Math.round(clamp(score, 0, 100));
+  return {
+    score: finalScore,
+    band: positionHealthBand(finalScore),
+    drivers: drivers.length ? drivers.slice(0, 4) : ["No mechanical risk trigger is active"],
+  };
+}
+
+function recommendationFromDecision(decision = {}, model = {}) {
+  const verdict = decision.verdict;
+  if (verdict === OPTION_MANAGEMENT_VERDICTS.DATA_UNAVAILABLE || decision.status === "GREY") return "MONITOR";
+  if (verdict === OPTION_MANAGEMENT_VERDICTS.CLOSE_50_PROFIT || verdict === OPTION_MANAGEMENT_VERDICTS.EXPIRED_OR_CLOSED) return "CLOSE";
+  if (
+    verdict === OPTION_MANAGEMENT_VERDICTS.REDUCE_RISK ||
+    verdict === OPTION_MANAGEMENT_VERDICTS.WARNING_RISK_LIMITS ||
+    verdict === OPTION_MANAGEMENT_VERDICTS.ADJUST_TESTED_SIDE
+  ) {
+    return "ADJUST";
+  }
+  if (verdict === OPTION_MANAGEMENT_VERDICTS.MANAGE_21_DTE || verdict === OPTION_MANAGEMENT_VERDICTS.MONITOR_PREPARE) return "MONITOR";
+  if (model.managementState === "AMBER_MONITOR") return "MONITOR";
+  if (model.managementState === "RED_ADJUST") return "ADJUST";
+  return "HOLD";
+}
+
+function confidenceFromDecision(decision = {}, health = {}) {
+  const verdict = decision.verdict;
+  if (verdict === OPTION_MANAGEMENT_VERDICTS.DATA_UNAVAILABLE) return 35;
+  if (decision.ruleId === "BROKER_DATA_STALE") return 40;
+  if (verdict === OPTION_MANAGEMENT_VERDICTS.WARNING_RISK_LIMITS || verdict === OPTION_MANAGEMENT_VERDICTS.REDUCE_RISK) return 90;
+  if (verdict === OPTION_MANAGEMENT_VERDICTS.CLOSE_50_PROFIT) return 88;
+  if (verdict === OPTION_MANAGEMENT_VERDICTS.MANAGE_21_DTE) return String(decision.entryDteSource || "").includes("INFERRED") ? 70 : 85;
+  if (verdict === OPTION_MANAGEMENT_VERDICTS.ADJUST_TESTED_SIDE) return 78;
+  if (health?.score === null) return 35;
+  return clamp(Math.round(70 + ((health.score || 0) / 100) * 20), 55, 92);
+}
+
+function riskLevelFromDecision(decision = {}, health = {}) {
+  if (decision.status === "RED") return "HIGH";
+  if (decision.status === "YELLOW") return "MEDIUM";
+  if (decision.status === "GREY") return "INFO";
+  if (health?.score !== null && health?.score < 50) return "HIGH";
+  if (health?.score !== null && health?.score < 70) return "MEDIUM";
+  return "LOW";
+}
+
+function deadlineFromDecision(decision = {}, recommendation = "HOLD") {
+  const urgency = String(decision.urgency || "").toUpperCase();
+  if (urgency === "NOW") return "Today before entering any new risk";
+  if (urgency === "SOON") return recommendation === "CLOSE" ? "This trading session" : "Before the next trading session";
+  if (urgency === "INFO") return "After broker data is refreshed";
+  return "No action deadline";
+}
+
+function quantitativeReasons(model = {}, health = {}) {
+  const out = [];
+  if (model.currentDte !== null) out.push(`${Math.round(model.currentDte)} DTE`);
+  if (model.premium?.harvestPercent !== null) out.push(`${Math.round(model.premium.harvestPercent * 100)}% premium harvested`);
+  if (model.premium?.openingCredit !== null && model.premium?.currentMarkToClose !== null) {
+    out.push(`Credit $${round(model.premium.openingCredit, 0)} vs close $${round(model.premium.currentMarkToClose, 0)}`);
+  }
+  if (model.touchProbability !== null) out.push(`Touch ${Math.round(model.touchProbability * 100)}%`);
+  if (model.shortStrikeAbsDeltaMax !== null) out.push(`Short Δ ${round(model.shortStrikeAbsDeltaMax, 2)}`);
+  if (model.positionDelta !== null) out.push(`Position Δ ${round(model.positionDelta, 1)}`);
+  if (model.positionTheta !== null) out.push(`Theta/day ${round(model.positionTheta, 1)}`);
+  if (model.buyingPowerUsed !== null) out.push(`BPR $${round(model.buyingPowerUsed, 0)}`);
+  if (health?.score !== null && health?.score !== undefined) out.push(`Health ${health.score}/100`);
+  return out;
+}
+
 function makeDecision(model, partial) {
   const verdict = partial.verdict || OPTION_MANAGEMENT_VERDICTS.HOLD;
   const actionVerdicts = new Set([
@@ -529,7 +690,7 @@ function makeDecision(model, partial) {
       verdict === OPTION_MANAGEMENT_VERDICTS.REDUCE_RISK || verdict === OPTION_MANAGEMENT_VERDICTS.WARNING_RISK_LIMITS ? "RED" :
         actionVerdicts.has(verdict) ? "YELLOW" : "GREEN"
   );
-  return {
+  const base = {
     positionKey: model.positionKey,
     symbol: model.underlyingSymbol,
     strategyType: model.strategyType,
@@ -589,6 +750,28 @@ function makeDecision(model, partial) {
       shortStrikeAbsDeltaMax: round(model.shortStrikeAbsDeltaMax, 4),
     },
   };
+  const health = computePositionHealth(model);
+  const recommendation = recommendationFromDecision(base, model);
+  const confidenceScore = confidenceFromDecision(base, health);
+  return {
+    ...base,
+    recommendation,
+    recommendationLabel: recommendation,
+    confidenceScore,
+    quantitativeReasons: quantitativeReasons(model, health),
+    requiredUserAction: base.recommendedAction,
+    riskLevel: riskLevelFromDecision(base, health),
+    recommendedActionDeadline: deadlineFromDecision(base, recommendation),
+    positionHealthScore: health.score,
+    positionHealthBand: health.band,
+    positionHealthDrivers: health.drivers,
+    auditTrail: {
+      ruleId: base.ruleId,
+      verdict: base.verdict,
+      recommendation,
+      sourceSignals: base.sourceSignals,
+    },
+  };
 }
 
 function managementDecision(model, signals) {
@@ -627,6 +810,22 @@ function managementDecision(model, signals) {
     recommendedAction: model.nextAction || "Hold and continue daily monitoring.",
     sourceSignals: signals,
   });
+}
+
+function management21DteAction(model = {}, inferred = false) {
+  if (inferred) {
+    return "Verify entry history, then close if profitable or roll only for a net credit if this was a 45-DTE premium-selling trade.";
+  }
+  if ((model.unrealizedPnl ?? 0) > 0) {
+    return "Close now; 21 DTE rule overrides greed and reduces late-stage gamma risk.";
+  }
+  if (model.unrealizedPnl !== null && Math.abs(model.unrealizedPnl) <= Math.max(100, Math.abs(model.premium?.openingCredit || 0) * 0.15)) {
+    return "Close or roll to a new 45-DTE cycle only if the roll improves expectancy for a net credit.";
+  }
+  if (model.unrealizedPnl !== null && model.unrealizedPnl < 0) {
+    return "Evaluate roll for credit; close if the roll expands BPR or worsens portfolio risk.";
+  }
+  return "Close or roll according to the 21 DTE rule.";
 }
 
 function evaluateDailyChecklist(model = {}, context = {}) {
@@ -710,7 +909,7 @@ function evaluateDailyChecklist(model = {}, context = {}) {
       reason: (Array.isArray(model.closeWinnerSignal?.reasons) && model.closeWinnerSignal.reasons.length)
         ? model.closeWinnerSignal.reasons.join("; ")
         : "Existing close-winner signal indicates the profit target is reached or close enough to consider closing.",
-      recommendedAction: (model.closeWinnerSignal?.next_steps || [])[0] || "Close to harvest profits and free buying power.",
+      recommendedAction: "Close now. You captured 50% of max profit. Remaining reward is smaller than remaining tail risk.",
       sourceSignals: signals,
       acknowledged,
       snoozedUntil: controls.snoozed_until || null,
@@ -731,9 +930,7 @@ function evaluateDailyChecklist(model = {}, context = {}) {
       reason: inferred
         ? `Position is at ${model.currentDte} DTE and entry DTE is inferred at ${Math.round(entryDte)}. Entry DTE is inferred, verify before acting.`
         : `Position entered around ${Math.round(entryDte)} DTE is now at ${model.currentDte} DTE, inside the mechanical management window.`,
-      recommendedAction: inferred
-        ? "Verify entry history, then close or roll if this was a 45-DTE premium-selling trade."
-        : "Close or roll according to the 21 DTE management rule.",
+      recommendedAction: management21DteAction(model, inferred),
       sourceSignals: signals,
       acknowledged,
       snoozedUntil: controls.snoozed_until || null,
@@ -751,7 +948,7 @@ function evaluateDailyChecklist(model = {}, context = {}) {
       reason: model.touchProbability !== null && model.touchProbability >= 0.45
         ? `Touch probability is ${Math.round(model.touchProbability * 100)}%, indicating one side is being tested.`
         : `Short strike delta is ${round(model.shortStrikeAbsDeltaMax, 2)}, indicating one side is being tested.`,
-      recommendedAction: "Prepare tested-side adjustment only if the strategy-level thesis is no longer balanced.",
+      recommendedAction: "Roll the untested side only for additional net credit, improved breakeven, and acceptable portfolio risk; reject debit rolls unless manually overridden.",
       sourceSignals: signals,
       acknowledged,
       snoozedUntil: controls.snoozed_until || null,
@@ -782,7 +979,7 @@ function evaluateDailyChecklist(model = {}, context = {}) {
       urgency: "NOW",
       ruleId: "LOSS_THRESHOLD_CREDIT_RECEIVED",
       reason: "Unrealized loss is at least the original credit received.",
-      recommendedAction: "Reduce risk mechanically; do not hold solely based on hope.",
+      recommendedAction: "Close or reduce risk mechanically; do not defend indefinitely or hold solely based on hope.",
       sourceSignals: signals,
       acknowledged,
       snoozedUntil: controls.snoozed_until || null,
@@ -829,6 +1026,71 @@ function extractModels(report = {}, context = {}) {
   return models;
 }
 
+function computeDisciplineScore(items = [], managementState = {}) {
+  let score = 100;
+  const penalties = [];
+  const credits = [];
+  let recommendationsFollowed = 0;
+  let overrides = 0;
+  let ignored = 0;
+  let snoozed = 0;
+  const controls = managementState?.position_controls && typeof managementState.position_controls === "object"
+    ? managementState.position_controls
+    : {};
+
+  for (const item of items) {
+    const control = controls[item.positionKey] || {};
+    const actionType = String(control.last_action_type || "").toUpperCase();
+    if (actionType === "CLOSED" || actionType === "ROLLED" || actionType === "REDUCED_RISK" || actionType === "ADJUSTED_TESTED_SIDE") {
+      recommendationsFollowed += 1;
+      credits.push(`${item.symbol}: action recorded`);
+    }
+    if (actionType === "IGNORED") ignored += 1;
+    if (actionType === "SNOOZED") snoozed += 1;
+    if (actionType === "MANUAL_OVERRIDE") {
+      overrides += 1;
+      if (!String(control.last_action_note || "").trim()) {
+        score -= 8;
+        penalties.push(`${item.symbol}: manual override missing reason`);
+      }
+    }
+
+    if (!item.requiresAction || item.urgency === "INFO") continue;
+    if (actionType === "CLOSED" || actionType === "ROLLED" || actionType === "REDUCED_RISK" || actionType === "ADJUSTED_TESTED_SIDE") {
+      score += 2;
+      continue;
+    }
+    if (item.verdict === OPTION_MANAGEMENT_VERDICTS.CLOSE_50_PROFIT) {
+      score -= 10;
+      penalties.push(`${item.symbol}: 50% close recommendation open`);
+    } else if (item.verdict === OPTION_MANAGEMENT_VERDICTS.MANAGE_21_DTE) {
+      score -= 12;
+      penalties.push(`${item.symbol}: 21 DTE management recommendation open`);
+    } else if (item.verdict === OPTION_MANAGEMENT_VERDICTS.WARNING_RISK_LIMITS || item.verdict === OPTION_MANAGEMENT_VERDICTS.REDUCE_RISK) {
+      score -= 15;
+      penalties.push(`${item.symbol}: risk-reduction recommendation open`);
+    } else if (item.verdict === OPTION_MANAGEMENT_VERDICTS.ADJUST_TESTED_SIDE) {
+      score -= 8;
+      penalties.push(`${item.symbol}: tested-side adjustment recommendation open`);
+    }
+  }
+
+  score -= ignored * 3;
+  score -= snoozed * 2;
+  const finalScore = Math.round(clamp(score, 0, 100));
+  const label = finalScore >= 90 ? "Excellent discipline" : finalScore >= 75 ? "Good discipline" : finalScore >= 60 ? "Needs attention" : "Rule drift";
+  return {
+    score: finalScore,
+    label,
+    penalties: penalties.slice(0, 6),
+    credits: credits.slice(0, 6),
+    recommendationsFollowed,
+    overrides,
+    ignored,
+    snoozed,
+  };
+}
+
 export function buildDailyActionItems(report = {}, { now = new Date(), timezone = DEFAULT_TIMEZONE, lifecycleState = null, managementState = null } = {}) {
   const nowDate = now instanceof Date ? now : new Date(now);
   const generatedAt = nowDate.toISOString();
@@ -855,15 +1117,25 @@ export function buildDailyActionItems(report = {}, { now = new Date(), timezone 
     acc[item.verdict] = (acc[item.verdict] || 0) + 1;
     return acc;
   }, {});
+  const recommendations = items.reduce((acc, item) => {
+    const key = String(item.recommendation || "HOLD").toLowerCase();
+    acc[key] = (acc[key] || 0) + 1;
+    return acc;
+  }, {});
+  const discipline = computeDisciplineScore(items, context.managementState);
+  const actionRequired = items.filter((item) => item.requiresAction && item.urgency !== "INFO").length;
   return {
     version: "2.0.0",
     generatedAt,
     tradingDate,
     timezone,
     objective: "For today, here are the positions that need action, why they need action, and what mechanical rule triggered the recommendation.",
+    dailyReviewMessage: actionRequired > 0
+      ? "For today, these positions have mechanical action items. Follow the triggered rule, not emotion."
+      : "No action today. Continue holding.",
     summary: {
       total: items.length,
-      actionRequired: items.filter((item) => item.requiresAction && item.urgency !== "INFO").length,
+      actionRequired,
       hold: (countByVerdict[OPTION_MANAGEMENT_VERDICTS.HOLD] || 0) + (countByVerdict[OPTION_MANAGEMENT_VERDICTS.AVOID_ACTION] || 0),
       closeAt50Profit: countByVerdict[OPTION_MANAGEMENT_VERDICTS.CLOSE_50_PROFIT] || 0,
       manage21Dte: countByVerdict[OPTION_MANAGEMENT_VERDICTS.MANAGE_21_DTE] || 0,
@@ -871,7 +1143,11 @@ export function buildDailyActionItems(report = {}, { now = new Date(), timezone 
       reduceRisk: countByVerdict[OPTION_MANAGEMENT_VERDICTS.REDUCE_RISK] || 0,
       warnings: countByVerdict[OPTION_MANAGEMENT_VERDICTS.WARNING_RISK_LIMITS] || 0,
       dataUnavailable: countByVerdict[OPTION_MANAGEMENT_VERDICTS.DATA_UNAVAILABLE] || 0,
+      recommendations,
+      disciplineScore: discipline.score,
+      disciplineLabel: discipline.label,
     },
+    discipline,
     items,
     actionItems: items.filter((item) => item.requiresAction && item.urgency !== "INFO"),
     holdItems: items.filter((item) => !item.requiresAction || item.urgency === "INFO"),
@@ -1202,6 +1478,9 @@ export class PositionLifecycleStore {
     const normalizedAction = String(actionType || "").toUpperCase();
     if (!positionKey) return { ok: false, error: "positionKey is required" };
     if (!ACTION_TYPES.has(normalizedAction)) return { ok: false, error: `Unsupported actionType: ${actionType}` };
+    if (normalizedAction === "MANUAL_OVERRIDE" && !String(actionNote || "").trim()) {
+      return { ok: false, error: "Manual override requires a reason." };
+    }
     const timestamp = executedAt || (now instanceof Date ? now : new Date(now)).toISOString();
     const tradingDate = ymdInTimezone(timestamp, this.timezone);
     const state = this.readState();
@@ -1253,6 +1532,9 @@ export class PositionLifecycleStore {
     }
     if (normalizedAction === "MANUAL_OVERRIDE" || normalizedAction === "NOTE_ONLY") {
       control.acknowledged_at = timestamp;
+    }
+    if (normalizedAction === "MANUAL_OVERRIDE") {
+      control.override_reason = action.actionNote;
     }
     managementState.position_controls[positionKey] = control;
     managementState.updated_at = timestamp;

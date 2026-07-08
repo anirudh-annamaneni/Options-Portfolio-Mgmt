@@ -25,6 +25,8 @@ function sanitize(report) {
   delete clone.timestamp;
   delete clone.decision_hash;
   delete clone.capitalEfficiency;
+  delete clone.returnTarget;
+  delete clone.strategyEntryRules;
   if (clone?.data_quality && Array.isArray(clone.data_quality.skipped_rules)) {
     clone.data_quality.skipped_rules.forEach((row) => {
       if (!row || typeof row !== "object") return;
@@ -33,6 +35,8 @@ function sanitize(report) {
   }
   if (clone?.portfolio) {
     delete clone.portfolio.close_winner;
+    delete clone.portfolio.return_target;
+    delete clone.portfolio.strategy_entry_rules;
     if (clone.portfolio.metrics) {
       delete clone.portfolio.metrics.close_winner_actionable_count;
       delete clone.portfolio.metrics.close_winner_strong_count;
@@ -71,6 +75,7 @@ function sanitize(report) {
         delete position.thesis_label;
         delete position.current_close_value_usd;
         delete position.current_pnl_usd;
+        delete position.realized_pnl_usd;
         delete position.risk_defined;
         delete position.management_state;
         delete position.management_tier;
