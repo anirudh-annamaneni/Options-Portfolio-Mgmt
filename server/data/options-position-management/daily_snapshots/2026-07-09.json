@@ -1,10 +1,10 @@
 {
   "version": "2.0.0",
   "trading_date": "2026-07-09",
-  "updated_at": "2026-07-09T18:35:41.907Z",
+  "updated_at": "2026-07-09T18:37:50.644Z",
   "snapshots_by_position": {},
   "actions": [],
   "source": "api-report",
-  "report_version": 336,
-  "bundle_id": "bundle_2c95d969a9548fe30d0b"
+  "report_version": 10,
+  "bundle_id": "bundle_848f4c4723323a6ed5f4"
 }
