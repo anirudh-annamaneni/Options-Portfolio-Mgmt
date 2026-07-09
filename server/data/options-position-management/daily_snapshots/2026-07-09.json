@@ -1,10 +1,293 @@
 {
   "version": "2.0.0",
   "trading_date": "2026-07-09",
-  "updated_at": "2026-07-09T18:37:50.644Z",
-  "snapshots_by_position": {},
+  "updated_at": "2026-07-09T19:00:15.869Z",
+  "snapshots_by_position": {
+    "ASTS|short_strangle|2026-08-21|1": {
+      "latest": {
+        "timestamp": "2026-07-09T19:00:15.869Z",
+        "phase": "intraday",
+        "positionKey": "ASTS|short_strangle|2026-08-21|1",
+        "underlyingSymbol": "ASTS",
+        "strategyType": "short_strangle",
+        "strategyLabel": "Short Strangle",
+        "underlyingPrice": null,
+        "optionPrices": [
+          {
+            "symbol": "ASTS  260821P00050000",
+            "currentMark": null,
+            "averageOpenPrice": null
+          },
+          {
+            "symbol": "ASTS  260821C00140000",
+            "currentMark": null,
+            "averageOpenPrice": null
+          }
+        ],
+        "greeks": {
+          "delta": -0.186,
+          "theta": 12.1806,
+          "gamma": -1.189348,
+          "vega": 0,
+          "betaWeightedDelta": 0
+        },
+        "dte": 43,
+        "unrealizedPnl": 0,
+        "plPctOfMaxProfit": 0,
+        "thetaDecayCaptured": 0,
+        "harvestPercent": 0,
+        "positionVerdict": "WARNING_RISK_LIMITS",
+        "actionRecommended": "Reduce size or avoid adding correlated exposure.",
+        "actionTaken": null,
+        "reasonForAction": "Position uses 46% of tracked option buying power, above the 18% concentration limit.",
+        "ruleId": "WARNING_RISK_LIMITS",
+        "sourceSignals": [
+          {
+            "source": "strategy_row",
+            "field": "bprPctOfPortfolio",
+            "value": 0.46410315552943104,
+            "rule": "WARNING_RISK_LIMITS"
+          }
+        ]
+      },
+      "intraday": {
+        "timestamp": "2026-07-09T19:00:15.869Z",
+        "phase": "intraday",
+        "positionKey": "ASTS|short_strangle|2026-08-21|1",
+        "underlyingSymbol": "ASTS",
+        "strategyType": "short_strangle",
+        "strategyLabel": "Short Strangle",
+        "underlyingPrice": null,
+        "optionPrices": [
+          {
+            "symbol": "ASTS  260821P00050000",
+            "currentMark": null,
+            "averageOpenPrice": null
+          },
+          {
+            "symbol": "ASTS  260821C00140000",
+            "currentMark": null,
+            "averageOpenPrice": null
+          }
+        ],
+        "greeks": {
+          "delta": -0.186,
+          "theta": 12.1806,
+          "gamma": -1.189348,
+          "vega": 0,
+          "betaWeightedDelta": 0
+        },
+        "dte": 43,
+        "unrealizedPnl": 0,
+        "plPctOfMaxProfit": 0,
+        "thetaDecayCaptured": 0,
+        "harvestPercent": 0,
+        "positionVerdict": "WARNING_RISK_LIMITS",
+        "actionRecommended": "Reduce size or avoid adding correlated exposure.",
+        "actionTaken": null,
+        "reasonForAction": "Position uses 46% of tracked option buying power, above the 18% concentration limit.",
+        "ruleId": "WARNING_RISK_LIMITS",
+        "sourceSignals": [
+          {
+            "source": "strategy_row",
+            "field": "bprPctOfPortfolio",
+            "value": 0.46410315552943104,
+            "rule": "WARNING_RISK_LIMITS"
+          }
+        ]
+      }
+    },
+    "CRWV|short_strangle|2026-08-21|1": {
+      "latest": {
+        "timestamp": "2026-07-09T19:00:15.869Z",
+        "phase": "intraday",
+        "positionKey": "CRWV|short_strangle|2026-08-21|1",
+        "underlyingSymbol": "CRWV",
+        "strategyType": "short_strangle",
+        "strategyLabel": "Short Strangle",
+        "underlyingPrice": null,
+        "optionPrices": [
+          {
+            "symbol": "CRWV  260821P00065000",
+            "currentMark": null,
+            "averageOpenPrice": null
+          },
+          {
+            "symbol": "CRWV  260821C00150000",
+            "currentMark": null,
+            "averageOpenPrice": null
+          }
+        ],
+        "greeks": {
+          "delta": 3.6505,
+          "theta": 13.4096,
+          "gamma": -1.209313,
+          "vega": 0,
+          "betaWeightedDelta": 0
+        },
+        "dte": 43,
+        "unrealizedPnl": 0,
+        "plPctOfMaxProfit": 0,
+        "thetaDecayCaptured": 0,
+        "harvestPercent": 0,
+        "positionVerdict": "WARNING_RISK_LIMITS",
+        "actionRecommended": "Reduce size or avoid adding correlated exposure.",
+        "actionTaken": null,
+        "reasonForAction": "Position uses 22% of tracked option buying power, above the 18% concentration limit.",
+        "ruleId": "WARNING_RISK_LIMITS",
+        "sourceSignals": [
+          {
+            "source": "strategy_row",
+            "field": "bprPctOfPortfolio",
+            "value": 0.22433202627995746,
+            "rule": "WARNING_RISK_LIMITS"
+          }
+        ]
+      },
+      "intraday": {
+        "timestamp": "2026-07-09T19:00:15.869Z",
+        "phase": "intraday",
+        "positionKey": "CRWV|short_strangle|2026-08-21|1",
+        "underlyingSymbol": "CRWV",
+        "strategyType": "short_strangle",
+        "strategyLabel": "Short Strangle",
+        "underlyingPrice": null,
+        "optionPrices": [
+          {
+            "symbol": "CRWV  260821P00065000",
+            "currentMark": null,
+            "averageOpenPrice": null
+          },
+          {
+            "symbol": "CRWV  260821C00150000",
+            "currentMark": null,
+            "averageOpenPrice": null
+          }
+        ],
+        "greeks": {
+          "delta": 3.6505,
+          "theta": 13.4096,
+          "gamma": -1.209313,
+          "vega": 0,
+          "betaWeightedDelta": 0
+        },
+        "dte": 43,
+        "unrealizedPnl": 0,
+        "plPctOfMaxProfit": 0,
+        "thetaDecayCaptured": 0,
+        "harvestPercent": 0,
+        "positionVerdict": "WARNING_RISK_LIMITS",
+        "actionRecommended": "Reduce size or avoid adding correlated exposure.",
+        "actionTaken": null,
+        "reasonForAction": "Position uses 22% of tracked option buying power, above the 18% concentration limit.",
+        "ruleId": "WARNING_RISK_LIMITS",
+        "sourceSignals": [
+          {
+            "source": "strategy_row",
+            "field": "bprPctOfPortfolio",
+            "value": 0.22433202627995746,
+            "rule": "WARNING_RISK_LIMITS"
+          }
+        ]
+      }
+    },
+    "IREN|short_strangle|2026-08-21|1": {
+      "latest": {
+        "timestamp": "2026-07-09T19:00:15.869Z",
+        "phase": "intraday",
+        "positionKey": "IREN|short_strangle|2026-08-21|1",
+        "underlyingSymbol": "IREN",
+        "strategyType": "short_strangle",
+        "strategyLabel": "Short Strangle",
+        "underlyingPrice": null,
+        "optionPrices": [
+          {
+            "symbol": "IREN  260821P00027000",
+            "currentMark": null,
+            "averageOpenPrice": null
+          },
+          {
+            "symbol": "IREN  260821C00080000",
+            "currentMark": null,
+            "averageOpenPrice": null
+          }
+        ],
+        "greeks": {
+          "delta": 0.9804,
+          "theta": 7.4229,
+          "gamma": -1.901724,
+          "vega": 0,
+          "betaWeightedDelta": 0
+        },
+        "dte": 43,
+        "unrealizedPnl": 0,
+        "plPctOfMaxProfit": 0,
+        "thetaDecayCaptured": 0,
+        "harvestPercent": 0,
+        "positionVerdict": "WARNING_RISK_LIMITS",
+        "actionRecommended": "Reduce size or avoid adding correlated exposure.",
+        "actionTaken": null,
+        "reasonForAction": "Position uses 32% of tracked option buying power, above the 18% concentration limit.",
+        "ruleId": "WARNING_RISK_LIMITS",
+        "sourceSignals": [
+          {
+            "source": "strategy_row",
+            "field": "bprPctOfPortfolio",
+            "value": 0.3186779663539164,
+            "rule": "WARNING_RISK_LIMITS"
+          }
+        ]
+      },
+      "intraday": {
+        "timestamp": "2026-07-09T19:00:15.869Z",
+        "phase": "intraday",
+        "positionKey": "IREN|short_strangle|2026-08-21|1",
+        "underlyingSymbol": "IREN",
+        "strategyType": "short_strangle",
+        "strategyLabel": "Short Strangle",
+        "underlyingPrice": null,
+        "optionPrices": [
+          {
+            "symbol": "IREN  260821P00027000",
+            "currentMark": null,
+            "averageOpenPrice": null
+          },
+          {
+            "symbol": "IREN  260821C00080000",
+            "currentMark": null,
+            "averageOpenPrice": null
+          }
+        ],
+        "greeks": {
+          "delta": 0.9804,
+          "theta": 7.4229,
+          "gamma": -1.901724,
+          "vega": 0,
+          "betaWeightedDelta": 0
+        },
+        "dte": 43,
+        "unrealizedPnl": 0,
+        "plPctOfMaxProfit": 0,
+        "thetaDecayCaptured": 0,
+        "harvestPercent": 0,
+        "positionVerdict": "WARNING_RISK_LIMITS",
+        "actionRecommended": "Reduce size or avoid adding correlated exposure.",
+        "actionTaken": null,
+        "reasonForAction": "Position uses 32% of tracked option buying power, above the 18% concentration limit.",
+        "ruleId": "WARNING_RISK_LIMITS",
+        "sourceSignals": [
+          {
+            "source": "strategy_row",
+            "field": "bprPctOfPortfolio",
+            "value": 0.3186779663539164,
+            "rule": "WARNING_RISK_LIMITS"
+          }
+        ]
+      }
+    }
+  },
   "actions": [],
-  "source": "api-report",
-  "report_version": 10,
-  "bundle_id": "bundle_848f4c4723323a6ed5f4"
+  "source": "stream-tick",
+  "report_version": 5939,
+  "bundle_id": "bundle_c57d81dad7ca84738c6f"
 }
