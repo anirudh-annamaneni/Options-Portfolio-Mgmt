@@ -1730,7 +1730,7 @@ export class RecommendationsService {
 
     const portfolioStatus = String(report?.portfolio?.status || "UNKNOWN").toUpperCase();
     const bprUsedPct = safeNum(report?.account?.bpr_used_pct_netliq, 0);
-    const bprCapPct = safeNum(report?.portfolio?.dynamic_limits?.bpr_max_pct, 0.6);
+    const bprCapPct = safeNum(report?.portfolio?.dynamic_limits?.bpr_max_pct, 0.8);
     const netDelta = safeNum(report?.portfolio?.net_beta_weighted_delta, 0);
     const netTheta = safeNum(report?.portfolio?.net_theta_usd_per_day, 0);
     const netLiq = safeNum(report?.account?.net_liq_usd, 0);

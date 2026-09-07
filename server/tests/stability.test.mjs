@@ -25,6 +25,8 @@ function sanitize(report) {
   delete clone.timestamp;
   delete clone.decision_hash;
   delete clone.capitalEfficiency;
+  delete clone.returnTarget;
+  delete clone.strategyEntryRules;
   if (clone?.data_quality && Array.isArray(clone.data_quality.skipped_rules)) {
     clone.data_quality.skipped_rules.forEach((row) => {
       if (!row || typeof row !== "object") return;
@@ -33,6 +35,8 @@ function sanitize(report) {
   }
   if (clone?.portfolio) {
     delete clone.portfolio.close_winner;
+    delete clone.portfolio.return_target;
+    delete clone.portfolio.strategy_entry_rules;
     if (clone.portfolio.metrics) {
       delete clone.portfolio.metrics.close_winner_actionable_count;
       delete clone.portfolio.metrics.close_winner_strong_count;
@@ -67,6 +71,21 @@ function sanitize(report) {
         delete position.items;
         delete position.close_winner_signal;
         delete position.capital_efficiency;
+        delete position.strategy_label;
+        delete position.thesis_label;
+        delete position.current_close_value_usd;
+        delete position.current_pnl_usd;
+        delete position.realized_pnl_usd;
+        delete position.risk_defined;
+        delete position.management_state;
+        delete position.management_tier;
+        delete position.action_urgency;
+        delete position.status_reason;
+        delete position.next_action;
+        delete position.green_recovery;
+        delete position.why_not_red;
+        delete position.premium_expansion_pct;
+        delete position.strategy_legs;
       });
     });
   }
