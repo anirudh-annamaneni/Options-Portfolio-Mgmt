@@ -446,14 +446,6 @@ function dailyActionShortLabel(verdict, fallback) {
   return fallback || "Hold";
 }
 
-function returnTargetTone(status) {
-  const normalized = String(status || "").toUpperCase();
-  if (normalized.includes("OVER_RISKED")) return "red";
-  if (normalized.includes("BEHIND")) return "yellow";
-  if (normalized.includes("AHEAD") || normalized.includes("ON_PACE")) return "green";
-  return "grey";
-}
-
 function closeWinnerRank(status) {
   const rankMap = { NONE: 0, INFO: 1, SUGGEST_CLOSE: 2, STRONG_CLOSE: 3 };
   return rankMap[String(status || "NONE").toUpperCase()] || 0;
@@ -1501,14 +1493,6 @@ export default function App() {
 
   const dailyActionData = data?.dailyActionItems || {};
   const dailyActionSummary = dailyActionData?.summary || {};
-  const returnTarget = data?.returnTarget || data?.portfolio?.return_target || {};
-  const strategyEntryRules = data?.strategyEntryRules || data?.portfolio?.strategy_entry_rules || {};
-  const returnTargetStatus = String(returnTarget?.status || "ON_PACE");
-  const returnTargetToneName = returnTargetTone(returnTargetStatus);
-  const returnTargetProgress = toFinite(returnTarget?.progressPct);
-  const returnTargetExpectedLow = toFinite(returnTarget?.expectedMonthlyRangeUsd?.low);
-  const returnTargetExpectedHigh = toFinite(returnTarget?.expectedMonthlyRangeUsd?.high);
-  const entryBlockers = Array.isArray(strategyEntryRules?.blockers) ? strategyEntryRules.blockers : [];
   const dailyActionRows = useMemo(() => {
     const rows = Array.isArray(dailyActionData?.items) ? dailyActionData.items : [];
     const urgencyRank = { NOW: 0, SOON: 1, INFO: 2, NONE: 3 };
@@ -1522,6 +1506,23 @@ export default function App() {
       return String(a?.symbol || "").localeCompare(String(b?.symbol || ""));
     });
   }, [dailyActionData?.items]);
+  const dailyActionByPosition = useMemo(() => {
+    const lookup = new Map();
+    const symbolCounts = new Map();
+    for (const item of dailyActionRows) {
+      const symbol = String(item?.symbol || "").trim().toUpperCase();
+      if (symbol) symbolCounts.set(symbol, (symbolCounts.get(symbol) || 0) + 1);
+    }
+    for (const item of dailyActionRows) {
+      const positionKey = String(item?.positionKey || "").trim();
+      const symbol = String(item?.symbol || "").trim().toUpperCase();
+      const strategy = String(item?.strategyType || item?.strategyLabel || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+      if (positionKey) lookup.set(`POSITION:${positionKey}`, item);
+      if (symbol && strategy) lookup.set(`SYMBOL:${symbol}|${strategy}`, item);
+      if (symbol && symbolCounts.get(symbol) === 1) lookup.set(`SYMBOL:${symbol}`, item);
+    }
+    return lookup;
+  }, [dailyActionRows]);
   const positionCards = useMemo(() => {
     const baseRows = [];
     for (const ticker of tickers || []) {
@@ -2707,47 +2708,6 @@ export default function App() {
         </article>
       </section>
 
-      {Object.keys(returnTarget || {}).length ? (
-        <section className={`return-target-panel tone-${returnTargetToneName}`} aria-label="Monthly return target">
-          <div className="return-target-head">
-            <div>
-              <p className="eyebrow">Monthly Return Target</p>
-              <h2>{fmtPct(toFinite(returnTarget?.targetMonthlyPct), { digits: 1 })} planning benchmark</h2>
-              <p className="metric-helper">
-                {returnTarget?.recommendation || "Track realized P/L, open P/L, theta projection, and BPR without adding risk just to catch up."}
-              </p>
-            </div>
-            <span className={`return-target-status tone-${returnTargetToneName}`}>
-              {returnTargetStatus.replaceAll("_", " ").toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())}
-            </span>
-          </div>
-          <div className="return-target-grid">
-            <span>Required profit <strong>{fmtUsd(returnTarget?.requiredProfitUsd)}</strong></span>
-            <span>Realized + open P/L <strong>{fmtUsd(returnTarget?.realizedPlusUnrealizedUsd)}</strong></span>
-            <span>Progress <strong>{returnTargetProgress === null ? "N/A" : fmtPct(returnTargetProgress)}</strong></span>
-            <span>Premium sold <strong>{fmtUsd(returnTarget?.premiumCollectedUsd)}</strong></span>
-            <span>Theta captured <strong>{fmtUsd(returnTarget?.thetaDecayCapturedUsd)}</strong></span>
-            <span>BPR used <strong>{fmtPct(toFinite(returnTarget?.bprUsedPct))}</strong></span>
-          </div>
-          <div className="return-target-foot">
-            <span>
-              Expected range: <strong>
-                {returnTargetExpectedLow === null || returnTargetExpectedHigh === null
-                  ? "N/A"
-                  : `${fmtUsd(returnTargetExpectedLow)}-${fmtUsd(returnTargetExpectedHigh)}`}
-              </strong>
-            </span>
-            <span>Entry window: <strong>{strategyEntryRules?.preferredDteRange?.min ?? 35}-{strategyEntryRules?.preferredDteRange?.max ?? 55} DTE, target {strategyEntryRules?.preferredDteRange?.target ?? 45}</strong></span>
-            <span>Short delta target: <strong>{strategyEntryRules?.shortDeltaRange?.target ?? 0.16}</strong></span>
-          </div>
-          {entryBlockers.length ? (
-            <div className="return-target-blockers">
-              <strong>New trade blockers:</strong> {entryBlockers.slice(0, 3).join(" ")}
-            </div>
-          ) : null}
-        </section>
-      ) : null}
-
       <section className="market-tape-section" aria-label="Market tape">
         <p className="market-tape-title">Market</p>
         <div className="market-tape-strip">
@@ -2784,117 +2744,6 @@ export default function App() {
         </div>
         {marketTapeLoading ? <p className="metric-helper market-tape-loading">Loading market tape...</p> : null}
         {!marketTapeLoading && marketTapeError ? <p className="metric-helper market-tape-loading">{marketTapeError}</p> : null}
-      </section>
-
-      <section className="panel daily-action-panel" aria-label="Daily action items">
-        <div className="daily-action-head">
-          <div>
-            <p className="eyebrow">Daily Action Items</p>
-            <h2>Mechanical Position Decisions</h2>
-            <p className="metric-helper daily-action-objective">
-              {dailyActionData?.objective || "For today, here are the positions that need action, why they need action, and what mechanical rule triggered the recommendation."}
-            </p>
-          </div>
-          <div className="daily-action-generated">
-            <span>{dailyActionData?.tradingDate || "Today"}</span>
-            <span>{dailyActionData?.generatedAt ? new Date(dailyActionData.generatedAt).toLocaleTimeString() : "Not generated"}</span>
-          </div>
-        </div>
-        <div className="daily-action-summary">
-          <span>Positions {dailyActionSummary.total ?? dailyActionRows.length}</span>
-          <span className={(dailyActionSummary.actionRequired || 0) > 0 ? "tone-warn" : "tone-good"}>Action required {dailyActionSummary.actionRequired ?? 0}</span>
-          <span>Discipline {dailyActionSummary.disciplineScore ?? "N/A"}/100</span>
-          <span>Close 50% {dailyActionSummary.closeAt50Profit ?? 0}</span>
-          <span>21 DTE {dailyActionSummary.manage21Dte ?? 0}</span>
-          <span>Adjust {dailyActionSummary.adjustTestedSide ?? 0}</span>
-          <span>Reduce risk {dailyActionSummary.reduceRisk ?? 0}</span>
-          <span>Warnings {dailyActionSummary.warnings ?? 0}</span>
-        </div>
-        <p className="metric-helper">{dailyActionData?.dailyReviewMessage || "No action today. Continue holding."}</p>
-        {dailyActionRows.length ? (
-          <ul className="daily-action-list">
-            {dailyActionRows.map((item) => {
-              const tone = dailyActionTone(item?.status, item?.verdict);
-              const profitPct = toFinite(item?.pnl?.pctOfMaxProfit);
-              const harvestPct = toFinite(item?.premium?.harvestPercent);
-              const bpr = toFinite(item?.risk?.buyingPowerUsed);
-              const dte = toFinite(item?.currentDte);
-              const healthScore = toFinite(item?.positionHealthScore);
-              const confidenceScore = toFinite(item?.confidenceScore);
-              const quantitativeReasons = Array.isArray(item?.quantitativeReasons) ? item.quantitativeReasons : [];
-              const rowKey = "daily-action-" + (item?.positionKey || item?.symbol || item?.ruleId || "row");
-              const acknowledged = Boolean(item?.acknowledged);
-              const snoozedUntil = item?.snoozedUntil ? new Date(item.snoozedUntil) : null;
-              const snoozedLabel = snoozedUntil && !Number.isNaN(snoozedUntil.getTime())
-                ? `Snoozed until ${snoozedUntil.toLocaleString()}`
-                : "";
-              const busyPrefix = item?.positionKey || "";
-              return (
-                <li key={rowKey} className={`daily-action-row tone-${tone}`}>
-                  <div className="daily-action-row-main">
-                    <span className={`daily-action-dot tone-${tone}`} />
-                    <strong>{item?.symbol || "N/A"}</strong>
-                    <span className="metric-helper">{item?.strategyLabel || formatStrategyLabel(item?.strategyType || "Option Strategy")}</span>
-                    <span className={`daily-action-verdict tone-${tone}`}>{item?.recommendation || dailyActionShortLabel(item?.verdict, item?.verdictLabel)}</span>
-                  </div>
-                  {acknowledged || snoozedLabel ? (
-                    <div className="daily-action-state-note">
-                      {acknowledged ? <span>Acknowledged</span> : null}
-                      {snoozedLabel ? <span>{snoozedLabel}</span> : null}
-                    </div>
-                  ) : null}
-                  <div className="daily-action-row-metrics">
-                    <span>{dte === null ? "DTE N/A" : `${Math.round(dte)} DTE`}</span>
-                    <span>{profitPct === null ? "P/L N/A" : `${fmtPct(profitPct)} of max profit`}</span>
-                    <span>{harvestPct === null ? "Harvest N/A" : `${fmtPct(harvestPct)} harvested`}</span>
-                    <span>{bpr === null ? "BPR N/A" : `BPR ${fmtUsd(bpr)}`}</span>
-                    <span>{healthScore === null ? "Health N/A" : `Health ${Math.round(healthScore)}/100`}</span>
-                    <span>{confidenceScore === null ? "Confidence N/A" : `Confidence ${Math.round(confidenceScore)}%`}</span>
-                    <span>{item?.riskLevel ? `Risk ${item.riskLevel}` : "Risk N/A"}</span>
-                  </div>
-                  <div className="daily-action-reason">
-                    <span><strong>Rule:</strong> {item?.ruleId || "N/A"}</span>
-                    <span><strong>Why:</strong> {item?.reason || "No mechanical trigger details available."}</span>
-                    {quantitativeReasons.length ? <span><strong>Metrics:</strong> {quantitativeReasons.slice(0, 5).join(" • ")}</span> : null}
-                    <span><strong>Action:</strong> {item?.requiredUserAction || item?.recommendedAction || "Hold and continue monitoring."}</span>
-                    <span><strong>Deadline:</strong> {item?.recommendedActionDeadline || "No action deadline"}</span>
-                  </div>
-                  <div className="daily-action-controls">
-                    <button
-                      type="button"
-                      className="mini-button"
-                      disabled={!item?.positionKey || Boolean(positionActionBusy[`${busyPrefix}:IGNORED`])}
-                      onClick={() => runPositionManagementAction(item, "IGNORED")}
-                    >
-                      {positionActionBusy[`${busyPrefix}:IGNORED`] ? "Saving..." : "Acknowledge"}
-                    </button>
-                    <button
-                      type="button"
-                      className="mini-button"
-                      disabled={!item?.positionKey || Boolean(positionActionBusy[`${busyPrefix}:SNOOZED`])}
-                      onClick={() => runPositionManagementAction(item, "SNOOZED")}
-                    >
-                      {positionActionBusy[`${busyPrefix}:SNOOZED`] ? "Saving..." : "Snooze 24h"}
-                    </button>
-                    <button
-                      type="button"
-                      className="mini-button subtle-danger"
-                      disabled={!item?.positionKey || Boolean(positionActionBusy[`${busyPrefix}:CLOSED`])}
-                      onClick={() => runPositionManagementAction(item, "CLOSED")}
-                    >
-                      {positionActionBusy[`${busyPrefix}:CLOSED`] ? "Saving..." : "Mark closed"}
-                    </button>
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        ) : (
-          <div className="daily-action-empty">
-            <strong>No option positions available for daily action review.</strong>
-            <span className="metric-helper">This section will populate after the report contains option strategy rows.</span>
-          </div>
-        )}
       </section>
 
       {showSignalModules ? (
@@ -3453,11 +3302,33 @@ export default function App() {
                   </article>
                 ) : (
                   <article className="panel open-positions-list-card">
-                    <h3>{actionTierPositionCards.length ? "Open positions" : "All open positions within plan"}</h3>
+                    <div className="open-positions-unified-head">
+                      <div>
+                        <p className="eyebrow">Daily Action Items</p>
+                        <h3>Mechanical Position Decisions</h3>
+                        <p className="metric-helper daily-action-objective">
+                          {dailyActionData?.objective || "For today, here are the positions that need action, why they need action, and what mechanical rule triggered the recommendation."}
+                        </p>
+                      </div>
+                      <div className="daily-action-generated">
+                        <span>{dailyActionData?.tradingDate || "Today"}</span>
+                        <span>{dailyActionData?.generatedAt ? new Date(dailyActionData.generatedAt).toLocaleTimeString() : "Not generated"}</span>
+                      </div>
+                    </div>
+                    <div className="daily-action-summary open-positions-action-summary">
+                      <span>Positions {dailyActionSummary.total ?? dailyActionRows.length}</span>
+                      <span className={(dailyActionSummary.actionRequired || 0) > 0 ? "tone-warn" : "tone-good"}>Action required {dailyActionSummary.actionRequired ?? 0}</span>
+                      <span>Discipline {dailyActionSummary.disciplineScore ?? "N/A"}/100</span>
+                      <span>Close 50% {dailyActionSummary.closeAt50Profit ?? 0}</span>
+                      <span>21 DTE {dailyActionSummary.manage21Dte ?? 0}</span>
+                      <span>Adjust {dailyActionSummary.adjustTestedSide ?? 0}</span>
+                      <span>Reduce risk {dailyActionSummary.reduceRisk ?? 0}</span>
+                      <span>Warnings {dailyActionSummary.warnings ?? 0}</span>
+                    </div>
                     <p className="metric-helper">
-                      {actionTierPositionCards.length
+                      {dailyActionData?.dailyReviewMessage || (actionTierPositionCards.length
                         ? "Action-required and within-plan positions are shown in one list."
-                        : "All criteria are currently met."}
+                        : "All criteria are currently met.")}
                     </p>
                     <ul className="open-positions-list">
                       {filteredPositionCards.map((card) => {
@@ -3491,9 +3362,20 @@ export default function App() {
                           : "";
                         const symbolKey = String(ticker.symbol || "").toUpperCase();
                         const strategyKey = String(p?.structure || p?.strategy_type || "").toLowerCase();
+                        const normalizedStrategyKey = strategyKey.replace(/[^a-z0-9]/g, "");
                         const positionIdKey = String(
                           p?.position_id || p?.strategy_group_id || card?.positionKey || ""
                         ).trim();
+                        const dailyActionItem =
+                          (card?.positionKey && dailyActionByPosition.get(`POSITION:${card.positionKey}`)) ||
+                          (positionIdKey && dailyActionByPosition.get(`POSITION:${positionIdKey}`)) ||
+                          (normalizedStrategyKey && dailyActionByPosition.get(`SYMBOL:${symbolKey}|${normalizedStrategyKey}`)) ||
+                          dailyActionByPosition.get(`SYMBOL:${symbolKey}`) ||
+                          null;
+                        const dailyActionItemTone = dailyActionTone(dailyActionItem?.status, dailyActionItem?.verdict);
+                        const dailyActionLabel = dailyActionItem
+                          ? dailyActionItem?.recommendation || dailyActionShortLabel(dailyActionItem?.verdict, dailyActionItem?.verdictLabel)
+                          : "";
                         const actionBundle =
                           (positionIdKey && positionChecklistBySymbol.get(`POSITION:${positionIdKey}`)) ||
                           (strategyKey && positionChecklistBySymbol.get(`SYMBOL:${symbolKey}|${strategyKey}`)) ||
@@ -3518,7 +3400,7 @@ export default function App() {
                         const bprSharePct = toFinite(bprShare);
                         const thetaSharePct = toFinite(thetaShare);
                         const showShareLine = (bprSharePct !== null && bprSharePct >= 0.1) || (thetaSharePct !== null && thetaSharePct >= 0.1);
-                        const canReview = tier !== "GREEN";
+                        const canReview = tier !== "GREEN" || Boolean(dailyActionItem);
                         const rowKey = `open-row-${String(card?.positionKey || positionIdKey || `${symbolKey}-${strategyKey || "strategy"}-${String(p.expiration_cycle || p.expiration_date || "NA")}`)}`;
                         const isExpanded = Boolean(expandedOpenPositionRows[rowKey]);
                         const positionBpr =
@@ -3559,6 +3441,9 @@ export default function App() {
                                 {premiumExpansionTriggered ? (
                                   <span className="snapshot-close-winner-chip suggest_close">Premium expansion</span>
                                 ) : null}
+                                {dailyActionLabel ? (
+                                  <span className={`daily-action-verdict tone-${dailyActionItemTone}`}>{dailyActionLabel}</span>
+                                ) : null}
                                 <span className={`position-badge status-${tier.toLowerCase()}`}>{card.managementBadge}</span>
                                 {canReview ? (
                                   <button
@@ -3575,6 +3460,49 @@ export default function App() {
 
                             {canReview && isExpanded ? (
                               <div className="open-position-review-panel">
+                                {dailyActionItem ? (
+                                  <div className={`open-position-daily-action tone-${dailyActionItemTone}`}>
+                                    <div className="daily-action-reason">
+                                      <span><strong>Verdict:</strong> {dailyActionItem?.verdictLabel || dailyActionLabel}</span>
+                                      <span><strong>Rule:</strong> {dailyActionItem?.ruleId || "N/A"}</span>
+                                      <span><strong>Why:</strong> {dailyActionItem?.reason || "No mechanical trigger details available."}</span>
+                                      <span><strong>Action:</strong> {dailyActionItem?.requiredUserAction || dailyActionItem?.recommendedAction || "Hold and continue monitoring."}</span>
+                                      <span><strong>Deadline:</strong> {dailyActionItem?.recommendedActionDeadline || "No action deadline"}</span>
+                                    </div>
+                                    {dailyActionItem?.acknowledged || dailyActionItem?.snoozedUntil ? (
+                                      <div className="daily-action-state-note">
+                                        {dailyActionItem?.acknowledged ? <span>Acknowledged</span> : null}
+                                        {dailyActionItem?.snoozedUntil ? <span>Snoozed until {new Date(dailyActionItem.snoozedUntil).toLocaleString()}</span> : null}
+                                      </div>
+                                    ) : null}
+                                    <div className="daily-action-controls">
+                                      <button
+                                        type="button"
+                                        className="mini-button"
+                                        disabled={!dailyActionItem?.positionKey || Boolean(positionActionBusy[`${dailyActionItem?.positionKey}:IGNORED`])}
+                                        onClick={() => runPositionManagementAction(dailyActionItem, "IGNORED")}
+                                      >
+                                        {positionActionBusy[`${dailyActionItem?.positionKey}:IGNORED`] ? "Saving..." : "Acknowledge"}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="mini-button"
+                                        disabled={!dailyActionItem?.positionKey || Boolean(positionActionBusy[`${dailyActionItem?.positionKey}:SNOOZED`])}
+                                        onClick={() => runPositionManagementAction(dailyActionItem, "SNOOZED")}
+                                      >
+                                        {positionActionBusy[`${dailyActionItem?.positionKey}:SNOOZED`] ? "Saving..." : "Snooze 24h"}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="mini-button subtle-danger"
+                                        disabled={!dailyActionItem?.positionKey || Boolean(positionActionBusy[`${dailyActionItem?.positionKey}:CLOSED`])}
+                                        onClick={() => runPositionManagementAction(dailyActionItem, "CLOSED")}
+                                      >
+                                        {positionActionBusy[`${dailyActionItem?.positionKey}:CLOSED`] ? "Saving..." : "Mark closed"}
+                                      </button>
+                                    </div>
+                                  </div>
+                                ) : null}
                                 <div className="open-position-top-actions">
                                   {topIssue ? <p><strong>Status reason:</strong> {topIssue}</p> : null}
                                   {topNextStep ? <p><strong>Next action:</strong> {topNextStep}</p> : null}
