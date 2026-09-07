@@ -1,5 +1,5 @@
 {
-  "ruleset_sha": "3fe3da7b30ee577b66c8edcde423dee9b1f01d492d2801373dbbd9cde7059365",
+  "ruleset_sha": "744e256fca12164845769d8f6fea98ff69174dca9629ed5c9af401cd0160dd15",
   "account": {
     "net_liq_usd": 50000,
     "bpr_used_usd": 320,
@@ -135,7 +135,7 @@
       "message": "Portfolio delta exceeds ±25. Rebalance required.",
       "symbol": null
     },
-    "other_signals_count": 3,
+    "other_signals_count": 2,
     "top_drivers": [
       {
         "type": "RISK",
@@ -145,15 +145,6 @@
         "time_sensitivity": "TODAY",
         "rule_id": "R_PORTFOLIO_DELTA_ACT_NOW",
         "message": "Portfolio delta exceeds ±25. Rebalance required."
-      },
-      {
-        "type": "RISK",
-        "tier": "ACT_NOW",
-        "severity_tier": "HIGH",
-        "category": "Concentration",
-        "time_sensitivity": "TODAY",
-        "rule_id": "R_TECH_CONCENTRATION_ACT_NOW",
-        "message": "Tech concentration ≥ 75% of BPR. Reduce correlation risk."
       },
       {
         "type": "MAINTENANCE",
@@ -166,28 +157,6 @@
       }
     ],
     "action_queue": [
-      {
-        "priority": 3,
-        "action": "reduce_correlated_positions",
-        "scope": "portfolio",
-        "reason_rule_id": "R_TECH_CONCENTRATION_ACT_NOW",
-        "severity_tier": "HIGH",
-        "category": "Concentration",
-        "time_sensitivity": "TODAY",
-        "ui_lane": "ACT_NOW",
-        "action_id": "f81e23bccf5852aa08add0612468875b76d63c8c5e61aa3f0a20c2dca4a570a8"
-      },
-      {
-        "priority": 3,
-        "action": "diversify_underlyings",
-        "scope": "portfolio",
-        "reason_rule_id": "R_TECH_CONCENTRATION_ACT_NOW",
-        "severity_tier": "HIGH",
-        "category": "Concentration",
-        "time_sensitivity": "TODAY",
-        "ui_lane": "ACT_NOW",
-        "action_id": "baae066d1bd4aeaf11bcd60a1acb76ea9b3929dcb90ffcec4d6cf3b2f35bf2fb"
-      },
       {
         "priority": 5,
         "action": "close_position",
@@ -221,14 +190,6 @@
           "rule_id": "R_PORTFOLIO_DELTA_ACT_NOW",
           "rule_trigger": "Portfolio delta exceeds ±25. Rebalance required.",
           "recommended_next_step": "Rebalance Delta"
-        },
-        {
-          "severity_tier": "HIGH",
-          "category": "Concentration",
-          "time_sensitivity": "TODAY",
-          "rule_id": "R_TECH_CONCENTRATION_ACT_NOW",
-          "rule_trigger": "Tech concentration ≥ 75% of BPR. Reduce correlation risk.",
-          "recommended_next_step": "Reduce Correlated Positions"
         }
       ],
       "prepare": [],
@@ -297,27 +258,6 @@
         "default_visibility": "shown",
         "cooldown_minutes": 1440,
         "dedupe_key": "r_portfolio_delta_act_now",
-        "affected_symbols": [],
-        "affected_count": 1
-      },
-      {
-        "group": "RISK",
-        "tier": "ACT_NOW",
-        "severity_tier": "HIGH",
-        "category": "Concentration",
-        "time_sensitivity": "TODAY",
-        "ui_lane": "ACT_NOW",
-        "risk_estimate": 0.45,
-        "rule_id": "R_TECH_CONCENTRATION_ACT_NOW",
-        "message": "Tech concentration ≥ 75% of BPR. Reduce correlation risk.",
-        "actions": [
-          "reduce_correlated_positions",
-          "diversify_underlyings"
-        ],
-        "blocks_portfolio_green": true,
-        "default_visibility": "shown",
-        "cooldown_minutes": 1440,
-        "dedupe_key": "r_tech_concentration_act_now",
         "affected_symbols": [],
         "affected_count": 1
       }
@@ -407,7 +347,7 @@
       "open_positions_state": "RED",
       "open_positions_prs_delta": 0,
       "open_positions_prs_accel_ema_delta": 0,
-      "open_positions_action_queue_count": 3,
+      "open_positions_action_queue_count": 1,
       "open_positions_short_strike_breached_count": 0,
       "open_positions_dte_le_5_count": 0,
       "open_positions_gamma_high_dte_le_7_count": 0,

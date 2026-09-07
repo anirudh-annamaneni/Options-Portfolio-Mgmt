@@ -16,6 +16,16 @@ const CLOSE_ALLOW_MANUAL_OVERRIDE = String(
   process.env.POSITION_CLOSE_ALLOW_MANUAL_OVERRIDE || "true"
 ).toLowerCase() !== "false";
 const BROKER_QUOTE_STALE_MS = Math.max(60_000, Number(process.env.BROKER_QUOTE_STALE_MS || DEFAULT_STALE_MS));
+const UNDEFINED_RISK_BPR_LIMIT_PCT_NET_LIQ = clamp(
+  firstFinite(process.env.POSITION_UNDEFINED_RISK_BPR_LIMIT_PCT_NET_LIQ, 0.05),
+  0,
+  1
+);
+const DEFINED_RISK_BPR_LIMIT_PCT_NET_LIQ = clamp(
+  firstFinite(process.env.POSITION_DEFINED_RISK_BPR_LIMIT_PCT_NET_LIQ, 0.10),
+  0,
+  1
+);
 
 export const OPTION_MANAGEMENT_VERDICTS = Object.freeze({
   HOLD: "HOLD",
@@ -432,6 +442,9 @@ function normalizeManagedPosition(position = {}, ticker = {}, report = {}, index
   const bprPctOfPortfolio = bpr !== null && totalBpr !== null && totalBpr > 0
     ? bpr / totalBpr
     : firstFinite(position.bpr_share, position.bpr_pct_of_option_bp_used);
+  const netLiq = firstFinite(report?.account?.net_liq_usd, report?.portfolio?.metrics?.net_liq_usd);
+  const bprPctOfNetLiq = bpr !== null && netLiq !== null && netLiq > 0 ? bpr / netLiq : null;
+  const riskDefined = Boolean(position.risk_defined ?? position.riskDefined);
 
   return {
     positionKey,
@@ -472,6 +485,8 @@ function normalizeManagedPosition(position = {}, ticker = {}, report = {}, index
     shortStrikeAbsDeltaMax: normalizeRatio(firstFinite(position.short_strike_abs_delta_max, position.shortStrikeAbsDeltaMax)),
     buyingPowerUsed: bpr,
     bprPctOfPortfolio,
+    bprPctOfNetLiq,
+    riskDefined,
     maxRisk: firstFinite(position.max_risk_usd, position.maxRiskUsd, position.max_loss_usd, position.maxLossUsd),
     quoteUpdatedAt: position.quote_updated_at || position.quoteUpdatedAt || position.market_data_updated_at || position.marketDataUpdatedAt || null,
     stale: Boolean(position.quote_stale || position.data_stale || position.stale || position.broker_data_stale),
@@ -550,7 +565,7 @@ function computePositionHealth(model = {}) {
   const touch = model.touchProbability;
   if (touch !== null) {
     if (touch >= 0.65) {
-      score -= 22;
+      score -= dte !== null && dte <= 21 ? 22 : dte !== null && dte <= 30 ? 13 : 7;
       drivers.push(`Touch probability ${Math.round(touch * 100)}%`);
     } else if (touch >= 0.45) {
       score -= 13;
@@ -567,19 +582,22 @@ function computePositionHealth(model = {}) {
       score -= 18;
       drivers.push(`Short strike delta ${round(shortDelta, 2)}`);
     } else if (shortDelta >= 0.3) {
-      score -= 10;
+      score -= dte !== null && dte <= 21 ? 10 : 5;
       drivers.push(`Short strike delta ${round(shortDelta, 2)}`);
     }
   }
 
-  const bprShare = model.bprPctOfPortfolio;
-  if (bprShare !== null) {
-    if (bprShare >= 0.18) {
+  const bprPctOfNetLiq = model.bprPctOfNetLiq;
+  const bprLimitPct = model.riskDefined
+    ? DEFINED_RISK_BPR_LIMIT_PCT_NET_LIQ
+    : UNDEFINED_RISK_BPR_LIMIT_PCT_NET_LIQ;
+  if (bprPctOfNetLiq !== null) {
+    if (bprPctOfNetLiq >= bprLimitPct) {
       score -= 20;
-      drivers.push(`BPR share ${Math.round(bprShare * 100)}%`);
-    } else if (bprShare >= 0.12) {
+      drivers.push(`BPR is ${(bprPctOfNetLiq * 100).toFixed(1)}% of net liquidity`);
+    } else if (bprPctOfNetLiq >= bprLimitPct * 0.8) {
       score -= 10;
-      drivers.push(`BPR share ${Math.round(bprShare * 100)}%`);
+      drivers.push(`BPR is ${(bprPctOfNetLiq * 100).toFixed(1)}% of net liquidity`);
     }
   }
 
@@ -746,6 +764,11 @@ function makeDecision(model, partial) {
     risk: {
       buyingPowerUsed: round(model.buyingPowerUsed, 2),
       bprPctOfPortfolio: round(model.bprPctOfPortfolio, 4),
+      bprPctOfNetLiq: round(model.bprPctOfNetLiq, 4),
+      bprLimitPctOfNetLiq: model.riskDefined
+        ? DEFINED_RISK_BPR_LIMIT_PCT_NET_LIQ
+        : UNDEFINED_RISK_BPR_LIMIT_PCT_NET_LIQ,
+      riskDefined: model.riskDefined,
       maxRisk: round(model.maxRisk, 2),
       shortStrikeAbsDeltaMax: round(model.shortStrikeAbsDeltaMax, 4),
     },
@@ -883,15 +906,18 @@ function evaluateDailyChecklist(model = {}, context = {}) {
     });
   }
 
-  const bprShare = model.bprPctOfPortfolio;
-  if (bprShare !== null && bprShare >= 0.18) {
-    pushSignal(signals, "strategy_row", "bprPctOfPortfolio", bprShare, "WARNING_RISK_LIMITS");
+  const bprPctOfNetLiq = model.bprPctOfNetLiq;
+  const bprLimitPct = model.riskDefined
+    ? DEFINED_RISK_BPR_LIMIT_PCT_NET_LIQ
+    : UNDEFINED_RISK_BPR_LIMIT_PCT_NET_LIQ;
+  if (bprPctOfNetLiq !== null && bprPctOfNetLiq >= bprLimitPct) {
+    pushSignal(signals, "strategy_row", "bprPctOfNetLiq", bprPctOfNetLiq, "WARNING_RISK_LIMITS");
     return makeDecision(model, {
       verdict: OPTION_MANAGEMENT_VERDICTS.WARNING_RISK_LIMITS,
       status: "RED",
       urgency: "NOW",
       ruleId: "WARNING_RISK_LIMITS",
-      reason: `Position uses ${Math.round(bprShare * 100)}% of tracked option buying power, above the 18% concentration limit.`,
+      reason: `Position BPR is ${(bprPctOfNetLiq * 100).toFixed(1)}% of net liquidity, at or above the ${(bprLimitPct * 100).toFixed(1)}% ${model.riskDefined ? "defined" : "undefined"}-risk limit.`,
       recommendedAction: "Reduce size or avoid adding correlated exposure.",
       sourceSignals: signals,
       acknowledged,

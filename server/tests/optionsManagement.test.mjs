@@ -111,7 +111,10 @@ function mkReport(positions = [], overrides = {}) {
     source: overrides.source || "live",
     fetchState: overrides.fetchState || overrides.fetch_state || "OK",
     fetch_state: overrides.fetch_state || overrides.fetchState || "OK",
-    account: { account_number: overrides.accountNumber || "TEST_ACCOUNT" },
+    account: {
+      account_number: overrides.accountNumber || "TEST_ACCOUNT",
+      net_liq_usd: overrides.netLiq ?? 50_000,
+    },
     errors: overrides.errors || [],
     partial: overrides.partial || false,
     tickers: Array.from(grouped.values()),
@@ -124,6 +127,43 @@ function mkReport(positions = [], overrides = {}) {
     },
     ...overrides.extra,
   };
+}
+
+// A lone, small defined-risk position is not a concentration breach merely
+// because it represents 100% of the currently deployed option BPR.
+{
+  const decision = firstDecision(mkPosition({
+    underlying_symbol: "TSLA",
+    position_key: "TSLA|put_credit_spread|2026-10-16|330P-340P",
+    structure: "put_credit_spread",
+    strategy_type: "put_credit_spread",
+    strategy_label: "Put Credit Spread",
+    risk_defined: true,
+    dte: 39,
+    bpr_usd: 650,
+    touch_probability: 0.728,
+    short_strike_abs_delta_max: 0.364,
+  }), {
+    reportOverrides: { totalBpr: 650, netLiq: 29_443.51 },
+  });
+  assert.equal(decision.verdict, OPTION_MANAGEMENT_VERDICTS.HOLD);
+  assert.equal(decision.ruleId, "MANAGEMENT_GREEN_ON_PLAN");
+  assert.equal(decision.risk.bprPctOfPortfolio, 1);
+  assert.equal(decision.risk.bprPctOfNetLiq, 0.0221);
+  assert.equal(decision.risk.riskDefined, true);
+}
+
+// Net-liquidity position sizing still produces a hard warning when breached.
+{
+  const decision = firstDecision(mkPosition({
+    bpr_usd: 3_000,
+    risk_defined: false,
+  }), {
+    reportOverrides: { totalBpr: 3_000, netLiq: 50_000 },
+  });
+  assert.equal(decision.verdict, OPTION_MANAGEMENT_VERDICTS.WARNING_RISK_LIMITS);
+  assert.equal(decision.ruleId, "WARNING_RISK_LIMITS");
+  assert.equal(decision.risk.bprPctOfNetLiq, 0.06);
 }
 
 function firstDecision(position, options = {}) {

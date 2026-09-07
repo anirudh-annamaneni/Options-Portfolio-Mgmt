@@ -437,16 +437,63 @@
       {
         "id": "R_SHORT_DELTA_ACT_NOW",
         "scope": "position",
-        "tier": "ACT_NOW",
+        "tier": "DYNAMIC",
         "group": "RISK",
-        "when": {
-          "metric": "short_strike_abs_delta_max",
-          "op": ">",
-          "value": 0.35
-        },
-        "message": "Short strike delta > 0.35. Elevated touch risk. Adjust.",
-        "actions": [
-          "evaluate_roll_out_in_time"
+        "branches": [
+          {
+            "tier": "ACT_NOW",
+            "when": {
+              "metric": "short_strike_abs_delta_max",
+              "op": ">=",
+              "value": 0.45
+            },
+            "message": "Short strike delta >= 0.45. Elevated directional risk requires adjustment review.",
+            "actions": [
+              "evaluate_roll_out_in_time"
+            ]
+          },
+          {
+            "tier": "ACT_NOW",
+            "when": {
+              "all": [
+                {
+                  "metric": "short_strike_abs_delta_max",
+                  "op": ">",
+                  "value": 0.35
+                },
+                {
+                  "metric": "dte",
+                  "op": "<=",
+                  "value": 21
+                }
+              ]
+            },
+            "message": "Short strike delta > 0.35 inside 21 DTE. Adjustment review required.",
+            "actions": [
+              "evaluate_roll_out_in_time"
+            ]
+          },
+          {
+            "tier": "PREPARE",
+            "when": {
+              "all": [
+                {
+                  "metric": "short_strike_abs_delta_max",
+                  "op": ">",
+                  "value": 0.35
+                },
+                {
+                  "metric": "dte",
+                  "op": ">",
+                  "value": 21
+                }
+              ]
+            },
+            "message": "Short strike delta > 0.35 with more than 21 DTE. Monitor and prepare an adjustment plan.",
+            "actions": [
+              "prepare_roll_plan"
+            ]
+          }
         ],
         "blocks_portfolio_green": true,
         "default_visibility": "shown",
@@ -525,11 +572,20 @@
         "tier": "ACT_NOW",
         "group": "RISK",
         "when": {
-          "metric": "tech_bpr_pct_total_bpr",
-          "op": ">=",
-          "value": 0.75
+          "all": [
+            {
+              "metric": "tech_bpr_pct_total_bpr",
+              "op": ">=",
+              "value": 0.75
+            },
+            {
+              "metric": "bpr_used_pct_netliq",
+              "op": ">=",
+              "value": 0.2
+            }
+          ]
         },
-        "message": "Tech concentration ≥ 75% of BPR. Reduce correlation risk.",
+        "message": "Tech concentration is ≥75% while options BPR is ≥20% of net liquidity. Reduce correlation risk.",
         "actions": [
           "reduce_correlated_positions",
           "diversify_underlyings"

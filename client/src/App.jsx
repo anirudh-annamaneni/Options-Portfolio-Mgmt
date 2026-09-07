@@ -1573,6 +1573,7 @@ export default function App() {
           closeWinnerStatus,
           premiumCollectedUsd,
           positionGroup,
+          riskDefined: Boolean(position?.risk_defined ?? position?.riskDefined),
           strategyLabel: String(position?.strategy_label || optionPositionLabel(position)).trim(),
           thesisLabel: String(position?.thesis_label || "").trim(),
           managementBadge: managementBadgeLabel(position, tier),
@@ -1590,11 +1591,16 @@ export default function App() {
     return baseRows
       .map((row) => {
         const bprShare = totalBpr > 0 && row.positionBpr !== null ? row.positionBpr / totalBpr : null;
+        const bprPctNetLiq = netLiq > 0 && row.positionBpr !== null ? row.positionBpr / netLiq : null;
+        const bprLimitPctNetLiq = row.riskDefined ? 0.10 : 0.05;
         const thetaShare = totalTheta > 0 ? row.thetaExposure / totalTheta : null;
         const deltaAbsShare = totalAbsDelta > 0 ? row.deltaExposureAbs / totalAbsDelta : null;
         return {
           ...row,
           bprShare,
+          bprPctNetLiq,
+          bprLimitPctNetLiq,
+          concentrationUtilization: bprPctNetLiq === null ? null : bprPctNetLiq / bprLimitPctNetLiq,
           thetaShare,
           deltaAbsShare,
         };
@@ -1610,7 +1616,7 @@ export default function App() {
         if (symbolDiff !== 0) return symbolDiff;
         return String(a.position?.structure || "").localeCompare(String(b.position?.structure || ""));
       });
-  }, [tickers]);
+  }, [netLiq, tickers]);
   const filteredPositionCards = useMemo(() => {
     if (openPositionFilter === "earnings") return positionCards.filter((row) => row.hasEarningsSoon);
     if (openPositionFilter === "weak_em") return positionCards.filter((row) => row.coverageMin !== null && row.coverageMin < 1.3);
@@ -1683,6 +1689,9 @@ export default function App() {
       thetaShare: toFinite(row?.thetaShare) ?? 0,
       deltaAbsShare: toFinite(row?.deltaAbsShare) ?? 0,
       bprUsd: toFinite(row?.positionBpr) ?? 0,
+      bprPctNetLiq: toFinite(row?.bprPctNetLiq),
+      bprLimitPctNetLiq: toFinite(row?.bprLimitPctNetLiq),
+      concentrationUtilization: toFinite(row?.concentrationUtilization),
     }));
     const groupMap = new Map();
     for (const row of symbolRows) {
@@ -1704,19 +1713,19 @@ export default function App() {
     }
     const groupRows = [...groupMap.values()];
     const topByBpr = [...symbolRows].sort((a, b) => b.bprShare - a.bprShare)[0] || null;
+    const topByConcentration = [...symbolRows]
+      .filter((row) => row.concentrationUtilization !== null)
+      .sort((a, b) => b.concentrationUtilization - a.concentrationUtilization)[0] || null;
     const topByTheta = [...symbolRows].sort((a, b) => b.thetaShare - a.thetaShare)[0] || null;
     const topByGroupBpr = [...groupRows].sort((a, b) => b.bprShare - a.bprShare)[0] || null;
     let topTone = "good";
-    if (topByBpr) {
-      if (topByBpr.bprShare >= 0.18) topTone = "bad";
-      else if (topByBpr.bprShare >= 0.12) topTone = "warn";
-    }
-    if (topByGroupBpr) {
-      if (topByGroupBpr.bprShare >= 0.35) topTone = "bad";
-      else if (topByGroupBpr.bprShare >= 0.25 && topTone !== "bad") topTone = "warn";
+    if (topByConcentration) {
+      if (topByConcentration.concentrationUtilization >= 1) topTone = "bad";
+      else if (topByConcentration.concentrationUtilization >= 0.8) topTone = "warn";
     }
     return {
       topByBpr,
+      topByConcentration,
       topByTheta,
       topByGroupBpr,
       topTone,
@@ -2181,13 +2190,19 @@ export default function App() {
   }, [delta, deltaLimitAbs]);
   const weakCoverageCount = Math.round(toFinite(strategyHealth?.weakExpectedMoveCoverageCount) ?? 0);
   const weakCoverageRatio = positionCards.length > 0 ? weakCoverageCount / positionCards.length : 0;
-  const topConcentrationShare = toFinite(concentrationSummary?.topByBpr?.bprShare);
+  const topConcentrationPctNetLiq = toFinite(concentrationSummary?.topByConcentration?.bprPctNetLiq);
+  const topConcentrationLimitPct = toFinite(concentrationSummary?.topByConcentration?.bprLimitPctNetLiq);
+  const topConcentrationUtilization = toFinite(concentrationSummary?.topByConcentration?.concentrationUtilization);
   const highGammaNearExpiryCount = useMemo(
     () => positionCards.filter((row) => row.dte < 7 && gammaLevel(row.position) === "High").length,
     [positionCards]
   );
-  const highTouchCount = useMemo(
-    () => positionCards.filter((row) => (toFinite(row?.position?.touch_probability) ?? 0) > 0.65).length,
+  const criticalHighTouchCount = useMemo(
+    () => positionCards.filter((row) => row.dte <= 30 && (toFinite(row?.position?.touch_probability) ?? 0) > 0.65).length,
+    [positionCards]
+  );
+  const elevatedHighTouchCount = useMemo(
+    () => positionCards.filter((row) => row.dte > 30 && (toFinite(row?.position?.touch_probability) ?? 0) > 0.65).length,
     [positionCards]
   );
   const portfolioHealthState = useMemo(() => {
@@ -2206,20 +2221,25 @@ export default function App() {
     if (highGammaNearExpiryCount > 0) {
       redConditions.push(`${highGammaNearExpiryCount} position${highGammaNearExpiryCount === 1 ? "" : "s"} with DTE < 7 and high gamma risk`);
     }
-    if (highTouchCount > 0) {
-      redConditions.push(`${highTouchCount} position${highTouchCount === 1 ? "" : "s"} have touch probability above 65%`);
+    if (criticalHighTouchCount > 0) {
+      redConditions.push(`${criticalHighTouchCount} position${criticalHighTouchCount === 1 ? "" : "s"} inside 30 DTE have touch probability above 65%`);
+    }
+    if (elevatedHighTouchCount > 0) {
+      amberConditions.push(`${elevatedHighTouchCount} position${elevatedHighTouchCount === 1 ? "" : "s"} above 30 DTE have elevated touch probability`);
     }
     if (weakCoverageRatio > 0.3) {
       amberConditions.push(`Weak strike coverage in ${weakCoverageCount}/${positionCards.length} positions`);
     }
-    if (topConcentrationShare !== null && topConcentrationShare > 0.15) {
-      amberConditions.push(`Top concentration ${fmtPct(topConcentrationShare, { digits: 1 })} exceeds 15%`);
+    if (topConcentrationUtilization !== null && topConcentrationUtilization >= 1) {
+      redConditions.push(`Top position BPR ${fmtPct(topConcentrationPctNetLiq, { digits: 1 })} meets or exceeds its ${fmtPct(topConcentrationLimitPct, { digits: 1 })} net-liquidity limit`);
+    } else if (topConcentrationUtilization !== null && topConcentrationUtilization >= 0.8) {
+      amberConditions.push(`Top position BPR is near its net-liquidity concentration limit`);
     }
 
     let key = "HEALTHY";
     if (redConditions.length > 0) {
       key = "ACTION_NEEDED";
-    } else if (amberConditions.length > 1) {
+    } else if (amberConditions.length > 0) {
       key = "MONITOR";
     }
 
@@ -2239,8 +2259,10 @@ export default function App() {
       suggestedAction = "Reduce exposure and avoid opening new risk until buying power normalizes.";
     } else if (highGammaNearExpiryCount > 0) {
       suggestedAction = "Roll or close near-expiry high-gamma positions to reduce tail risk.";
-    } else if (highTouchCount > 0) {
+    } else if (criticalHighTouchCount > 0) {
       suggestedAction = "Defend tested positions by reducing size or rolling the tested side.";
+    } else if (elevatedHighTouchCount > 0) {
+      suggestedAction = "Monitor the tested side and prepare a roll plan; no immediate adjustment is required outside 30 DTE.";
     } else if (amberConditions.some((item) => item.toLowerCase().includes("delta"))) {
       suggestedAction = "Avoid adding additional bullish or bearish delta until utilization drops.";
     }
@@ -2249,9 +2271,12 @@ export default function App() {
     bprPct,
     deltaUtilization,
     highGammaNearExpiryCount,
-    highTouchCount,
+    criticalHighTouchCount,
+    elevatedHighTouchCount,
     positionCards.length,
-    topConcentrationShare,
+    topConcentrationLimitPct,
+    topConcentrationPctNetLiq,
+    topConcentrationUtilization,
     weakCoverageCount,
     weakCoverageRatio,
   ]);
@@ -2288,10 +2313,10 @@ export default function App() {
       ? null
       : (bprCapPct !== null && bprCapPct > 0 ? bprPct / bprCapPct : bprPct);
     const bprScoreRaw = bprUtilizationRatio === null ? null : clamp(bprUtilizationRatio, 0, 1.25) * 100;
-    const concentrationScoreRaw = topConcentrationShare === null ? null : clamp(topConcentrationShare / 0.2, 0, 1.25) * 100;
+    const concentrationScoreRaw = topConcentrationUtilization === null ? null : clamp(topConcentrationUtilization, 0, 1.25) * 100;
     const coverageScoreRaw = clamp(weakCoverageRatio, 0, 1.25) * 100;
     const dteRiskScoreRaw = clamp(totalPositions > 0 ? nearGammaWindowCount / totalPositions : 0, 0, 1.25) * 100;
-    const topSymbol = concentrationSummary?.topByBpr?.symbol || "N/A";
+    const topSymbol = concentrationSummary?.topByConcentration?.symbol || "N/A";
     const toAxis = (key, label, shortLabel, rawScore, helper, toneOverride = null) => {
       const score = rawScore === null ? 0 : Math.round(clamp(rawScore, 0, 100));
       return {
@@ -2339,9 +2364,9 @@ export default function App() {
         "Concentration",
         "Concentration",
         concentrationScoreRaw,
-        topConcentrationShare === null
+        topConcentrationPctNetLiq === null
           ? "No concentration data"
-          : `${topSymbol} at ${fmtPct(topConcentrationShare, { digits: 1 })} BPR share`
+          : `${topSymbol} at ${fmtPct(topConcentrationPctNetLiq, { digits: 1 })} of net liq${topConcentrationLimitPct === null ? "" : ` (${fmtPct(topConcentrationLimitPct, { digits: 1 })} cap)`}`
       ),
       toAxis(
         "coverage",
@@ -2365,14 +2390,16 @@ export default function App() {
   }, [
     bprCapPct,
     bprPct,
-    concentrationSummary?.topByBpr?.symbol,
+    concentrationSummary?.topByConcentration?.symbol,
     delta,
     deltaLimitAbs,
     deltaUtilization,
     nearGammaWindowCount,
     positionCards.length,
     strategyHealth?.positionsHighGammaRiskCount,
-    topConcentrationShare,
+    topConcentrationLimitPct,
+    topConcentrationPctNetLiq,
+    topConcentrationUtilization,
     weakCoverageCount,
     weakCoverageRatio,
   ]);

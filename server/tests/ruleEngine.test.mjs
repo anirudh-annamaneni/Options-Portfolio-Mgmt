@@ -150,6 +150,19 @@ const baseBalances = { equity: 50000, 'buying-power': 35000 };
   assert.equal(report.account.bpr_used_pct_netliq, 0.022);
   assert.equal(report.account.broker_used_derivative_bp_usd, 20077.58);
   assert.equal(report.tickers.some((ticker) => ticker.symbol === 'MU'), false);
+  assert.equal(report.portfolio.alerts.some((item) => item.rule_id === 'R_TECH_CONCENTRATION_ACT_NOW'), false);
+  const tslaEfficiency = capitalEfficiencyForSymbol(report, 'TSLA');
+  assert.equal(tslaEfficiency.riskBreakdown.concentration, 0.0221);
+  assert.equal(tslaEfficiency.riskBreakdown.concentrationUtilization, 0.4415);
+}
+
+// 4b) Relative sector concentration still escalates when total deployment is material.
+{
+  const report = run({
+    balances: { 'net-liquidating-value': 50000 },
+    positions: [mkPos({ symbol: 'TSLA', delta: 0.1, bprUsd: 10000 })],
+  });
+  assert.ok(report.portfolio.alerts.some((item) => item.rule_id === 'R_TECH_CONCENTRATION_ACT_NOW'));
 }
 
 // 5) Short delta above hard threshold creates critical risk => RED
@@ -159,6 +172,18 @@ const baseBalances = { equity: 50000, 'buying-power': 35000 };
     positions: [mkPos({ delta: 0.46, dteDate: '2026-05-01' })],
   });
   assert.equal(report.portfolio.status, 'RED');
+}
+
+// 5a) Moderately elevated short delta with more than 21 DTE is PREPARE, not ACT_NOW.
+{
+  const report = run({
+    balances: baseBalances,
+    positions: [mkPos({ delta: 0.364, dteDate: '2026-04-01' })],
+  });
+  const shortDeltaItem = report.tickers[0].positions[0].items.find((item) => item.rule_id === 'R_SHORT_DELTA_ACT_NOW');
+  assert.equal(shortDeltaItem?.tier, 'PREPARE');
+  assert.equal(shortDeltaItem?.severity_tier, 'MEDIUM');
+  assert.notEqual(report.portfolio.status, 'RED');
 }
 
 // 6) Theta 110 => HIGH => portfolio YELLOW
@@ -398,7 +423,7 @@ const baseBalances = { equity: 50000, 'buying-power': 35000 };
         touchProbability: 0.6,
         thetaExposure: 1,
         gammaExposure: 0.5,
-        bprUsd: 3000,
+        bprUsd: 10000,
       }),
       mkPos({
         symbol: "SPY   260320P00490000",

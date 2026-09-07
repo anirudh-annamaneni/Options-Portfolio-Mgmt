@@ -252,11 +252,11 @@ function capitalEfficiencyTouchRisk(touch) {
   return 0.1;
 }
 
-function capitalEfficiencyConcentrationRisk(concentration) {
-  const c = clamp(asNumber(concentration, 0), 0, 1);
-  if (c >= 0.2) return 1;
-  if (c >= 0.12) return 0.7;
-  if (c >= 0.08) return 0.4;
+function capitalEfficiencyConcentrationRisk(utilization) {
+  const c = Math.max(0, asNumber(utilization, 0));
+  if (c >= 1) return 1;
+  if (c >= 0.8) return 0.7;
+  if (c >= 0.5) return 0.4;
   return 0.15;
 }
 
@@ -971,7 +971,6 @@ function computeCapitalEfficiency({ mapped, totalBpr, netLiq }) {
   }
 
   const eligibleRows = baseRows.filter((row) => row.eligible && Number.isFinite(row.thetaROBP));
-  const totalEligibleBpr = eligibleRows.reduce((sum, row) => sum + asNumber(row.bpr, 0), 0);
   const thetaRobsForNorm = eligibleRows
     .map((row) => row.thetaROBP)
     .filter((value) => Number.isFinite(value));
@@ -999,12 +998,18 @@ function computeCapitalEfficiency({ mapped, totalBpr, netLiq }) {
   const positions = [];
 
   for (const row of baseRows) {
-    const concentration = totalEligibleBpr > 0 ? (row.bpr / totalEligibleBpr) : 0;
+    // Concentration risk measures account capital at risk, not share of the
+    // currently deployed option book. A single small position is 100% of the
+    // option book but is not necessarily concentrated relative to net liq.
+    const concentration = netLiq > 0 ? (row.bpr / netLiq) : 0;
+    const riskDefined = strategyIsRiskDefined(row.strategy_type);
+    const concentrationLimit = riskDefined ? 0.10 : ENTRY_MAX_SINGLE_UNDEFINED_BPR_PCT;
+    const concentrationUtilization = concentrationLimit > 0 ? concentration / concentrationLimit : 0;
     const dteRisk = capitalEfficiencyTimeRisk(row.dte);
     const touchRisk = capitalEfficiencyTouchRisk(row.touch_probability);
     const gammaRisk = clamp(row.gammaRisk, 0, 1);
     const deltaRisk = clamp(row.abs_delta / Math.max(CAPITAL_EFFICIENCY_DELTA_LIMIT, 1), 0, 1);
-    const concRisk = capitalEfficiencyConcentrationRisk(concentration);
+    const concRisk = capitalEfficiencyConcentrationRisk(concentrationUtilization);
     const ivShockRisk = capitalEfficiencyIvShockRisk(row.iv_shock);
     const riskPenalty = row.eligible
       ? clamp(
@@ -1167,7 +1172,7 @@ function computeCapitalEfficiency({ mapped, totalBpr, netLiq }) {
       explainDrivers,
       explain,
       nextSteps: nextStep ? [nextStep] : [],
-      riskDefined: strategyIsRiskDefined(row.strategy_type),
+      riskDefined,
       eventFlag: row.has_earnings_before_expiry ? "earnings" : "non_earnings",
       managementState: row.management_state || null,
       managementUrgency: row.action_urgency || null,
@@ -1192,6 +1197,8 @@ function computeCapitalEfficiency({ mapped, totalBpr, netLiq }) {
         concRisk: Number(concRisk.toFixed(4)),
         ivShockRisk: Number(ivShockRisk.toFixed(4)),
         concentration: Number(concentration.toFixed(4)),
+        concentrationLimit: Number(concentrationLimit.toFixed(4)),
+        concentrationUtilization: Number(concentrationUtilization.toFixed(4)),
         contributions: topRiskDrivers.map((driver) => ({
           key: driver.key,
           label: driver.label,
