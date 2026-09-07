@@ -1243,15 +1243,6 @@ function defaultManagementState() {
   };
 }
 
-function defaultAlertState() {
-  return {
-    version: "2.0.0",
-    updated_at: null,
-    last_alert_sent_at_by_position: {},
-    alert_memory: {},
-  };
-}
-
 function closeTradeRecordFromState(trade = {}, timestamp, method, overrides = {}) {
   const openedAt = trade.confirmedEntryDate || trade.inferredEntryDate || trade.firstSeenAt || trade.entryDate || null;
   const openedMs = openedAt ? Date.parse(openedAt) : NaN;
@@ -1286,13 +1277,11 @@ export class PositionLifecycleStore {
   get statePath() { return path.join(this.rootDir, "position_lifecycle.json"); }
   get closedTradesPath() { return path.join(this.rootDir, "closed_trades.json"); }
   get managementStatePath() { return path.join(this.rootDir, "management_state.json"); }
-  get alertStatePath() { return path.join(this.rootDir, "alert_state.json"); }
   dailyPath(tradingDate) { return path.join(this.rootDir, "daily_snapshots", `${tradingDate}.json`); }
 
   readState() { return safeReadJson(this.statePath, defaultLifecycleState()); }
   readClosedTrades() { return safeReadJson(this.closedTradesPath, defaultClosedTrades()); }
   readManagementState() { return safeReadJson(this.managementStatePath, defaultManagementState()); }
-  readAlertState() { return safeReadJson(this.alertStatePath, defaultAlertState()); }
   readDailySnapshot(tradingDate) {
     return safeReadJson(this.dailyPath(tradingDate), {
       version: "2.0.0",
@@ -1306,7 +1295,6 @@ export class PositionLifecycleStore {
   writeState(state) { safeWriteJson(this.statePath, state); }
   writeClosedTrades(closed) { safeWriteJson(this.closedTradesPath, closed); }
   writeManagementState(state) { safeWriteJson(this.managementStatePath, state); }
-  writeAlertState(state) { safeWriteJson(this.alertStatePath, state); }
 
   record(report = {}, dailyActionItems = {}, { now = new Date(), source = "live", phase = null } = {}) {
     const timestamp = (now instanceof Date ? now : new Date(now)).toISOString();
@@ -1458,10 +1446,6 @@ export class PositionLifecycleStore {
       };
     }
     safeWriteJson(this.dailyPath(tradingDate), daily);
-
-    const alertState = this.readAlertState();
-    alertState.updated_at = timestamp;
-    safeWriteJson(this.alertStatePath, alertState);
 
     return {
       ok: true,

@@ -5,3 +5,9 @@ server/.env
 client/dist
 server/tests/tmp_engine_state_*.json
 server/data/evaluations/
+
+# Runtime portfolio lifecycle data contains live account state.
+server/data/options-position-management/*.json
+server/data/options-position-management/daily_snapshots/*.json
+!server/data/options-position-management/*.example.json
+!server/data/options-position-management/daily_snapshots/.gitkeep
