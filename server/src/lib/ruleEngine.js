@@ -3862,13 +3862,6 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
     fallbackNetLiq
   ) ?? 0;
 
-  const buyingPowerRaw = firstFiniteNumber(
-    balances["equity-buying-power"],
-    balances["day-trading-buying-power"],
-    balances["buying-power"],
-    balances["available-trading-funds"]
-  );
-  const buyingPower = buyingPowerRaw ?? 0;
   const usedDerivativeBpr = firstFiniteNumber(
     balances["used-derivative-buying-power"],
     balances.used_derivative_buying_power
@@ -4231,13 +4224,9 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
   const stockHoldings = buildStockHoldingsSummary(stockRows, netLiq);
 
   const totalBpr = mapped.reduce((sum, row) => sum + asNumber(row.bpr, 0), 0);
-  const bprUsed =
-    firstFiniteNumber(
-      usedDerivativeBpr,
-      Number.isFinite(buyingPowerRaw) ? Math.max(0, netLiq - buyingPowerRaw) : null,
-      totalBpr,
-      0
-    ) ?? 0;
+  // Options portfolio risk is based only on normalized option strategies. The
+  // broker account-wide value can include temporary stock-related margin usage.
+  const bprUsed = totalBpr;
   const netDelta = mapped.reduce((sum, row) => sum + asNumber(row.delta, 0), 0);
   const netTheta = mapped.reduce((sum, row) => sum + asNumber(row.theta, 0), 0);
   const dynamicLimits = computeDynamicLimits({
@@ -4787,6 +4776,10 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
       net_liq_usd: Number(netLiq.toFixed(2)),
       bpr_used_usd: Number(bprUsed.toFixed(2)),
       bpr_used_pct_netliq: Number((netLiq > 0 ? bprUsed / netLiq : 0).toFixed(3)),
+      options_strategy_bpr_usd: Number(totalBpr.toFixed(2)),
+      broker_used_derivative_bp_usd: Number.isFinite(usedDerivativeBpr)
+        ? Number(usedDerivativeBpr.toFixed(2))
+        : null,
       drawdown_pct_from_peak: Number.isFinite(drawdownPct) ? Number(drawdownPct.toFixed(3)) : null,
     },
     data_quality: dataQuality,

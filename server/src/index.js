@@ -2356,6 +2356,8 @@ function makeUnknownBaseReport(mode, errorMessage = "") {
       option_bp_usd: null,
       stock_bp_usd: null,
       option_bp_used_usd: null,
+      options_strategy_bpr_usd: null,
+      broker_used_derivative_bp_usd: null,
     },
     portfolio: {
       health_score: null,
@@ -2454,6 +2456,8 @@ function withDashboardContract(baseReport, { mode, fetchState, errors = [] } = {
       option_bp_usd: null,
       stock_bp_usd: null,
       option_bp_used_usd: null,
+      options_strategy_bpr_usd: null,
+      broker_used_derivative_bp_usd: null,
     };
     report.portfolio = {
       ...(report.portfolio || {}),
@@ -4952,9 +4956,13 @@ async function computeLiveReport() {
     balances["equity-buying-power"],
     balances.equity_buying_power
   );
-  report.account.option_bp_used_usd = firstFiniteNum(
+  report.account.broker_used_derivative_bp_usd = firstFiniteNum(
     balances["used-derivative-buying-power"],
     balances.used_derivative_buying_power
+  );
+  report.account.option_bp_used_usd = firstFiniteNum(
+    report.account.options_strategy_bpr_usd,
+    report.account.bpr_used_usd
   );
   applyMarginUsageToReport(report, marginReport);
   report.account_resolution = accountResolution;

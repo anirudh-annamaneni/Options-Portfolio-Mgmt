@@ -117,10 +117,39 @@ const baseBalances = { equity: 50000, 'buying-power': 35000 };
 {
   const report = run({
     balances: { equity: 50000, 'buying-power': 19000 },
-    positions: [mkPos({ mark: 4, avg: 2 })],
+    positions: [mkPos({ mark: 4, avg: 2, bprUsd: 31000 })],
   });
   assert.equal(report.portfolio.status, 'RED');
   assert.ok(report.portfolio.alerts.some((a) => a.rule_id === 'R_BPR_ACT_NOW'));
+}
+
+// 4a) Options BPR excludes equity inventory and ignores broker account-wide usage.
+{
+  const report = run({
+    balances: {
+      'net-liquidating-value': 29443.51,
+      'used-derivative-buying-power': 20077.585,
+      'equity-buying-power': 3604.18,
+    },
+    positions: [
+      mkPos({ symbol: 'TSLA', strategy: 'put_credit_spread', bprUsd: 650 }),
+      {
+        symbol: 'MU',
+        'underlying-symbol': 'MU',
+        'instrument-type': 'Equity',
+        quantity: 100,
+        'quantity-direction': 'Long',
+        multiplier: 1,
+        'average-open-price': 150,
+        'mark-price': 155,
+      },
+    ],
+  });
+  assert.equal(report.account.bpr_used_usd, 650);
+  assert.equal(report.account.options_strategy_bpr_usd, 650);
+  assert.equal(report.account.bpr_used_pct_netliq, 0.022);
+  assert.equal(report.account.broker_used_derivative_bp_usd, 20077.58);
+  assert.equal(report.tickers.some((ticker) => ticker.symbol === 'MU'), false);
 }
 
 // 5) Short delta above hard threshold creates critical risk => RED
@@ -463,7 +492,7 @@ const baseBalances = { equity: 50000, 'buying-power': 35000 };
 {
   const report = run({
     balances: { equity: 130000, 'buying-power': 15000 },
-    positions: [],
+    positions: [mkPos({ symbol: 'SPY', bprUsd: 115000 })],
   });
   assert.equal(report.returnTarget.status, "OVER_RISKED_WHILE_CHASING_TARGET");
   assert.doesNotMatch(report.returnTarget.recommendation, /add risk|increase risk/i);

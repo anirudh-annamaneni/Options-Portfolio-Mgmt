@@ -2,8 +2,10 @@
   "ruleset_sha": "3fe3da7b30ee577b66c8edcde423dee9b1f01d492d2801373dbbd9cde7059365",
   "account": {
     "net_liq_usd": 50000,
-    "bpr_used_usd": 17500,
-    "bpr_used_pct_netliq": 0.35,
+    "bpr_used_usd": 320,
+    "bpr_used_pct_netliq": 0.006,
+    "options_strategy_bpr_usd": 320,
+    "broker_used_derivative_bp_usd": null,
     "drawdown_pct_from_peak": null
   },
   "data_quality": {
@@ -97,7 +99,7 @@
     "tech_bpr_pct_total_bpr": 1,
     "dynamic_limits": {
       "risk_mode": "NORMAL",
-      "volatility_regime": "NORMAL",
+      "volatility_regime": "LOW",
       "avg_entry_ivr": null,
       "bpr_max_pct": 0.8,
       "bpr_watch_pct": 0.7,
@@ -108,21 +110,21 @@
       "dte_prepare_max": 25,
       "dte_hard_min": 21,
       "theta": {
-        "zone": "MODERATE",
+        "zone": "CONSERVATIVE",
         "ratio": 0.00044,
         "band_pct": {
-          "min": 0.002,
-          "max": 0.003
+          "min": 0.001,
+          "max": 0.002
         },
         "band_usd": {
-          "min": 100,
-          "max": 150
+          "min": 50,
+          "max": 100
         },
-        "hard_pct": 0.0036,
-        "hard_usd": 180,
+        "hard_pct": 0.0024,
+        "hard_usd": 120,
         "realized_capture_factor": 0.25,
         "estimated_realized_usd_per_day": 5.5,
-        "theta_per_bpr": 0.001257
+        "theta_per_bpr": 0.06875
       }
     },
     "primary_driver": {
@@ -389,8 +391,8 @@
     ],
     "metrics": {
       "net_liq_usd": 50000,
-      "bpr_used_usd": 17500,
-      "bpr_used_pct_netliq": 0.35,
+      "bpr_used_usd": 320,
+      "bpr_used_pct_netliq": 0.0064,
       "net_beta_weighted_delta": -50,
       "net_theta_usd_per_day": 22,
       "tech_bpr_pct_total_bpr": 1,
@@ -444,7 +446,7 @@
       },
       "dynamic_limits": {
         "risk_mode": "NORMAL",
-        "volatility_regime": "NORMAL",
+        "volatility_regime": "LOW",
         "avg_entry_ivr": null,
         "bpr_max_pct": 0.8,
         "bpr_watch_pct": 0.7,
@@ -455,21 +457,21 @@
         "dte_prepare_max": 25,
         "dte_hard_min": 21,
         "theta": {
-          "zone": "MODERATE",
+          "zone": "CONSERVATIVE",
           "ratio": 0.00044,
           "band_pct": {
-            "min": 0.002,
-            "max": 0.003
+            "min": 0.001,
+            "max": 0.002
           },
           "band_usd": {
-            "min": 100,
-            "max": 150
+            "min": 50,
+            "max": 100
           },
-          "hard_pct": 0.0036,
-          "hard_usd": 180,
+          "hard_pct": 0.0024,
+          "hard_usd": 120,
           "realized_capture_factor": 0.25,
           "estimated_realized_usd_per_day": 5.5,
-          "theta_per_bpr": 0.001257
+          "theta_per_bpr": 0.06875
         }
       }
     }
