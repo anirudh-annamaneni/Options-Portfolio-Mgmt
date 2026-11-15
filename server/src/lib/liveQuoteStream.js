@@ -423,6 +423,14 @@ export class LiveQuoteStream extends EventEmitter {
       vega: vega ?? pickPrice(existing.vega),
       rho: rho ?? pickPrice(existing.rho),
       volatility: volatility ?? pickPrice(existing.volatility),
+      bidUpdatedAtMs: bid !== null ? now : existing.bidUpdatedAtMs || null,
+      askUpdatedAtMs: ask !== null ? now : existing.askUpdatedAtMs || null,
+      priceUpdatedAtMs: (bid !== null || ask !== null || last !== null || mark !== null) ? now : existing.priceUpdatedAtMs || null,
+      deltaUpdatedAtMs: delta !== null ? now : existing.deltaUpdatedAtMs || null,
+      gammaUpdatedAtMs: gamma !== null ? now : existing.gammaUpdatedAtMs || null,
+      thetaUpdatedAtMs: theta !== null ? now : existing.thetaUpdatedAtMs || null,
+      vegaUpdatedAtMs: vega !== null ? now : existing.vegaUpdatedAtMs || null,
+      greeksUpdatedAtMs: (delta !== null || gamma !== null || theta !== null || vega !== null) ? now : existing.greeksUpdatedAtMs || null,
       updatedAtMs: now,
     };
 

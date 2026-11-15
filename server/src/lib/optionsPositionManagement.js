@@ -1,3 +1,4 @@
+import { buildPositionDecisionSummary } from "./positionDecisionSummary.js";
 import { RISK_POLICY, evaluateStrategyPolicy } from "./riskPolicy.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -70,6 +71,7 @@ const ACTION_TYPES = new Set([
   "SNOOZED",
   "MANUAL_OVERRIDE",
   "NOTE_ONLY",
+  "CLOSE_REPORTED",
 ]);
 
 function toFinite(value) {
@@ -484,8 +486,14 @@ function normalizeManagedPosition(position = {}, ticker = {}, report = {}, index
     riskDefined,
     maxRisk: firstFinite(position.max_risk_usd, position.maxRiskUsd, position.max_loss_usd, position.maxLossUsd),
     quoteUpdatedAt: position.quote_updated_at || position.quoteUpdatedAt || position.market_data_updated_at || position.marketDataUpdatedAt || null,
+    freshnessRequired: Boolean(position.freshness_required),
+    quoteInvalid: Boolean(position.quote_invalid),
     stale: Boolean(position.quote_stale || position.data_stale || position.stale || position.broker_data_stale),
     brokerOpeningTransactionIds: position.broker_opening_transaction_ids || [],
+    marketSession: report?.portfolio?.market_session || null,
+    pendingBrokerConfirmation: Boolean(context.managementState?.position_controls?.[positionKey]?.pending_confirmation_at),
+    greeksUpdatedAt: position.greeks_updated_at || null,
+    managementHistory: lifecycleRecord?.management_history || [],
     sourceSignals: [],
   };
 }
@@ -500,6 +508,8 @@ function hasMissingGreeks(model = {}) {
 
 function hasCriticalDataUnavailable(model = {}, { profitDecisionRequired = false } = {}) {
   const reasons = [];
+  if (model.freshnessRequired && (!model.quoteUpdatedAt || model.quoteInvalid)) reasons.push("Fresh bid/ask quotes are unavailable or invalid.");
+  if (model.freshnessRequired && !model.greeksUpdatedAt) reasons.push("Greek freshness is unverified.");
   if (model.managementState === "NO_DATA") reasons.push("Existing strategy row is in NO_DATA state.");
   if (!Array.isArray(model.legs) || !model.legs.length) reasons.push("Strategy legs are missing.");
   if (model.currentDte === null) reasons.push("Current DTE is missing.");
@@ -511,9 +521,12 @@ function hasCriticalDataUnavailable(model = {}, { profitDecisionRequired = false
 
 function staleReasons(model = {}, now = new Date()) {
   const reasons = [];
+  const greekTime = Date.parse(model.greeksUpdatedAt);
+  if (model.freshnessRequired && Number.isFinite(greekTime) && new Date(now).getTime() - greekTime > 300000) reasons.push("Greeks are stale.");
   if (model.stale) reasons.push("Broker quote data is marked stale.");
   const updatedAt = parseDate(model.quoteUpdatedAt);
   const nowDate = now instanceof Date ? now : new Date(now);
+  if (model.freshnessRequired && updatedAt && nowDate.getTime() - updatedAt.getTime() > 30000) reasons.push("Bid/ask quotes are older than 30 seconds.");
   if (updatedAt && !Number.isNaN(nowDate.getTime()) && nowDate.getTime() - updatedAt.getTime() > BROKER_QUOTE_STALE_MS) {
     reasons.push(`Broker quote is older than ${Math.round(BROKER_QUOTE_STALE_MS / 60000)} minutes.`);
   }
@@ -797,7 +810,8 @@ function makeDecision(model, partial) {
 }
 
 function evaluateDailyChecklist(model, context) {
-  return evaluateStrategyPolicy(model, context, { pushSignal, makeDecision, hasCriticalDataUnavailable, staleReasons, round, OPTION_MANAGEMENT_VERDICTS, POSITION_LIFECYCLE_STATUS, ENTRY_DATA_SOURCE });
+  const decision = evaluateStrategyPolicy(model, context, { pushSignal, makeDecision, hasCriticalDataUnavailable, staleReasons, round, OPTION_MANAGEMENT_VERDICTS, POSITION_LIFECYCLE_STATUS, ENTRY_DATA_SOURCE });
+  return { ...decision, reviewState: model.pendingBrokerConfirmation ? "PENDING_BROKER" : decision.snoozedUntil && Date.parse(decision.snoozedUntil) > new Date(context.now).getTime() ? "SNOOZED" : decision.acknowledged ? "REVIEWED" : decision.requiresAction ? "NEEDS_REVIEW" : "MONITORING", managementHistory: model.managementHistory || [], decisionSummary: buildPositionDecisionSummary(decision, model, context.now, BROKER_QUOTE_STALE_MS) };
 }
 
 function extractModels(report = {}, context = {}) {
@@ -1311,6 +1325,10 @@ export class PositionLifecycleStore {
     if (normalizedAction === "SNOOZED") {
       const defaultSnooze = new Date(Date.parse(timestamp) + 24 * 60 * 60 * 1000).toISOString();
       control.snoozed_until = snoozedUntil || defaultSnooze;
+    }
+    if (normalizedAction === "CLOSE_REPORTED") {
+      control.pending_confirmation_at = timestamp;
+      control.acknowledged_at = timestamp;
     }
     if (normalizedAction === "IGNORED") {
       control.ignored_at = timestamp;

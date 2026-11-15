@@ -859,6 +859,8 @@ export default function App() {
   const [smtpTesting, setSmtpTesting] = useState(false);
   const [harvestActionBusy, setHarvestActionBusy] = useState({});
   const [positionActionBusy, setPositionActionBusy] = useState({});
+  const [closingPreviews, setClosingPreviews] = useState({});
+  const [reviewFilter, setReviewFilter] = useState("all");
   const [capitalEfficiencySort, setCapitalEfficiencySort] = useState("best");
   const [hideNeutralEfficiency, setHideNeutralEfficiency] = useState(false);
   const [hideReviewEfficiency, setHideReviewEfficiency] = useState(false);
@@ -1000,11 +1002,22 @@ export default function App() {
     }
   }, [data?.bundle_id, loadReport]);
 
+  const requestClosingPreview = async (item) => {
+    const key = item.positionKey;
+    setClosingPreviews(prev => ({...prev,[key]:{status:"LOADING"}}));
+    try {
+      const response = await fetch(API_BASE + '/api/position-management/preview', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({positionKey:key})});
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error || 'Preview unavailable');
+      setClosingPreviews(prev => ({...prev,[key]:payload}));
+    } catch (error) { setClosingPreviews(prev => ({...prev,[key]:{status:'UNAVAILABLE',error:error.message}})); }
+  };
+
   const runPositionManagementAction = useCallback(async (item, actionType) => {
     const positionKey = item?.positionKey;
     if (!positionKey) return;
     if (actionType === "CLOSED") {
-      const ok = window.confirm(`Mark ${item?.symbol || "this position"} as manually closed? This only updates the app lifecycle history.`);
+      const ok = window.confirm(`Confirm you already closed ${item?.symbol || "this position"} at your broker. Record that completed close in app history? No order will be submitted.`);
       if (!ok) return;
     }
     const busyKey = `${positionKey}:${actionType}`;
@@ -1018,7 +1031,7 @@ export default function App() {
       };
       const body = {
         positionKey,
-        actionType,
+        actionType: actionType === "CLOSED" ? "CLOSE_REPORTED" : actionType,
         actionNote: noteByAction[actionType] || "Updated from Daily Action Items.",
         executedAt: now.toISOString(),
       };
@@ -3350,25 +3363,13 @@ export default function App() {
                         <span>{dailyActionData?.generatedAt ? new Date(dailyActionData.generatedAt).toLocaleTimeString() : "Not generated"}</span>
                       </div>
                     </div>
-                    <div className="daily-action-summary open-positions-action-summary">
-                      <span>Positions {dailyActionSummary.total ?? dailyActionRows.length}</span>
-                      <span className={(dailyActionSummary.actionRequired || 0) > 0 ? "tone-warn" : "tone-good"}>Action required {dailyActionSummary.actionRequired ?? 0}</span>
-                      <span>Discipline {dailyActionSummary.disciplineScore ?? "N/A"}/100</span>
-                      <span>Close 50% {dailyActionSummary.closeAt50Profit ?? 0}</span>
-                      <span>21 DTE {dailyActionSummary.manage21Dte ?? 0}</span>
-                      <span>Adjust {dailyActionSummary.adjustTestedSide ?? 0}</span>
-                      <span>Reduce risk {dailyActionSummary.reduceRisk ?? 0}</span>
-                      <span>Warnings {dailyActionSummary.warnings ?? 0}</span>
+                    <div className="daily-action-summary open-positions-action-summary" role="group" aria-label="Review filters">
+                      {[['all','All'],['review','Needs review'],['monitor','Monitoring'],['unavailable','Data unavailable']].map(([key,label]) => <button key={key} type="button" className="mini-button" aria-pressed={reviewFilter === key} onClick={() => setReviewFilter(key)}>{label} {dailyActionRows.filter(item => key === 'all' || key === 'unavailable' ? key === 'all' || item.verdict === 'DATA_UNAVAILABLE' : key === 'review' ? item.requiresAction && !item.acknowledged : item.verdict !== 'DATA_UNAVAILABLE' && (!item.requiresAction || item.acknowledged)).length}</button>)}
                     </div>
-                    <p className="metric-helper">
-                      {dailyActionData?.dailyReviewMessage || (actionTierPositionCards.length
-                        ? "Action-required and within-plan positions are shown in one list."
-                        : "All criteria are currently met.")}
-                    </p>
                     <ul className="open-positions-list">
                       {filteredPositionCards.map((card) => {
                         const { ticker, position: p, tier, bprShare, thetaShare } = card;
-                        const dte = Number(p.dte || 999);
+                        const dte = toFinite(p.dte);
                         const strategyLabel = card.strategyLabel || optionPositionLabel(p);
                         const thesisLabel = card.thesisLabel;
                         const strategyStrikeLabel = String(p?.strategy_strike_label || "").trim();
@@ -3381,7 +3382,7 @@ export default function App() {
                         const contractLabel = contractSymbol
                           ? contractSymbol.replace(/\s+/g, " ").replace(/(\d+)legs\b/gi, "$1 legs").trim()
                           : "";
-                        const dteBadge = Number.isFinite(dte) ? `${dte} DTE` : "DTE N/A";
+                        const dteBadge = dte !== null ? `${dte} DTE` : "DTE N/A";
                         const closeWinnerStatus = String(p?.close_winner_signal?.status || "NONE").toUpperCase();
                         const closeWinnerLabel = closeWinnerBadgeCopy(closeWinnerStatus);
                         const premiumExpansionSignal = p?.premium_expansion_alert || null;
@@ -3407,6 +3408,15 @@ export default function App() {
                           (normalizedStrategyKey && dailyActionByPosition.get(`SYMBOL:${symbolKey}|${normalizedStrategyKey}`)) ||
                           dailyActionByPosition.get(`SYMBOL:${symbolKey}`) ||
                           null;
+                        if (reviewFilter === 'unavailable' && dailyActionItem?.verdict !== 'DATA_UNAVAILABLE') return null;
+                        if (reviewFilter === 'review' && (!dailyActionItem?.requiresAction || dailyActionItem?.acknowledged)) return null;
+                        if (reviewFilter === 'monitor' && (dailyActionItem?.verdict === 'DATA_UNAVAILABLE' || (dailyActionItem?.requiresAction && !dailyActionItem?.acknowledged))) return null;
+                        const preview = closingPreviews[dailyActionItem?.positionKey];
+                        const decisionSummary = dailyActionItem?.decisionSummary;
+                        const quoteTime = decisionSummary?.freshness?.quoteUpdatedAt;
+                        const quoteMs = quoteTime ? Date.parse(quoteTime) : NaN;
+                        const quoteAge = Number.isFinite(quoteMs) ? Math.max(0, Math.floor((Date.now() - quoteMs) / 1000)) : null;
+                        const freshnessLabel = (decisionSummary?.freshness?.status === "STALE" || (quoteAge !== null && quoteAge > (decisionSummary?.freshness?.staleAfterSeconds ?? 900))) ? "Market data stale" : quoteAge === null ? "Quote time unavailable" : `Market update ${quoteAge < 60 ? `${quoteAge}s` : `${Math.floor(quoteAge / 60)}m`} ago`;
                         const dailyActionItemTone = dailyActionTone(dailyActionItem?.status, dailyActionItem?.verdict);
                         const dailyActionLabel = dailyActionItem
                           ? dailyActionItem?.recommendation || dailyActionShortLabel(dailyActionItem?.verdict, dailyActionItem?.verdictLabel)
@@ -3470,16 +3480,7 @@ export default function App() {
                                 {earningsIndicatorLabel(p) ? <span className="snapshot-earnings-indicator">{earningsIndicatorLabel(p)}</span> : null}
                               </div>
                               <div className="open-position-compact-right">
-                                {closeWinnerLabel ? (
-                                  <span className={`snapshot-close-winner-chip ${closeWinnerStatus.toLowerCase()}`}>{closeWinnerLabel}</span>
-                                ) : null}
-                                {premiumExpansionTriggered ? (
-                                  <span className="snapshot-close-winner-chip suggest_close">Premium expansion</span>
-                                ) : null}
-                                {dailyActionLabel ? (
-                                  <span className={`daily-action-verdict tone-${dailyActionItemTone}`}>{dailyActionLabel}</span>
-                                ) : null}
-                                <span className={`position-badge status-${tier.toLowerCase()}`}>{card.managementBadge}</span>
+                                <span className={`daily-action-verdict tone-${dailyActionItemTone}`}>{decisionSummary?.action || dailyActionLabel || "Review position"}</span>
                                 {canReview ? (
                                   <button
                                     type="button"
@@ -3487,126 +3488,70 @@ export default function App() {
                                     onClick={() => setExpandedOpenPositionRows((prev) => ({ ...prev, [rowKey]: !prev[rowKey] }))}
                                     aria-expanded={isExpanded}
                                   >
-                                    {isExpanded ? "Hide" : "Review"}
+                                    {isExpanded ? "Hide details" : "Details"}
                                   </button>
                                 ) : null}
                               </div>
                             </div>
 
+                            <div className="position-decision-summary">
+                              <p className="position-decision-reason">{decisionSummary?.reason || dailyActionItem?.reason || card.statusReason || "Refresh data to evaluate this position."}</p>
+                              <div className="position-decision-meta">
+                                <span>{decisionSummary?.urgencyLabel || "Review data"}{decisionSummary?.nextSessionAt ? ' · ' + new Date(decisionSummary.nextSessionAt).toLocaleString() : ''}</span>
+                                <span>{freshnessLabel}</span>
+                                {dailyActionItem?.reviewState === "PENDING_BROKER" ? <span>Pending broker confirmation</span> : dailyActionItem?.acknowledged ? <span>Reviewed</span> : null}
+                                {dailyActionItem?.snoozedUntil ? <span>Reminder: {new Date(dailyActionItem.snoozedUntil).toLocaleString()}</span> : null}
+                              </div>
+                            </div>
                             {canReview && isExpanded ? (
-                              <div className="open-position-review-panel">
-                                {dailyActionItem ? (
-                                  <div className={`open-position-daily-action tone-${dailyActionItemTone}`}>
-                                    <div className="daily-action-reason">
-                                      <span><strong>Verdict:</strong> {dailyActionItem?.verdictLabel || dailyActionLabel}</span>
-                                      <span><strong>Rule:</strong> {dailyActionItem?.ruleId || "N/A"}</span>
-                                      <span><strong>Why:</strong> {dailyActionItem?.reason || "No mechanical trigger details available."}</span>
-                                      <span><strong>Action:</strong> {dailyActionItem?.requiredUserAction || dailyActionItem?.recommendedAction || "Hold and continue monitoring."}</span>
-                                      <span><strong>Deadline:</strong> {dailyActionItem?.recommendedActionDeadline || "No action deadline"}</span>
-                                    </div>
-                                    {dailyActionItem?.acknowledged || dailyActionItem?.snoozedUntil ? (
-                                      <div className="daily-action-state-note">
-                                        {dailyActionItem?.acknowledged ? <span>Acknowledged</span> : null}
-                                        {dailyActionItem?.snoozedUntil ? <span>Snoozed until {new Date(dailyActionItem.snoozedUntil).toLocaleString()}</span> : null}
-                                      </div>
-                                    ) : null}
-                                    <div className="daily-action-controls">
-                                      <button
-                                        type="button"
-                                        className="mini-button"
-                                        disabled={!dailyActionItem?.positionKey || Boolean(positionActionBusy[`${dailyActionItem?.positionKey}:IGNORED`])}
-                                        onClick={() => runPositionManagementAction(dailyActionItem, "IGNORED")}
-                                      >
-                                        {positionActionBusy[`${dailyActionItem?.positionKey}:IGNORED`] ? "Saving..." : "Acknowledge"}
-                                      </button>
-                                      <button
-                                        type="button"
-                                        className="mini-button"
-                                        disabled={!dailyActionItem?.positionKey || Boolean(positionActionBusy[`${dailyActionItem?.positionKey}:SNOOZED`])}
-                                        onClick={() => runPositionManagementAction(dailyActionItem, "SNOOZED")}
-                                      >
-                                        {positionActionBusy[`${dailyActionItem?.positionKey}:SNOOZED`] ? "Saving..." : "Snooze 24h"}
-                                      </button>
-                                      <button
-                                        type="button"
-                                        className="mini-button subtle-danger"
-                                        disabled={!dailyActionItem?.positionKey || Boolean(positionActionBusy[`${dailyActionItem?.positionKey}:CLOSED`])}
-                                        onClick={() => runPositionManagementAction(dailyActionItem, "CLOSED")}
-                                      >
-                                        {positionActionBusy[`${dailyActionItem?.positionKey}:CLOSED`] ? "Saving..." : "Mark closed"}
-                                      </button>
-                                    </div>
-                                  </div>
-                                ) : null}
-                                <div className="open-position-top-actions">
-                                  {topIssue ? <p><strong>Status reason:</strong> {topIssue}</p> : null}
-                                  {topNextStep ? <p><strong>Next action:</strong> {topNextStep}</p> : null}
-                                  {card.whyNotRed ? <p><strong>Why this is not red:</strong> {card.whyNotRed}</p> : null}
-                                  {card.greenRecovery ? <p><strong>What returns it to green:</strong> {card.greenRecovery}</p> : null}
+                              <div className="open-position-review-panel position-review-simple">
+                                <div className="position-decision-metrics">
+                                  <div><span>Option profit</span><strong>{decisionSummary?.metrics?.optionPnlBeforeFees == null ? "N/A" : fmtUsd(decisionSummary.metrics.optionPnlBeforeFees)}</strong></div>
+                                  <div><span>Captured</span><strong>{decisionSummary?.metrics?.capturedPercent == null ? "N/A" : fmtPct(decisionSummary.metrics.capturedPercent)}</strong></div>
+                                  <div><span>Est. close cost</span><strong>{decisionSummary?.metrics?.closeCost == null ? "N/A" : fmtUsd(decisionSummary.metrics.closeCost)}</strong></div>
+                                  <div><span>Buying power used</span><strong>{decisionSummary?.metrics?.buyingPower == null ? "N/A" : fmtUsd(decisionSummary.metrics.buyingPower)}</strong></div>
                                 </div>
+                                <p className="position-decision-impact">{decisionSummary?.expectedImpact?.description || "Refresh data to estimate impact."}</p>
 
-                                <div className="open-position-inline-metrics">
-                                  <span>Δ {shortDelta.toFixed(2)}</span>
-                                  <span>Touch {fmtPct(touch)}</span>
-                                  <span>
-                                    BPR {positionBpr === null
-                                      ? "N/A"
-                                      : `${fmtUsd(positionBpr)}${positionBprPct === null ? "" : ` (${fmtPct(positionBprPct)})`}`}
-                                  </span>
-                                </div>
-
-                                {showShareLine ? (
-                                  <div className="metric-helper open-position-share-line">
-                                    BPR share {bprSharePct === null ? "N/A" : fmtPct(bprSharePct)} • Theta share {thetaSharePct === null ? "N/A" : fmtPct(thetaSharePct)}
-                                  </div>
-                                ) : null}
-
-                                <div className="risk-snapshot-grid">
-                                  <span>Position Δ: {deltaExposure === null ? "N/A" : fmtSigned(deltaExposure, 1)}</span>
-                                  <span>Theta/day: {thetaExposure === null ? "N/A" : fmtSigned(thetaExposure, 1)}</span>
-                                  <span>Gamma: {gammaExposure === null ? "N/A" : fmtSigned(gammaExposure, 3)}</span>
-                                  <span>Gamma Risk: {gammaLevel(p)}</span>
-                                  <span>DTE: {Number.isFinite(dte) ? dte : "N/A"}</span>
-                                  {contractLabel ? <span>Contract: {contractLabel}</span> : null}
-                                </div>
-                                {legDetails.length ? (
-                                  <div className="position-actions-block">
-                                    <p className="metric-helper"><strong>Leg details</strong></p>
-                                    <ul className="risk-checklist-bullets">
-                                      {legDetails.map((leg, idx) => (
-                                        <li key={`${rowKey}-leg-${idx}`}>
-                                          {[
-                                            String(leg?.quantity_direction || "").toUpperCase(),
-                                            leg?.contract_symbol || leg?.symbol || "",
-                                            toFinite(leg?.dte) === null ? null : `${Math.round(toFinite(leg.dte))} DTE`,
-                                            `Δ ${fmtSigned(leg?.delta, 2)}`,
-                                            `Θ ${fmtSigned(leg?.theta, 2)}`,
-                                          ].filter(Boolean).join(" • ")}
-                                        </li>
-                                      ))}
-                                    </ul>
-                                  </div>
-                                ) : null}
-                                {issueBullets.length ? (
-                                  <div className="position-actions-block">
-                                    <p className="metric-helper"><strong>Actions</strong></p>
-                                    <ul className="risk-checklist-bullets">
-                                      {issueBullets.map((issue) => (
-                                        <li key={`${rowKey}-issue-${issue}`}>{issue}</li>
-                                      ))}
-                                    </ul>
-                                    {nextBullets.length ? (
-                                      <>
-                                        <p className="metric-helper">Next steps</p>
-                                        <ul className="risk-checklist-bullets">
-                                          {nextBullets.map((step) => (
-                                            <li key={`${rowKey}-next-${step}`}>{step}</li>
-                                          ))}
-                                        </ul>
-                                      </>
-                                    ) : null}
-                                  </div>
-                                ) : null}
+                                {dailyActionItem ? <div className="position-review-controls">
+                                  <details className="position-secondary-details">
+                                    <summary className="mini-button">{decisionSummary?.action?.toLowerCase().includes('clos') ? "View closing details" : "View action details"}</summary>
+                                    <p>{decisionSummary?.action?.toLowerCase().includes('clos') ? "Review a closing order for the option legs below in your broker. Verify the net price and fees before submitting." : dailyActionItem.recommendedAction}</p>
+                                    <p>No order is submitted from this view.</p>
+                                    <button type="button" className="mini-button" disabled={demoMode || preview?.status === 'LOADING'} onClick={() => requestClosingPreview(dailyActionItem)}>{preview?.status === 'LOADING' ? 'Checking broker…' : 'Validate closing preview'}</button>
+                                    {preview?.error ? <p role="alert">{preview.error}</p> : null}
+                                    {preview?.status === 'VALIDATED' ? <div aria-live="polite">
+                                      <p>{Date.parse(preview.expiresAt) > Date.now() ? 'Broker validated' : 'Preview expired — validate again'} · {new Date(preview.createdAt).toLocaleTimeString()}</p>
+                                      <p>Midpoint cost {fmtUsd(preview.midpointCloseCost)} · Conservative cost {fmtUsd(preview.conservativeCloseCost)}</p>
+                                      <p>Estimated fees: {preview.estimatedFees == null ? 'Unavailable' : fmtUsd(preview.estimatedFees)} · P/L after all fees: {preview.estimatedPnlAfterFees == null ? 'Unavailable' : fmtUsd(preview.estimatedPnlAfterFees)}</p>
+                                      <p>Broker BP change: {preview.buyingPowerChange == null ? 'Unavailable' : fmtUsd(preview.buyingPowerChange)}</p>
+                                      {(preview.warnings || []).map((warning,i) => <p key={i}>{typeof warning === 'string' ? warning : JSON.stringify(warning)}</p>)}
+                                    </div> : null}
+                                    <ul>{legDetails.filter(leg => String(leg.instrument_type || leg['instrument-type'] || '') !== 'Equity' && (['CALL', 'PUT'].includes(String(leg.option_type || '').toUpperCase()) || String(leg.contract_symbol || leg.symbol || '') !== ticker.symbol)).map((leg,i) => <li key={i}>{String(leg.quantity_direction).toUpperCase() === 'SHORT' ? 'Buy to close' : 'Sell to close'} {leg.quantity} {leg.strike}{String(leg.option_type || '').slice(0,1)} · {leg.expiration_date || p.expiration_date}</li>)}</ul>
+                                  </details>
+                                  <button type="button" className="mini-button" disabled={demoMode || Boolean(positionActionBusy[dailyActionItem.positionKey + ':SNOOZED'])} onClick={() => runPositionManagementAction(dailyActionItem, 'SNOOZED')}>Remind me in 24h</button>
+                                  <details className="position-secondary-details">
+                                    <summary className="mini-button">More</summary>
+                                    <button type="button" className="mini-button" disabled={demoMode || Boolean(positionActionBusy[dailyActionItem.positionKey + ':IGNORED'])} onClick={() => runPositionManagementAction(dailyActionItem, 'IGNORED')}>Acknowledge</button>
+                                    <button type="button" className="mini-button" disabled={demoMode || Boolean(positionActionBusy[dailyActionItem.positionKey + ':CLOSED'])} onClick={() => runPositionManagementAction(dailyActionItem, 'CLOSED')}>Record completed close</button>
+                                    <p className="metric-helper">Records a completed broker trade in history; does not place an order.</p>
+                                  </details>
+                                </div> : null}
+                                {demoMode ? <p className="metric-helper">Demo · {p.demo_scenario || "Fictional position"}</p> : null}
+                                <details className="position-secondary-details">
+                                  <summary>Risk &amp; legs</summary>
+                                  <p>Position delta {deltaExposure == null ? "N/A" : fmtSigned(deltaExposure,1)} · Theta/day {thetaExposure == null ? "N/A" : fmtSigned(thetaExposure,1)} · Gamma {gammaExposure == null ? "N/A" : fmtSigned(gammaExposure,3)}</p>
+                                  <p>Short delta {shortDelta.toFixed(2)} · Touch estimate {fmtPct(touch)} · DTE {dte ?? "N/A"}</p>
+                                  <p>Prices: {freshnessLabel}{quoteTime ? ' · ' + new Date(quoteTime).toLocaleString() : ''}</p>
+                                  <p>Greeks: {decisionSummary?.greeksUpdatedAt ? 'Updated ' + new Date(decisionSummary.greeksUpdatedAt).toLocaleString() : 'Timestamp unavailable; freshness unverified'}</p>
+                                  <ul>{legDetails.map((leg,i) => <li key={i}>{leg.quantity_direction} {leg.quantity} {leg.strike}{String(leg.option_type || '').slice(0,1)} · {leg.expiration_date || "Expiry unavailable"} · {leg.contract_symbol || leg.symbol}</li>)}</ul>
+                                </details>
+                                <details className="position-secondary-details">
+                                  <summary>Decision history</summary>
+                                  <p>Rule: {dailyActionItem?.ruleId || "Unavailable"}</p>
+                                  <p>Entry source: {dailyActionItem?.entryDteSource || "Unknown"}</p>
+                                  {dailyActionItem?.managementHistory?.length ? <ul>{dailyActionItem.managementHistory.slice(-5).reverse().map((entry,i) => <li key={i}>{new Date(entry.timestamp).toLocaleString()} · {entry.reason || entry.actionTaken || entry.verdict}</li>)}</ul> : <p>No prior decisions recorded for this position.</p>}
+                                </details>
                               </div>
                             ) : null}
                           </li>

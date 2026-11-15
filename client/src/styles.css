@@ -4344,3 +4344,40 @@ body {
     text-align: left;
   }
 }
+
+.position-decision-summary {
+  padding: 12px 0 2px;
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  border-top: 1px solid rgba(143, 163, 184, 0.16);
+  margin-top: 12px;
+}
+.position-decision-summary p { margin: 0; overflow-wrap: anywhere; }
+.position-decision-reason { color: #dae6f2; font-size: 0.94rem; line-height: 1.5; }
+.position-decision-meta { display: flex; flex-wrap: wrap; gap: 8px 22px; color: #a8bdd0; font-size: 0.82rem; }
+.position-decision-impact { color: #a8bdd0; font-size: 0.85rem; line-height: 1.5; }
+.position-freshness-unknown { color: #e8c57a; }
+@media (max-width: 640px) {
+  .position-decision-summary { gap: 10px; }
+  .position-decision-meta { flex-direction: column; gap: 6px; }
+}
+
+.position-review-simple { display: grid; gap: 14px; }
+.position-decision-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.position-decision-metrics > div { padding: 12px; background: rgba(143,163,184,.06); border-radius: 8px; display: grid; gap: 6px; }
+.position-decision-metrics span { font-size: .8rem; color: #a8bdd0; }
+.position-decision-metrics strong { font-size: 1.15rem; }
+.position-review-controls { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 10px; }
+.position-secondary-details { padding: 10px 0; border-top: 1px solid rgba(143,163,184,.16); min-width: 0; }
+.position-secondary-details summary { cursor: pointer; color: #b9d9ef; }
+.position-secondary-details p, .position-secondary-details li { color: #a8bdd0; font-size: .86rem; line-height: 1.6; overflow-wrap: anywhere; }
+.position-review-controls .position-secondary-details { padding: 0; border: 0; max-width: 100%; }
+.position-secondary-details .mini-button { margin: 4px 6px 4px 0; }
+@media (max-width: 640px) { .position-decision-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+.position-review-simple { gap: 8px; }
+.position-review-simple > p { margin: 0; }
+.position-review-simple .position-secondary-details { padding: 8px 0; }
+.position-decision-metrics > div { padding: 9px 12px; gap: 3px; }
+.open-positions-action-summary button[aria-pressed="true"] { border-color: #8ec8eb; background: rgba(85,157,201,.18); }

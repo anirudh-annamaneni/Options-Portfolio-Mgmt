@@ -463,3 +463,16 @@ console.log("options position management tests: all passed");
   assert.equal(decision.ruleId,'MANAGE_21_DTE_45_DTE_ENTRY');
   assert.equal(decision.confirmedDteAtEntry,45);
 }
+
+// A reported close remains open until broker confirmation; history survives restart.
+{
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pending-close-'));
+  const store = new PositionLifecycleStore({rootDir});
+  store.writeState({open_trades:{pending:{positionKey:'pending',status:'OPEN'}}});
+  assert.equal(store.appendUserAction({positionKey:'pending',actionType:'CLOSE_REPORTED',now:TEST_NOW}).ok,true);
+  const restarted = new PositionLifecycleStore({rootDir});
+  assert.ok(restarted.readState().open_trades.pending);
+  assert.equal(restarted.readClosedTrades().trades.length,0);
+  assert.ok(restarted.readManagementState().position_controls.pending.pending_confirmation_at);
+  fs.rmSync(rootDir,{recursive:true});
+}

@@ -1,0 +1,35 @@
+import assert from 'node:assert/strict';
+import { buildPositionDecisionSummary as summary } from '../src/lib/positionDecisionSummary.js';
+const now = new Date('2026-11-15T15:00:00Z');
+const model = { strategyType:'short_put', quoteUpdatedAt:'2026-11-15T14:59:30Z', premium:{ openingCredit:1000, currentMarkToClose:400 } };
+const decision = { verdict:'CLOSE_50_PROFIT', closeWinnerStatus:'STRONG_CLOSE', urgency:'NOW', reason:'50% target reached', ruleId:'PROFIT_50_PERCENT' };
+let result = summary(decision,model,now,900000);
+assert.equal(result.freshness.status,'FRESH');
+assert.equal(result.freshness.ageSeconds,30);
+assert.equal(result.expectedImpact.estimatedOptionPnlBeforeFees,600);
+assert.equal(result.expectedImpact.buyingPowerChange,null);
+assert.equal(summary({...decision,closeWinnerStatus:'SUGGEST_CLOSE'},model,now,900000).action,'Consider closing');
+result = summary({...decision,verdict:'DATA_UNAVAILABLE'}, {...model,stale:true},now,900000);
+assert.equal(result.action,'Refresh data');
+assert.equal(result.freshness.status,'STALE');
+assert.equal(result.expectedImpact.estimatedOptionPnlBeforeFees,null);
+assert.equal(summary(decision,{premium:{}},now,900000).freshness.status,'UNKNOWN');
+assert.match(summary(decision,{...model,strategyType:'covered_call'},now,900000).expectedImpact.description,/stock holding open/);
+assert.equal(summary({...decision,snoozedUntil:'2026-11-16T15:00:00Z'},model,now,900000).urgency,'SNOOZED');
+console.log('position decision summaries: all passed');
+
+// A profitable 21-DTE package has one closing recommendation and usable economics.
+const manage21 = { ...decision, verdict:'MANAGE_21_DTE' };
+const profitable = { ...model, unrealizedPnl:150, currentDte:21, buyingPowerUsed:3000, entry:{dteAtEntry:45,dteAtEntrySource:'BROKER_FILL_HISTORY'}, premium:{openingCredit:800,currentMarkToClose:650}, marketSession:{is_open:false,next_actionable_session_at:'2026-11-16T14:30:00Z'} };
+result = summary(manage21,profitable,now,900000);
+assert.equal(result.action,'Review closing');
+assert.equal(result.metrics.optionPnlBeforeFees,150);
+assert.equal(result.metrics.capturedPercent,0.1875);
+assert.equal(result.metrics.closeCost,650);
+assert.equal(result.metrics.buyingPower,3000);
+assert.equal(result.urgencyLabel,'Next trading session');
+assert.equal(result.nextSessionAt,'2026-11-16T14:30:00Z');
+assert.equal(result.greeksUpdatedAt,null);
+assert.equal(summary(manage21,{...profitable,marketSession:{is_open:true}},now,900000).urgencyLabel,'Review this session');
+assert.equal(summary(manage21,{...profitable,entry:{dteAtEntrySource:'UNKNOWN'}},now,900000).action,'Review management plan');
+assert.equal(summary(manage21,{...profitable,unrealizedPnl:-150},now,900000).action,'Review management plan');

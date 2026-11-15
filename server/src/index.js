@@ -1,3 +1,5 @@
+import { buildClosingPreview } from "./lib/positionPreview.js";
+import { addMag7DecisionScenarios } from "./config/demoPositions.js";
 import { RISK_POLICY } from "./lib/riskPolicy.js";
 import { TradeLedger, enrichReportFromLedger } from "./lib/tradeLedger.js";
 import express from "express";
@@ -2608,6 +2610,26 @@ function attachDailyActionItemsToReport(report, { persist = false, source = "liv
   }
   const lifecycleState = positionLifecycleStore.readState();
   const managementState = positionLifecycleStore.readManagementState();
+  if (source !== "demo" && report.mode !== "demo") {
+    for (const ticker of report.tickers || []) for (const row of ticker.positions || []) {
+      const legs = (row.strategy_legs || []).filter(leg => ['CALL','PUT'].includes(String(leg.option_type || '').toUpperCase()));
+      const details = legs.map(leg => {
+        const symbol = leg.contract_symbol || leg.symbol;
+        const raw = lastSnapshot?.positions?.find(p => p.symbol === symbol);
+        return liveQuoteStream.findQuoteDetails(raw?.['streamer-symbol'] || raw?.streamer_symbol || symbol);
+      });
+      const timestamps = details.map(detail => detail?.bidUpdatedAtMs && detail?.askUpdatedAtMs ? Math.min(detail.bidUpdatedAtMs, detail.askUpdatedAtMs) : null);
+      row.freshness_required = true;
+      row.quote_invalid = details.some(detail => !detail || detail.bid == null || detail.ask == null || detail.bid < 0 || detail.ask <= 0 || detail.bid > detail.ask);
+      const greekTimes = details.flatMap(detail => [detail?.deltaUpdatedAtMs, detail?.gammaUpdatedAtMs, detail?.thetaUpdatedAtMs, detail?.vegaUpdatedAtMs]);
+      row.greeks_updated_at = greekTimes.length && greekTimes.every(Number.isFinite) ? new Date(Math.min(...greekTimes)).toISOString() : null;
+      row.quote_updated_at = null;
+      // The oldest leg determines package freshness. Never substitute report refresh time.
+      if (timestamps.length && timestamps.every(time => Number.isFinite(time) && time > 0)) {
+        row.quote_updated_at = new Date(Math.min(...timestamps)).toISOString();
+      }
+    }
+  }
   const dailyActionItems = buildDailyActionItems(report, { now, lifecycleState, managementState });
   report.dailyActionItems = dailyActionItems;
   // The checklist and expanded position view expose the same final policy decision.
@@ -2660,7 +2682,7 @@ function attachDailyActionItemsToReport(report, { persist = false, source = "liv
 }
 
 function buildDemoReport() {
-  const cloned = JSON.parse(JSON.stringify(sampleReport));
+  const cloned = addMag7DecisionScenarios(JSON.parse(JSON.stringify(sampleReport)));
   const report = withDashboardContract(cloned, {
     mode: "demo",
     fetchState: "OK",
@@ -3203,6 +3225,18 @@ app.get("/api/report", async (req, res) => {
   }
 });
 
+
+app.post("/api/position-management/preview", async (req, res) => {
+  try {
+    const report = lastGoodLiveReport;
+    const account = report?.account?.selected_account_number;
+    const row = (report?.tickers || []).flatMap(t => t.positions || []).find(p => (p.position_key || p.position_id) === req.body?.positionKey);
+    if (!account || !row || report.mode === "demo") return res.status(409).json({error:"Refresh live positions before previewing"});
+    const client = new TastytradeClient();
+    if (await client.resolveAccountNumber() !== account) throw new Error("Account changed; refresh positions");
+    res.json(await buildClosingPreview({client,account,position:row}));
+  } catch (error) { res.status(422).json({status:"UNAVAILABLE",error:String(error.message || error),orderSubmitted:false}); }
+});
 
 app.get("/api/position-management/ledger", (req, res) => {
   const account = lastGoodLiveReport?.account?.selected_account_number;

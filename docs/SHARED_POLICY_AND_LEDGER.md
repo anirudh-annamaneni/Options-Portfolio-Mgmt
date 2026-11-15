@@ -42,3 +42,36 @@ Existing lifecycle history and actions retain their JSON persistence; the broker
 ## Verification
 
 `npm test` in `server` runs the existing engine, stability, and management suites plus `ledgerPolicy.test.mjs`. New checks cover pagination, duplicate imports, unmatched closes, partial fills after fees, restart persistence, account isolation, cash-flow exclusion, and confirmed-entry enrichment. `npm run build` in `client` validates production compilation. Live broker reconciliation still needs to be checked on the first authenticated refresh.
+
+## Demo decision scenarios
+
+Enable Demo mode to view eight fictional strategy packages generated in `server/src/config/demoPositions.js`. Expirations and market timestamps are relative to the current refresh date. These rows use the normal daily policy and decision-summary builder, without broker calls or lifecycle writes.
+
+| Ticker | Package | Scenario |
+|---|---|---|
+| AAPL | Put credit spread | Hold with fresh data |
+| MSFT | Iron condor | Review profit-taking close at 60% capture |
+| AMZN | Short strangle | Review close or roll at 21 DTE, entered at 45 DTE |
+| NVDA | Short strangle | Tested call side; prepare adjustment |
+| META | Covered call | Profit-taking on the option; stock remains open |
+| GOOGL | Put credit spread | Stale market data suppresses a closing signal |
+| TSLA | Short put | Undefined-risk position exceeds the net-liquidity sizing limit |
+| TSLA | Call credit spread | Missing Greeks suppress trading recommendations |
+
+Each row includes a demo-scenario caption, primary action, reason, urgency, market-data age, and expected impact. `demoDecisions.test.mjs` checks all eight verdicts, unique strategy identities, and date rollover.
+
+## Simplified position review
+
+The expanded strategy card contains four decision metrics (option profit before fees, credit captured, estimated close cost, and buying power used), a single impact explanation, and closing/action details. A profitable 21-DTE position with confirmed entry data uses “Review closing”; other 21-DTE cases use “Review management plan”. A roll is not presented as a validated candidate without an actual broker analysis.
+
+Risk, individual legs, independent price/Greek freshness, and prior decision history sit in collapsed disclosures. The UI does not infer a “High” gamma classification from expiry alone. History controls are under More; “Record completed close” explicitly records a trade already executed at the broker. Reminders specify 24 hours and history controls are disabled in demo mode.
+
+Urgency uses the broker session context when available. Closed or unknown sessions say “Next trading session” rather than imposing a calendar-day deadline. Market receipt times are not treated as Greek timestamps; missing Greek timestamps display “freshness unverified”.
+
+## Quote validation and broker previews
+
+Live cards require valid bid/ask prices for all option legs. Bid, ask, delta, gamma, theta, and vega retain independent receipt timestamps; a Greek update cannot refresh an old quote. Prices older than 30 seconds or Greeks older than five minutes suppress trading guidance. Unknown times are treated as unavailable. These are receipt times, not exchange timestamps.
+
+`POST /api/position-management/preview` accepts a current positionKey and rebuilds the closing package server-side. It checks broker account selection, current quantities, fresh REST bid/ask prices, and order plus margin dry-runs. The response exposes estimated midpoint/conservative close cost, available fee estimates, broker BP change, and a 30-second expiry. No order is submitted. P/L after all fees remains unavailable until both opening fees and closing fees can be attributed reliably. Preview failures are shown inline; demo mode disables live preview calls.
+
+Daily review filters replace the discipline score. Reviewed/snoozed actions persist using the lifecycle store. Recording a completed close from the card now uses CLOSE_REPORTED, which leaves the trade pending broker confirmation rather than removing it immediately. Broker reconciliation and the existing missing-position confirmation process resolve closure. Manual CLOSED remains a separate explicit API override for existing integrations.
