@@ -1,3 +1,4 @@
+import { AccountStream } from "./lib/accountStream.js";
 import { buildClosingPreview } from "./lib/positionPreview.js";
 import { addMag7DecisionScenarios } from "./config/demoPositions.js";
 import { RISK_POLICY } from "./lib/riskPolicy.js";
@@ -44,6 +45,57 @@ const sseClientsByMode = {
   demo: new Set(),
 };
 const liveQuoteStream = new LiveQuoteStream({ logger: console });
+const accountStream = new AccountStream();
+let accountSyncAt = null;
+let accountSyncNumber = null;
+let accountDirty = true;
+let accountEventVersion = 0;
+let accountRefreshTimer = null;
+let liveReportFlight = null;
+
+function connectionHealth(report) {
+  if (report?.mode === 'demo') return { market:'DEMO',account:'DEMO',accountSyncAt:report.timestamp,reconciliation:'DEMO',safeToReview:false };
+  const account = report?.account?.selected_account_number;
+  const ledger = account ? tradeLedger.read(account) : null;
+  const idle = isIdleModeActive();
+  const market = idle ? 'IDLE' : liveQuoteStream.health === 'LIVE' && Date.now() - liveQuoteStream.lastMessageAt > 65000 ? 'STALE' : liveQuoteStream.health;
+  const recent = accountSyncAt && Date.now() - Date.parse(accountSyncAt) < 120000;
+  const reconciliation = accountDirty ? 'SYNCING' : ledger?.status || 'UNAVAILABLE';
+  const positions = (report?.tickers || []).flatMap(ticker => ticker.positions || []);
+  const freshPositions = positions.length > 0 && positions.every(position => {
+    const price = Date.parse(position.quote_updated_at);
+    const greek = Date.parse(position.greeks_updated_at);
+    return !position.quote_invalid && Number.isFinite(price) && Number.isFinite(greek) && Date.now() - price <= 30000 && Date.now() - greek <= 300000;
+  });
+  return { market, account:accountStream.state, accountSyncAt:account === accountSyncNumber ? accountSyncAt : null, reconciliation,
+    safeToReview: freshPositions && Boolean(report?.dailyActionItems?.items?.length) && report.dailyActionItems.items.every(item => item.verdict !== "DATA_UNAVAILABLE") && !idle && market === 'LIVE' && accountStream.state === 'LIVE' && accountStream.account === account && recent && !accountDirty && reconciliation === 'RECONCILED' };
+}
+function publishConnectionHealth() {
+  if (!lastGoodLiveReport) return;
+  lastGoodLiveReport.connection = connectionHealth(lastGoodLiveReport);
+  emitSseReport(lastGoodLiveReport,'live');
+}
+function scheduleAccountRefresh() {
+  if (accountRefreshTimer || isIdleModeActive()) return;
+  accountRefreshTimer = setTimeout(async () => {
+    accountRefreshTimer = null;
+    try {
+      const {report,meta} = await computeLiveReport();
+      const contract = withDashboardContract(report,{mode:'live',fetchState:meta.fetch_state || 'OK',errors:Object.values(meta.section_errors || {})});
+      attachDailyActionItemsToReport(contract,{persist:true,source:'account-stream'});
+      lastGoodLiveReport=contract;
+      emitSseReport(contract,'live');
+    } catch { accountDirty=true; publishConnectionHealth(); }
+  }, 1000);
+  accountRefreshTimer.unref?.();
+}
+accountStream.on('invalidate', () => {
+  accountDirty=true; accountEventVersion+=1;
+  if (accountStream.account) ledgerSyncTimes.delete(accountStream.account);
+  deterministicReportCache.clear();
+  publishConnectionHealth(); scheduleAccountRefresh();
+});
+accountStream.on('status', ({state}) => { if(state !== 'LIVE')accountDirty=true; publishConnectionHealth(); });
 const MONITOR_WATCHLIST_NAME = process.env.MONITOR_WATCHLIST_NAME || "Calm Risk Monitor";
 const pendingOrdersService = new PendingOrdersReviewService();
 const tradeLedger = new TradeLedger(path.resolve(__dirname, "../data/options-position-management/trade_ledger.sqlite"));
@@ -2599,6 +2651,7 @@ function attachDailyActionItemsToReport(report, { persist = false, source = "liv
   if (!report || typeof report !== "object") return report;
   const accountNumber = report?.account?.selected_account_number || report?.account?.account_number || report?.account_number;
   report.riskPolicy = RISK_POLICY;
+  report.connection = connectionHealth(report);
   if (accountNumber && source !== "demo" && report.mode !== "demo" && report.meta?.mode !== "demo") {
     const accountKey = crypto.createHash("sha256").update(accountNumber).digest("hex").slice(0,24);
     positionLifecycleStore = new PositionLifecycleStore({ rootDir: path.resolve(__dirname, "../data/options-position-management/accounts", accountKey) });
@@ -2632,6 +2685,7 @@ function attachDailyActionItemsToReport(report, { persist = false, source = "liv
   }
   const dailyActionItems = buildDailyActionItems(report, { now, lifecycleState, managementState });
   report.dailyActionItems = dailyActionItems;
+  report.connection = connectionHealth(report);
   // The checklist and expanded position view expose the same final policy decision.
   const decisions = new Map(dailyActionItems.items.map(item => [item.positionKey, item]));
   for (const ticker of report.tickers || []) for (const row of ticker.positions || []) {
@@ -4645,15 +4699,33 @@ async function bootstrapQuoteStream(client, positions, metricsRows) {
     (metricsRows || []).map((row) => [String(row.symbol || "").toUpperCase(), row]).filter((row) => row[0])
   );
 
+  liveQuoteStream.replaceSubscriptions([...quoteSymbols, "SPX", "NDX", "GLD", "IBIT"]);
   await liveQuoteStream.ensureConnected(quoteSymbols);
   streamActive = liveQuoteStream.connected;
   return { quoteSymbols, metricsBySymbol };
 }
 
 async function computeLiveReport() {
+  if (liveReportFlight) return liveReportFlight;
+  const version = accountEventVersion;
+  liveReportFlight = computeLiveReportImpl().then(result => {
+    const account = result.report?.account?.selected_account_number;
+    const endpoints = result.meta?.endpoint_diagnostics || {};
+    if (account && endpoints.positions?.ok && endpoints.balances?.ok) {
+      accountSyncAt = new Date().toISOString(); accountSyncNumber = account;
+      accountDirty = version !== accountEventVersion;
+    }
+    result.report.connection = connectionHealth(result.report);
+    return result;
+  }).finally(() => { liveReportFlight=null; if (accountDirty && accountEventVersion !== version) scheduleAccountRefresh(); });
+  return liveReportFlight;
+}
+
+async function computeLiveReportImpl() {
   const client = new TastytradeClient();
   await client.authenticate();
   const resolvedAccount = await client.resolveAccountNumber();
+  void accountStream.ensureConnected(client,resolvedAccount);
   const accountResolution = client.getAccountResolution?.() || null;
   const missingSections = [];
   const sectionErrors = {};
@@ -5166,6 +5238,7 @@ async function refreshPendingOrdersOnly() {
 
 liveQuoteStream.on("status", ({ connected }) => {
   streamActive = Boolean(connected);
+  publishConnectionHealth();
 });
 
 liveQuoteStream.on("tick", (tick) => {
@@ -5268,6 +5341,12 @@ liveQuoteStream.on("tick", (tick) => {
   emitSseReport(nextLiveReport, "live");
 });
 
+const connectionWatcher = setInterval(() => {
+  if (isIdleModeActive()) { accountStream.close(); liveQuoteStream.close(); }
+  publishConnectionHealth();
+}, 15000);
+connectionWatcher.unref?.();
+
 const pendingOrdersWatcher = setInterval(() => {
   if (isIdleModeActive()) return;
   refreshPendingOrdersOnly().catch(() => {
@@ -5303,6 +5382,9 @@ server.on("error", (error) => {
 });
 
 process.on("SIGINT", () => {
+  clearTimeout(accountRefreshTimer);
+  accountStream.close();
+  clearInterval(connectionWatcher);
   clearInterval(pendingOrdersWatcher);
   clearInterval(sseHeartbeat);
   liveQuoteStream.close();

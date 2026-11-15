@@ -188,9 +188,14 @@ function extractQuoteUpdatesFromPayload(payload) {
 }
 
 export class LiveQuoteStream extends EventEmitter {
-  constructor({ client, logger = console } = {}) {
+  constructor({ client, logger = console, WebSocketImpl = globalThis.WebSocket, random = Math.random } = {}) {
     super();
     this.client = client;
+    this.WebSocketImpl = WebSocketImpl;
+    this.random = random;
+    this.generation = 0;
+    this.reconnectAttempt = 0;
+    this.health = "DISCONNECTED";
     this.logger = logger;
     this.ws = null;
     this.token = "";
@@ -214,6 +219,15 @@ export class LiveQuoteStream extends EventEmitter {
     this.client = client;
   }
 
+  replaceSubscriptions(symbols = []) {
+    const desired = new Set(symbols.filter(Boolean).map(s => String(s).toUpperCase()));
+    const remove = [...this.subscribedSymbols].filter(symbol => !desired.has(symbol));
+    if (remove.length && this.feedConfigured) this.sendRaw({ type: "FEED_SUBSCRIPTION", channel: FEED_CHANNEL, remove: remove.flatMap(symbol => ["Quote", "Trade", "Summary", "Greeks"].map(type => ({type,symbol}))) });
+    for (const symbol of remove) { this.subscribedSymbols.delete(symbol); this.quoteMap.delete(symbol); this.quoteDetailMap.delete(symbol); }
+    this.symbols = desired;
+    this.sendSubscriptions([...desired]);
+  }
+
   async ensureConnected(symbols = []) {
     const normalized = [];
     for (const s of symbols) {
@@ -222,8 +236,9 @@ export class LiveQuoteStream extends EventEmitter {
       this.symbols.add(upper);
       normalized.push(upper);
     }
+    if (this.reconnectTimer) return;
     const readyState = this.ws?.readyState;
-    if (this.ws && (this.connected || readyState === 0)) {
+    if (this.ws && (this.connected || readyState === 0 || readyState === 1)) {
       if (this.feedConfigured) {
         this.sendSubscriptions(normalized);
       }
@@ -240,32 +255,50 @@ export class LiveQuoteStream extends EventEmitter {
   }
 
   async connect() {
+    if (this.connecting) return this.connecting;
+    this.connecting = this.connectOnce().catch(error => { if (!this.closedManually) this.scheduleReconnect(); throw error; }).finally(() => { this.connecting = null; });
+    return this.connecting;
+  }
+
+  async connectOnce() {
     if (!this.client) throw new Error("LiveQuoteStream requires a client");
     this.closedManually = false;
+    const generation = ++this.generation;
+    this.health = "CONNECTING";
+    this.connected = false;
     this.resetSessionState();
     await this.client.authenticate();
     const tokenPayload = await this.client.getApiQuoteToken();
+    if (this.closedManually || generation !== this.generation) return;
+    this.tokenBornAt = Date.now();
     this.token = tokenPayload?.token || tokenPayload?.["token"] || "";
     this.wsUrl = normalizeWsUrl(tokenPayload);
     if (!this.wsUrl) throw new Error("No websocket URL in /api-quote-tokens response");
     if (!this.token) throw new Error("No token in /api-quote-tokens response");
-    const WebSocketImpl = globalThis.WebSocket;
+    const WebSocketImpl = this.WebSocketImpl;
     if (!WebSocketImpl) {
       throw new Error("WebSocket runtime is not available in this Node version");
     }
 
     this.ws = new WebSocketImpl(this.wsUrl);
+    const socket = this.ws;
+    this.lastMessageAt = Date.now();
+    clearTimeout(this.handshakeTimer);
+    this.handshakeTimer = setTimeout(() => { if (generation === this.generation && !this.feedConfigured) socket.close(); }, 15000);
+    this.handshakeTimer.unref?.();
     this.ws.addEventListener("open", () => {
-      this.connected = true;
-      this.emit("status", { connected: true });
+      if (generation !== this.generation) return;
       this.sendSetup();
       if (this.keepaliveTimer) clearInterval(this.keepaliveTimer);
       this.keepaliveTimer = setInterval(() => {
+        if (Date.now() - this.lastMessageAt > 65000 || Date.now() - this.tokenBornAt > 23 * 3600000) { socket.close(); return; }
         this.sendRaw({ type: "KEEPALIVE", channel: 0 });
       }, 30000);
     });
 
     this.ws.addEventListener("message", (evt) => {
+      if (generation !== this.generation) return;
+      this.lastMessageAt = Date.now();
       try {
         const text = typeof evt.data === "string" ? evt.data : String(evt.data || "");
         if (!text.trim()) return;
@@ -286,6 +319,11 @@ export class LiveQuoteStream extends EventEmitter {
     });
 
     this.ws.addEventListener("close", () => {
+      if (generation !== this.generation) return;
+      clearTimeout(this.handshakeTimer);
+      this.health = this.closedManually ? "DISCONNECTED" : "RECONNECTING";
+      this.quoteMap.clear();
+      this.quoteDetailMap.clear();
       this.connected = false;
       this.resetSessionState();
       this.emit("status", { connected: false });
@@ -298,6 +336,8 @@ export class LiveQuoteStream extends EventEmitter {
     });
 
     this.ws.addEventListener("error", (error) => {
+      if (generation !== this.generation) return;
+      socket.close();
       this.logger.warn(`quote stream error: ${error instanceof Error ? error.message : String(error)}`);
     });
   }
@@ -342,9 +382,11 @@ export class LiveQuoteStream extends EventEmitter {
     const type = String(payload?.type || "");
     if (!type) return;
 
+    if (type === "ERROR") { this.ws?.close(); return; }
     if (type === "AUTH_STATE") {
       const state = String(payload?.state || "").toUpperCase();
       if (state === "UNAUTHORIZED") {
+        if (this.authenticated) { this.ws?.close(); return; }
         this.sendAuthorize();
       } else if (state === "AUTHORIZED") {
         this.authenticated = true;
@@ -361,6 +403,11 @@ export class LiveQuoteStream extends EventEmitter {
 
     if (type === "FEED_CONFIG" && Number(payload?.channel) === FEED_CHANNEL) {
       this.feedConfigured = true;
+      this.connected = true;
+      this.health = "LIVE";
+      this.reconnectAttempt = 0;
+      clearTimeout(this.handshakeTimer);
+      this.emit("status", { connected: true });
       this.sendSubscriptions([...this.symbols]);
     }
   }
@@ -452,7 +499,8 @@ export class LiveQuoteStream extends EventEmitter {
   }
 
   scheduleReconnect() {
-    if (this.reconnectTimer) return;
+    if (this.reconnectTimer || this.closedManually) return;
+    this.health = "RECONNECTING";
     this.reconnectTimer = setTimeout(async () => {
       this.reconnectTimer = null;
       try {
@@ -461,11 +509,15 @@ export class LiveQuoteStream extends EventEmitter {
         this.logger.warn(`quote stream reconnect failed: ${error instanceof Error ? error.message : String(error)}`);
         this.scheduleReconnect();
       }
-    }, this.reconnectMs);
+    }, Math.min(60000, 1000 * 2 ** Math.min(this.reconnectAttempt++, 6)) * (0.75 + this.random() * 0.5));
+    this.reconnectTimer.unref?.();
   }
 
   close() {
     this.closedManually = true;
+    ++this.generation;
+    this.health = "DISCONNECTED";
+    clearTimeout(this.handshakeTimer);
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;

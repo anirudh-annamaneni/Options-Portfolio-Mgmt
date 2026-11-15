@@ -3,8 +3,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:8787";
 const DEMO_MODE_STORAGE_KEY = "portfolioHealth_demoMode";
-const SIGNAL_MODULES_STORAGE_KEY = "portfolioHealth_signalModulesVisible";
-const PRIORITY_QUEUE_STORAGE_KEY = "portfolioHealth_priorityQueueVisible";
 const NET_LIQ_VISIBILITY_STORAGE_KEY = "portfolioHealth_netLiqVisible";
 const LIVE_REFRESH_INTERVAL_MS = 15000;
 const MARKET_TAPE_DEFAULT_SYMBOLS = ["SPX", "NDX", "VIX", "GLD", "IBIT"];
@@ -95,76 +93,6 @@ function marketTapeEventTag(symbol, pctChange) {
   return "";
 }
 
-function breadthRegimeLabel(value) {
-  const key = String(value || "").toUpperCase();
-  if (key === "BROAD_SHOCK") return "BROAD SHOCK";
-  if (key === "BUILDING") return "BUILDING";
-  if (key === "CONTRACTION") return "CONTRACTION";
-  return "NORMAL";
-}
-
-function breadthRegimeTone(value) {
-  const key = String(value || "").toUpperCase();
-  if (key === "BROAD_SHOCK") return "warn";
-  if (key === "BUILDING") return "neutral";
-  if (key === "CONTRACTION") return "cool";
-  return "calm";
-}
-
-function shockIntensityClass(value) {
-  const n = toFinite(value);
-  if (n === null) return "shock-0";
-  const abs = Math.abs(n);
-  if (abs >= 0.35) return "shock-4";
-  if (abs >= 0.25) return "shock-3";
-  if (abs >= 0.18) return "shock-2";
-  if (abs >= 0.10) return "shock-1";
-  return "shock-0";
-}
-
-function shockArrow(value) {
-  const n = toFinite(value);
-  if (n === null) return "→";
-  if (n > 0) return "↑";
-  if (n < 0) return "↓";
-  return "→";
-}
-
-function iv5dTierFromPct(pctValue) {
-  const n = toFinite(pctValue);
-  if (n === null) return { label: "N/A", key: "na" };
-  const abs = Math.abs(n);
-  if (abs >= 12) return { label: "EXTREME", key: "extreme" };
-  if (abs >= 8) return { label: "HIGH", key: "high" };
-  if (abs >= 5) return { label: "ELEVATED", key: "elevated" };
-  if (abs >= 3) return { label: "NOTABLE", key: "notable" };
-  return { label: "QUIET", key: "quiet" };
-}
-
-function signalLevelThreshold(level) {
-  const key = String(level || "").toLowerCase();
-  if (key === "extreme") return 12;
-  if (key === "high") return 8;
-  if (key === "elevated") return 5;
-  return 0;
-}
-
-function regimeFromBreadth(expansionPct, contractionPct, intensity) {
-  if (!Number.isFinite(expansionPct) || !Number.isFinite(contractionPct) || !Number.isFinite(intensity)) return "NORMAL";
-  if (contractionPct > 0.25 && expansionPct < 0.12) return "CONTRACTION";
-  if (expansionPct > 0.30 && intensity > 1.3) return "BROAD_SHOCK";
-  if ((expansionPct >= 0.18 && expansionPct <= 0.30) || (intensity >= 0.9 && intensity <= 1.3)) return "BUILDING";
-  return "NORMAL";
-}
-
-function liquidityRank(tier) {
-  const key = String(tier || "").toUpperCase();
-  if (key === "A") return 0;
-  if (key === "B") return 1;
-  if (key === "C") return 2;
-  return 3;
-}
-
 function fmtClock(value) {
   if (!value) return "N/A";
   const d = new Date(value);
@@ -172,42 +100,11 @@ function fmtClock(value) {
   return d.toLocaleTimeString();
 }
 
-function formatGuardrailValue(value, unit) {
-  const n = toFinite(value);
-  if (n === null) return "N/A";
-  if (unit === "$") return fmtUsd(n);
-  if (unit === "%") return fmtPct(n);
-  if (unit === "days") return `${Math.round(n)}`;
-  return n.toFixed(2).replace(/\.00$/, "");
-}
-
-function formatGuardrailTarget(target, unit) {
-  if (!target || typeof target !== "object") return "N/A";
-  if (target.range?.min !== undefined && target.range?.max !== undefined) {
-    return `${formatGuardrailValue(target.range.min, unit)} to ${formatGuardrailValue(target.range.max, unit)}`;
-  }
-  if (target.min !== undefined && target.max !== undefined) {
-    return `${formatGuardrailValue(target.min, unit)} to ${formatGuardrailValue(target.max, unit)}`;
-  }
-  if (target.max !== undefined) return `Max ${formatGuardrailValue(target.max, unit)}`;
-  if (target.min !== undefined) return `Min ${formatGuardrailValue(target.min, unit)}`;
-  return "N/A";
-}
-
 function summarizeError(errorText, max = 180) {
   const text = String(errorText || "").replace(/\s+/g, " ").trim();
   if (!text) return "";
   if (text.length <= max) return text;
   return `${text.slice(0, max - 1)}…`;
-}
-
-function splitChecklistText(value) {
-  const text = String(value || "").replace(/\s+/g, " ").trim();
-  if (!text) return [];
-  return text
-    .split(/\s*[•]\s*|\s*;\s*/g)
-    .map((part) => part.trim())
-    .filter(Boolean);
 }
 
 function barPct(value, cap) {
@@ -235,92 +132,12 @@ function tierFromPositionItems(items = [], fallbackStatus = "GREEN") {
   return tierFromTickerStatus(fallbackStatus);
 }
 
-function toneFromStatus(status) {
-  const s = String(status || "").toUpperCase();
-  if (s === "RED") return "bad";
-  if (s === "ORANGE" || s === "YELLOW") return "warn";
-  return "good";
-}
-
 function gammaLevel(position) {
   const dte = Number(position?.dte || 999);
   const touch = Number(position?.touch_probability || 0);
   if (dte <= 21 || touch >= 0.65) return "High";
   if (dte <= 30 || touch >= 0.55) return "Moderate";
   return "Low";
-}
-
-function primarySignalByTier({ tier, position, profitPct, shortDeltaActNow = 0.35, shortDeltaWatch = 0.3 }) {
-  const shortDelta = Number(position?.short_strike_abs_delta_max || 0);
-  const dte = Number(position?.dte || 999);
-  const touch = Number(position?.touch_probability || 0);
-
-  if (tier === "RED") {
-    if (dte <= 21) {
-      return {
-        title: "DTE Below Rule (21)",
-        value: `DTE ${dte}`,
-      };
-    }
-    if (shortDelta > shortDeltaActNow) {
-      return {
-        title: "Short Delta Above Rule",
-        value: `${shortDelta.toFixed(2)} above ${shortDeltaActNow.toFixed(2)} limit`,
-      };
-    }
-    return {
-      title: "Risk Breach",
-      value: `Touch ${fmtPct(touch)} requires intervention`,
-    };
-  }
-
-  if (tier === "YELLOW") {
-    if (shortDelta >= shortDeltaWatch) {
-      return {
-        title: "Short Delta Rising",
-        value: `${shortDelta.toFixed(2)} approaching ${shortDeltaActNow.toFixed(2)} limit`,
-      };
-    }
-    return {
-      title: "Risk Near Threshold",
-      value: `Touch ${fmtPct(touch)} and DTE ${dte}`,
-    };
-  }
-
-  return {
-    title: "On Plan",
-    value: `Profit: ${fmtPct(profitPct)}`,
-  };
-}
-
-function decisionByTier({ tier, isProfitLockCandidate }) {
-  if (tier === "RED") return "Roll or close position immediately.";
-  if (tier === "YELLOW") return "Monitor delta drift and prepare adjustment.";
-  if (isProfitLockCandidate) return "On plan. Profit rule triggered.";
-  return "On plan. No adjustment required.";
-}
-
-function actionButtonByTier({ tier, isProfitLockCandidate }) {
-  if (tier === "RED") return { label: "ADJUST POSITION", tone: "danger" };
-  if (tier === "YELLOW") return { label: "PREPARE ADJUSTMENT", tone: "warning" };
-  if (isProfitLockCandidate) return { label: "LOCK PROFIT", tone: "primary" };
-  return { label: "HOLD POSITION", tone: "neutral" };
-}
-
-function statusCopy(status) {
-  if (status === "fail") return "Over limit";
-  if (status === "watch") return "Approaching limit";
-  if (status === "na") return "Not available";
-  return "Within limit";
-}
-
-function severityClass(severity) {
-  const s = String(severity || "").toUpperCase();
-  if (s === "CRITICAL") return "critical";
-  if (s === "HIGH") return "high";
-  if (s === "MEDIUM") return "medium";
-  if (s === "LOW") return "low";
-  return "info";
 }
 
 function formatStrategyLabel(value) {
@@ -409,22 +226,6 @@ function managementBadgeLabel(position = {}, fallbackTier = "GREEN") {
   return "On plan";
 }
 
-function toExpiryKey(value) {
-  const text = String(value || "").trim();
-  if (!text) return "UNKNOWN";
-  if (text.length >= 10) return text.slice(0, 10);
-  return text;
-}
-
-function severityRank(items = []) {
-  const rankMap = { CRITICAL: 5, HIGH: 4, MEDIUM: 3, LOW: 2, INFO: 1 };
-  return items.reduce((max, item) => {
-    const severity = String(item?.severity_tier || item?.severity || "").toUpperCase();
-    return Math.max(max, rankMap[severity] || 0);
-  }, 0);
-}
-
-
 function dailyActionTone(status, verdict) {
   const normalizedStatus = String(status || "").toUpperCase();
   const normalizedVerdict = String(verdict || "").toUpperCase();
@@ -452,69 +253,6 @@ function closeWinnerRank(status) {
   return rankMap[String(status || "NONE").toUpperCase()] || 0;
 }
 
-function closeWinnerBadgeCopy(status) {
-  const normalized = String(status || "NONE").toUpperCase();
-  if (normalized === "STRONG_CLOSE") return "Close Winner · Strong";
-  if (normalized === "SUGGEST_CLOSE") return "Close Winner";
-  if (normalized === "INFO") return "Winner FYI";
-  return "";
-}
-
-function capitalEfficiencyNormalizeTier(value, fallbackGrade = null) {
-  const explicitTier = String(value || "").toUpperCase();
-  if (["ELITE", "EFFICIENT", "NEUTRAL", "MONITOR", "REVIEW", "N_A", "DEAD_CAPITAL", "HIGH_RISK_LOW_REWARD"].includes(explicitTier)) {
-    return explicitTier === "OK" ? "NEUTRAL" : explicitTier;
-  }
-  if (explicitTier === "OK") return "NEUTRAL";
-  const normalizedGrade = String(fallbackGrade || "").toUpperCase();
-  if (normalizedGrade === "EFFICIENT") return "EFFICIENT";
-  if (normalizedGrade === "DEAD_CAPITAL") return "DEAD_CAPITAL";
-  if (normalizedGrade === "HIGH_RISK_LOW_REWARD") return "HIGH_RISK_LOW_REWARD";
-  if (normalizedGrade === "REVIEW") return "REVIEW";
-  if (normalizedGrade === "N_A") return "N_A";
-  return "NEUTRAL";
-}
-
-function capitalEfficiencyGradeLabel(value, fallbackGrade = null) {
-  const tier = capitalEfficiencyNormalizeTier(value, fallbackGrade);
-  if (tier === "ELITE") return "Elite";
-  if (tier === "EFFICIENT") return "Efficient";
-  if (tier === "NEUTRAL") return "Neutral";
-  if (tier === "MONITOR") return "Monitor";
-  if (tier === "REVIEW") return "Review";
-  if (tier === "DEAD_CAPITAL") return "Dead capital";
-  if (tier === "HIGH_RISK_LOW_REWARD") return "High risk / low reward";
-  if (tier === "N_A") return "N/A";
-  return "Neutral";
-}
-
-function capitalEfficiencyGradeTone(value, fallbackGrade = null) {
-  const tier = capitalEfficiencyNormalizeTier(value, fallbackGrade);
-  if (tier === "ELITE" || tier === "EFFICIENT") return "good";
-  if (tier === "DEAD_CAPITAL") return "dead";
-  if (tier === "HIGH_RISK_LOW_REWARD") return "bad";
-  if (tier === "MONITOR") return "monitor";
-  if (tier === "REVIEW") return "review";
-  return "neutral";
-}
-
-function capitalEfficiencyHeatMeta(scoreRaw) {
-  const score = toFinite(scoreRaw);
-  if (score === null) return { bucket: "neutral", label: "N/A" };
-  const safeScore = Math.max(0, Math.min(100, score));
-  if (safeScore >= 75) return { bucket: "strong", label: "Elite" };
-  if (safeScore >= 65) return { bucket: "good", label: "Efficient" };
-  if (safeScore >= 50) return { bucket: "neutral", label: "Neutral" };
-  if (safeScore >= 35) return { bucket: "amber", label: "Monitor" };
-  return { bucket: "risk", label: "High risk / low reward" };
-}
-
-function capitalEfficiencyHeatOpacity(scoreRaw) {
-  const score = toFinite(scoreRaw);
-  const safeScore = score === null ? 0 : Math.max(0, Math.min(100, score));
-  return 0.08 + (0.18 * (safeScore / 100));
-}
-
 function median(values = []) {
   const nums = values
     .map((value) => toFinite(value))
@@ -524,13 +262,6 @@ function median(values = []) {
   const mid = Math.floor(nums.length / 2);
   if (nums.length % 2 === 1) return nums[mid];
   return (nums[mid - 1] + nums[mid]) / 2;
-}
-
-function normalizeIvForExpectedMove(raw) {
-  const n = toFinite(raw);
-  if (n === null || n <= 0) return null;
-  if (n > 2) return n / 100;
-  return n;
 }
 
 function hasActionableRiskItems(items = []) {
@@ -564,213 +295,6 @@ function enforceActionableTier(rawTier, position = {}, options = {}) {
   return actionable && timeSensitive ? "RED" : "YELLOW";
 }
 
-function mergeCloseWinnerSignals(legs = []) {
-  const signals = legs
-    .map((leg) => leg?.close_winner_signal)
-    .filter((signal) => signal && typeof signal === "object");
-  if (!signals.length) return null;
-  const ranked = [...signals].sort((a, b) => {
-    const statusDiff = closeWinnerRank(b?.status) - closeWinnerRank(a?.status);
-    if (statusDiff !== 0) return statusDiff;
-    return (toFinite(b?.score) ?? 0) - (toFinite(a?.score) ?? 0);
-  });
-  return ranked[0] || null;
-}
-
-function inferCombinedStructureFromLegs(legs = []) {
-  const shortsCall = legs.filter((l) => String(l.quantity_direction || "").toUpperCase() === "SHORT" && String(l.option_type || "").toUpperCase() === "CALL");
-  const shortsPut = legs.filter((l) => String(l.quantity_direction || "").toUpperCase() === "SHORT" && String(l.option_type || "").toUpperCase() === "PUT");
-  const longsCall = legs.filter((l) => String(l.quantity_direction || "").toUpperCase() === "LONG" && String(l.option_type || "").toUpperCase() === "CALL");
-  const longsPut = legs.filter((l) => String(l.quantity_direction || "").toUpperCase() === "LONG" && String(l.option_type || "").toUpperCase() === "PUT");
-
-  if (shortsCall.length && shortsPut.length && longsCall.length && longsPut.length) return "iron_condor";
-  if (shortsCall.length && shortsPut.length) return "short_strangle";
-  if (longsCall.length && longsPut.length) return "long_strangle";
-
-  if (shortsPut.length && longsPut.length && !shortsCall.length && !longsCall.length) {
-    const maxShortPut = Math.max(...shortsPut.map((l) => toFinite(l.strike) ?? -Infinity));
-    const minLongPut = Math.min(...longsPut.map((l) => toFinite(l.strike) ?? Infinity));
-    return Number.isFinite(maxShortPut) && Number.isFinite(minLongPut) && maxShortPut > minLongPut
-      ? "put_credit_spread"
-      : "put_debit_spread";
-  }
-
-  if (shortsCall.length && longsCall.length && !shortsPut.length && !longsPut.length) {
-    const minShortCall = Math.min(...shortsCall.map((l) => toFinite(l.strike) ?? Infinity));
-    const maxLongCall = Math.max(...longsCall.map((l) => toFinite(l.strike) ?? -Infinity));
-    return Number.isFinite(minShortCall) && Number.isFinite(maxLongCall) && minShortCall < maxLongCall
-      ? "call_credit_spread"
-      : "call_debit_spread";
-  }
-
-  if (shortsPut.length && !shortsCall.length && !longsCall.length && !longsPut.length) return "short_put";
-  if (shortsCall.length && !shortsPut.length && !longsCall.length && !longsPut.length) return "short_call";
-  if (longsPut.length && !shortsPut.length && !shortsCall.length && !longsCall.length) return "long_put";
-  if (longsCall.length && !shortsCall.length && !shortsPut.length && !longsPut.length) return "long_call";
-
-  return String(legs[0]?.structure || "spread").toLowerCase();
-}
-
-function combineTickerPositionsByExpiry(positions = []) {
-  if (!Array.isArray(positions) || positions.length === 0) return [];
-  const grouped = new Map();
-  for (const leg of positions) {
-    const key = toExpiryKey(leg.expiration_date || leg.expiration_cycle);
-    if (!grouped.has(key)) grouped.set(key, []);
-    grouped.get(key).push(leg);
-  }
-
-  const combined = [];
-  for (const [expiryKey, legs] of grouped.entries()) {
-    const template = legs[0] || {};
-    const structure = inferCombinedStructureFromLegs(legs);
-    const allItems = legs.flatMap((leg) => (Array.isArray(leg.items) ? leg.items : []));
-    const dedupedItems = Array.from(
-      new Map(
-        allItems.map((item) => [
-          `${String(item?.rule_id || "")}|${String(item?.message || "")}|${String(item?.position_id || "")}`,
-          item,
-        ])
-      ).values()
-    );
-    const finiteTouches = legs.map((l) => toFinite(l.touch_probability)).filter((v) => v !== null);
-    const finiteShortDeltas = legs.map((l) => toFinite(l.short_strike_abs_delta_max)).filter((v) => v !== null);
-    const finiteDtes = legs.map((l) => toFinite(l.dte)).filter((v) => v !== null);
-    const finiteEarningsDays = legs
-      .map((l) => toFinite(l.days_to_earnings))
-      .filter((v) => v !== null && v >= 0);
-    const hasEarningsBeforeExpiry = legs.some((l) => Boolean(l.has_earnings_before_expiry));
-
-    const shortPutStrikes = legs
-      .filter((l) => String(l.quantity_direction || "").toUpperCase() === "SHORT" && String(l.option_type || "").toUpperCase() === "PUT")
-      .map((l) => toFinite(l.strike))
-      .filter((v) => v !== null)
-      .sort((a, b) => a - b);
-    const shortCallStrikes = legs
-      .filter((l) => String(l.quantity_direction || "").toUpperCase() === "SHORT" && String(l.option_type || "").toUpperCase() === "CALL")
-      .map((l) => toFinite(l.strike))
-      .filter((v) => v !== null)
-      .sort((a, b) => a - b);
-    const strikeParts = [];
-    const shortPutStrike = shortPutStrikes.length ? shortPutStrikes[shortPutStrikes.length - 1] : null;
-    const shortCallStrike = shortCallStrikes.length ? shortCallStrikes[0] : null;
-    if (shortPutStrikes.length) {
-      strikeParts.push(`$${shortPutStrike.toFixed(shortPutStrike >= 100 ? 0 : 2)}P`);
-    }
-    if (shortCallStrikes.length) strikeParts.push(`$${shortCallStrike.toFixed(shortCallStrike >= 100 ? 0 : 2)}C`);
-    const strategyStrikeLabel = strikeParts.join(" / ");
-
-    const underlyingValues = legs
-      .map((l) => toFinite(l.live_underlying_price))
-      .filter((v) => v !== null && v > 0);
-    const expectedMoveValues = legs
-      .map((l) => toFinite(l.expected_move))
-      .filter((v) => v !== null && v > 0);
-    const dteForExpectedMove = finiteDtes.length ? Math.min(...finiteDtes) : null;
-    const ivCandidates = legs
-      .map((l) => normalizeIvForExpectedMove(
-        l.implied_volatility
-        ?? l.iv_current
-        ?? l.ivx
-        ?? l.implied_volatility_index
-        ?? l.iv
-        ?? l.atm_iv
-      ))
-      .filter((v) => v !== null && v > 0);
-    const underlyingPrice = underlyingValues.length ? underlyingValues[0] : null;
-    const expectedMoveAbs = expectedMoveValues.length
-      ? Math.max(...expectedMoveValues)
-      : (underlyingPrice !== null && dteForExpectedMove !== null && ivCandidates.length
-        ? underlyingPrice * ivCandidates[0] * Math.sqrt(Math.max(dteForExpectedMove, 1) / 365)
-        : null);
-    const expectedMovePct = underlyingPrice && expectedMoveAbs ? expectedMoveAbs / underlyingPrice : null;
-    const putDistancePct = underlyingPrice && shortPutStrike !== null
-      ? Math.max(0, (underlyingPrice - shortPutStrike) / underlyingPrice)
-      : null;
-    const callDistancePct = underlyingPrice && shortCallStrike !== null
-      ? Math.max(0, (shortCallStrike - underlyingPrice) / underlyingPrice)
-      : null;
-    const coveragePut = expectedMovePct && putDistancePct !== null
-      ? putDistancePct / expectedMovePct
-      : null;
-    const coverageCall = expectedMovePct && callDistancePct !== null
-      ? callDistancePct / expectedMovePct
-      : null;
-    const coverageCandidates = [coveragePut, coverageCall].filter((v) => v !== null && Number.isFinite(v));
-    const coverageMin = coverageCandidates.length ? Math.min(...coverageCandidates) : null;
-
-    const greekSources = new Set(legs.map((l) => String(l.greeks_source || "").trim()).filter(Boolean));
-    const dxlinkPresent = [...greekSources].some((value) => value.toLowerCase().includes("dxlink"));
-    const closeWinnerSignal = mergeCloseWinnerSignals(legs);
-
-    combined.push({
-      ...template,
-      structure,
-      strategy_strike_label: strategyStrikeLabel || null,
-      expiration_cycle: expiryKey,
-      expiration_date: template.expiration_date || expiryKey,
-      dte: finiteDtes.length ? Math.min(...finiteDtes) : template.dte,
-      days_to_earnings: finiteEarningsDays.length ? Math.min(...finiteEarningsDays) : template.days_to_earnings,
-      has_earnings_before_expiry: hasEarningsBeforeExpiry,
-      touch_probability: finiteTouches.length ? Math.max(...finiteTouches) : template.touch_probability,
-      short_strike_abs_delta_max: finiteShortDeltas.length ? Math.max(...finiteShortDeltas) : template.short_strike_abs_delta_max,
-      delta_exposure: legs.reduce((sum, leg) => sum + (toFinite(leg.delta_exposure ?? leg.delta) ?? 0), 0),
-      theta_exposure: legs.reduce((sum, leg) => sum + (toFinite(leg.theta_exposure ?? leg.theta) ?? 0), 0),
-      gamma_exposure: legs.reduce((sum, leg) => sum + (toFinite(leg.gamma_exposure ?? leg.gamma) ?? 0), 0),
-      short_put_strike: shortPutStrike,
-      short_call_strike: shortCallStrike,
-      live_underlying_price: underlyingPrice,
-      expected_move_abs: expectedMoveAbs,
-      expected_move_pct: expectedMovePct,
-      put_distance_pct: putDistancePct,
-      call_distance_pct: callDistancePct,
-      expected_move_coverage_put: coveragePut,
-      expected_move_coverage_call: coverageCall,
-      expected_move_coverage_min: coverageMin,
-      greeks_source: dxlinkPresent ? "dxlink_greeks" : [...greekSources][0] || "",
-      leg_count: legs.length,
-      contract_symbol: `${legs.length} leg${legs.length === 1 ? "" : "s"}`,
-      close_winner_signal: closeWinnerSignal,
-      items: dedupedItems,
-      _severity_rank: severityRank(dedupedItems),
-    });
-  }
-
-  return combined.sort((a, b) => {
-    if (b._severity_rank !== a._severity_rank) return b._severity_rank - a._severity_rank;
-    const touchA = toFinite(a.touch_probability) ?? -1;
-    const touchB = toFinite(b.touch_probability) ?? -1;
-    if (touchB !== touchA) return touchB - touchA;
-    const dteA = toFinite(a.dte) ?? Number.POSITIVE_INFINITY;
-    const dteB = toFinite(b.dte) ?? Number.POSITIVE_INFINITY;
-    return dteA - dteB;
-  });
-}
-
-function selectTickerDisplayPosition(positions = []) {
-  const combined = combineTickerPositionsByExpiry(positions);
-  return combined[0] || null;
-}
-
-function confidenceCopy(value) {
-  const normalized = String(value || "").trim().toLowerCase();
-  if (normalized === "high") return "Confidence: High";
-  if (normalized === "strong") return "Confidence: High";
-  if (normalized === "medium" || normalized === "med" || normalized === "moderate") return "Confidence: Moderate";
-  if (normalized === "low" || normalized === "opportunistic") return "Confidence: Opportunistic";
-  return "Confidence: Moderate";
-}
-
-function ideaEdgeTier(score, explicitTier) {
-  const tier = String(explicitTier || "").toUpperCase();
-  if (tier === "PREMIUM" || tier === "STRONG" || tier === "MODERATE") return tier.toLowerCase();
-  const n = toFinite(score);
-  if (n === null) return "moderate";
-  if (n >= 80) return "premium";
-  if (n >= 70) return "strong";
-  return "moderate";
-}
-
 function deltaChipDelta(postFill, key) {
   const before = toFinite(postFill?.before?.[key]);
   const after = toFinite(postFill?.after?.[key]);
@@ -793,24 +317,7 @@ export default function App() {
       return true;
     }
   });
-  const [showSignalModules, setShowSignalModules] = useState(() => {
-    try {
-      const raw = window.localStorage.getItem(SIGNAL_MODULES_STORAGE_KEY);
-      if (raw === null) return false;
-      return raw === "true";
-    } catch {
-      return false;
-    }
-  });
-  const [showPriorityQueue, setShowPriorityQueue] = useState(() => {
-    try {
-      const raw = window.localStorage.getItem(PRIORITY_QUEUE_STORAGE_KEY);
-      if (raw === null) return false;
-      return raw === "true";
-    } catch {
-      return false;
-    }
-  });
+
   const [showNetLiquidity, setShowNetLiquidity] = useState(() => {
     try {
       const raw = window.localStorage.getItem(NET_LIQ_VISIBILITY_STORAGE_KEY);
@@ -820,37 +327,15 @@ export default function App() {
       return true;
     }
   });
+  const [debugMode, setDebugMode] = useState(false);
   const [error, setError] = useState("");
   const [showErrorDetails, setShowErrorDetails] = useState(false);
   const [marketTapeError, setMarketTapeError] = useState("");
   const [pendingRefreshing, setPendingRefreshing] = useState(false);
-  const [ideasLoading, setIdeasLoading] = useState(true);
-  const [ideasRefreshing, setIdeasRefreshing] = useState(false);
-  const [ideasData, setIdeasData] = useState(null);
-  const [ideasError, setIdeasError] = useState("");
-  const [ideasUniverse, setIdeasUniverse] = useState("all");
-  const [ideasIntent, setIdeasIntent] = useState("income");
-  const [breadthLoading, setBreadthLoading] = useState(true);
-  const [breadthRefreshing, setBreadthRefreshing] = useState(false);
-  const [breadthData, setBreadthData] = useState(null);
-  const [breadthError, setBreadthError] = useState("");
-  const [breadthTier, setBreadthTier] = useState("A+B");
-  const [breadthIncludeC, setBreadthIncludeC] = useState(false);
-  const [breadthGroup, setBreadthGroup] = useState("all");
-  const [breadthHideQuiet, setBreadthHideQuiet] = useState(true);
-  const [breadthSignalLevel, setBreadthSignalLevel] = useState("elevated");
-  const [breadthSort, setBreadthSort] = useState("shock");
-  const [breadthShowAll, setBreadthShowAll] = useState(false);
-  const [breadthHideEarnings, setBreadthHideEarnings] = useState(true);
-  const [expandedBreadthSymbol, setExpandedBreadthSymbol] = useState("");
-  const [expandedIdeaId, setExpandedIdeaId] = useState("");
-  const [showIdeasExplain, setShowIdeasExplain] = useState(false);
+
   const [showRiskContextDetails, setShowRiskContextDetails] = useState(false);
   const [showPortfolioStatusDetails, setShowPortfolioStatusDetails] = useState(false);
-  const [openGuardrailId, setOpenGuardrailId] = useState("");
-  const [showGuardrailBreakdown, setShowGuardrailBreakdown] = useState(false);
-  const [showGuardrailsSection, setShowGuardrailsSection] = useState(false);
-  const [showMaintenanceLane, setShowMaintenanceLane] = useState(false);
+
   const [smtpHealth, setSmtpHealth] = useState({
     status: "FAIL",
     last_error: "",
@@ -858,7 +343,7 @@ export default function App() {
     recipient: "anirudh.annamaneni1@gmail.com",
   });
   const [smtpTesting, setSmtpTesting] = useState(false);
-  const [harvestActionBusy, setHarvestActionBusy] = useState({});
+
   const [positionActionBusy, setPositionActionBusy] = useState({});
   const [closingPreviews, setClosingPreviews] = useState({});
   const [demoReportedCloses, setDemoReportedCloses] = useState({});
@@ -975,33 +460,6 @@ export default function App() {
     }
   }, []);
 
-  const runCloseWinnerAction = useCallback(async (positionKey, action) => {
-    if (!positionKey) return;
-    const busyKey = `${positionKey}:${action}`;
-    setHarvestActionBusy((prev) => ({ ...prev, [busyKey]: true }));
-    try {
-      const resp = await fetch(`${API_BASE}/api/positions/close-winner/action`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          position_key: positionKey,
-          action,
-          cycle_key: data?.bundle_id || "",
-        }),
-      });
-      if (!resp.ok) throw new Error(`Request failed (${resp.status})`);
-      await loadReport({ showRefreshing: false });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to update close-winner action");
-    } finally {
-      setHarvestActionBusy((prev) => {
-        const next = { ...prev };
-        delete next[busyKey];
-        return next;
-      });
-    }
-  }, [data?.bundle_id, loadReport]);
-
   const requestClosingPreview = async (item) => {
     const key = item.positionKey;
     if (demoMode) {
@@ -1080,67 +538,6 @@ export default function App() {
     }
   }, [modeParam]);
 
-  const loadVolatilityBreadth = useCallback(async ({ showRefreshing = false, force = false } = {}) => {
-    if (showRefreshing) setBreadthRefreshing(true);
-    else setBreadthLoading(true);
-    const params = new URLSearchParams({
-      mode: modeParam,
-      tier: breadthTier,
-      include_c_tier: breadthIncludeC ? "1" : "0",
-      group: breadthGroup,
-      hide_earnings: breadthHideEarnings ? "1" : "0",
-      order_mode: breadthSort === "group" ? "group" : "dislocation",
-      force: force ? "1" : "0",
-    });
-    try {
-      const resp = await fetch(`${API_BASE}/api/volatility-breadth?${params.toString()}`);
-      if (!resp.ok) throw new Error(`Request failed (${resp.status})`);
-      const json = await resp.json();
-      setBreadthData(json);
-      setBreadthError(String((json?.errors && json.errors[0]) || ""));
-    } catch (err) {
-      setBreadthError(err instanceof Error ? err.message : "Failed to load volatility breadth");
-      setBreadthData(null);
-    } finally {
-      setBreadthLoading(false);
-      if (showRefreshing) setBreadthRefreshing(false);
-    }
-  }, [modeParam, breadthTier, breadthIncludeC, breadthGroup, breadthHideEarnings, breadthSort]);
-
-  const loadRecommendations = useCallback(async ({ generate = false, showRefreshing = false } = {}) => {
-    if (showRefreshing) setIdeasRefreshing(true);
-    else setIdeasLoading(true);
-    const riskMode = String(
-      data?.portfolio?.dynamic_limits?.risk_mode ||
-        data?.portfolio?.metrics?.dynamic_limits?.risk_mode ||
-        "normal"
-    ).toLowerCase();
-    const body = {
-      universe: ideasUniverse,
-      strategy_intent: ideasIntent,
-      risk_mode: riskMode,
-      explain: showIdeasExplain,
-    };
-    try {
-      const endpoint = generate ? "/api/recommendations/generate" : "/api/recommendations/latest";
-      const resp = await fetch(`${API_BASE}${endpoint}?mode=${modeParam}`, {
-        method: generate ? "POST" : "GET",
-        headers: generate ? { "Content-Type": "application/json" } : undefined,
-        body: generate ? JSON.stringify(body) : undefined,
-      });
-      if (!resp.ok) throw new Error(`Request failed (${resp.status})`);
-      const json = await resp.json();
-      setIdeasData(json);
-      setIdeasError(json?.errors?.[0] || "");
-    } catch (err) {
-      setIdeasError(err instanceof Error ? err.message : "Failed to load ideas");
-      setIdeasData(null);
-    } finally {
-      setIdeasLoading(false);
-      if (showRefreshing) setIdeasRefreshing(false);
-    }
-  }, [data, ideasIntent, ideasUniverse, modeParam, showIdeasExplain]);
-
   useEffect(() => {
     loadReport();
     const interval = setInterval(() => loadReport(), LIVE_REFRESH_INTERVAL_MS);
@@ -1158,27 +555,6 @@ export default function App() {
     const interval = setInterval(() => loadMarketTape(), LIVE_REFRESH_INTERVAL_MS);
     return () => clearInterval(interval);
   }, [loadMarketTape]);
-
-  useEffect(() => {
-    if (!showSignalModules) {
-      setIdeasLoading(false);
-      return;
-    }
-    loadRecommendations();
-  }, [modeParam, ideasUniverse, ideasIntent, showSignalModules]);
-
-  useEffect(() => {
-    if (!showSignalModules) {
-      setBreadthLoading(false);
-      return;
-    }
-    loadVolatilityBreadth();
-  }, [loadVolatilityBreadth, showSignalModules]);
-
-  useEffect(() => {
-    setBreadthShowAll(false);
-    setExpandedBreadthSymbol("");
-  }, [breadthTier, breadthIncludeC, breadthGroup, breadthHideQuiet, breadthSignalLevel, breadthSort, breadthHideEarnings]);
 
   useEffect(() => {
     const stream = new EventSource(`${API_BASE}/api/stream/report?mode=${modeParam}`);
@@ -1210,33 +586,8 @@ export default function App() {
     setMarketTape(null);
     setMarketTapeLoading(true);
     setLoading(true);
-    setIdeasData(null);
-    setIdeasLoading(true);
-    setIdeasError("");
-    setBreadthData(null);
-    setBreadthError("");
-    setBreadthLoading(true);
-    setBreadthShowAll(false);
     setMarketTapeError("");
-    setExpandedIdeaId("");
-    setExpandedBreadthSymbol("");
   }, [demoMode]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(SIGNAL_MODULES_STORAGE_KEY, String(showSignalModules));
-    } catch {
-      // ignore storage failures
-    }
-  }, [showSignalModules]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(PRIORITY_QUEUE_STORAGE_KEY, String(showPriorityQueue));
-    } catch {
-      // ignore storage failures
-    }
-  }, [showPriorityQueue]);
 
   useEffect(() => {
     try {
@@ -1264,7 +615,7 @@ export default function App() {
     ? "UNKNOWN"
     : String(portfolio.status || "UNKNOWN").toUpperCase();
   const tickers = data?.tickers || [];
-  const alerts = portfolio.alerts || [];
+
   const pendingReview = data?.pendingOrdersReview || {};
   const pendingTop5 = pendingReview.pendingOrdersTop5 || [];
   const pendingAll = pendingReview.pendingOrdersAll || [];
@@ -1274,57 +625,7 @@ export default function App() {
     : null;
   const pendingCount = pendingCountRaw === null ? pendingRows.length : pendingCountRaw;
   const hasPendingOrders = pendingCount > 0;
-  const ideasTop = Array.isArray(ideasData?.ideas)
-    ? ideasData.ideas
-    : Array.isArray(ideasData?.top_ideas)
-      ? ideasData.top_ideas
-      : [];
-  const ideasFetchState = String(ideasData?.fetch_state || "OK").toUpperCase();
-  const ideasUpdatedAt = ideasData?.generated_at || null;
-  const ideasLimitedMode = Boolean(ideasData?.guardrails?.limited_mode);
-  const ideasLimitedReason = String(
-    ideasData?.guardrails?.reason || "Portfolio guardrails active. Showing risk-reducing ideas only."
-  );
-  const marketContextLines = Array.isArray(ideasData?.market_context?.lines)
-    ? ideasData.market_context.lines.slice(0, 3)
-    : [];
-  const scannerSummary = ideasData?.scanner_summary || {};
-  const scannedNames = Number.isFinite(Number(scannerSummary.scanned)) ? Number(scannerSummary.scanned) : null;
-  const minorSpikesFiltered = Number.isFinite(Number(scannerSummary.minor_spikes_filtered))
-    ? Number(scannerSummary.minor_spikes_filtered)
-    : null;
-  const passedQualityThreshold = Number.isFinite(Number(scannerSummary.passed_quality_threshold))
-    ? Number(scannerSummary.passed_quality_threshold)
-    : null;
-  const ivx5dThresholdPct = toFinite(
-    ideasData?.market_context?.ivx_5d_change_threshold_pct ??
-    ideasData?.market_context?.iv_expansion_threshold_ivr_5d ??
-    ideasData?.market_context?.layered_thresholds?.ivx_5d_change_min ??
-    ideasData?.market_context?.layered_thresholds?.iv_5d_change_min
-  );
-  const ivThresholdLabel = ivx5dThresholdPct === null
-    ? "rule-based"
-    : `≥ +${ivx5dThresholdPct}% IVx 5dCh`;
-  const layeredThresholds = ideasData?.market_context?.layered_thresholds || {};
-  const layeredIvrMin = toFinite(layeredThresholds.ivr_min);
-  const layeredIvx5dMin = toFinite(layeredThresholds.ivx_5d_change_min ?? layeredThresholds.iv_5d_change_min);
-  const layeredThresholdLabel =
-    layeredIvrMin !== null && layeredIvx5dMin !== null
-      ? `IVR ≥ ${layeredIvrMin} or IVx 5dCh ≥ +${layeredIvx5dMin}%`
-      : ivThresholdLabel;
-  const ideasRejections = Array.isArray(ideasData?.rejections) ? ideasData.rejections : [];
-  const ideasNotes = Array.isArray(ideasData?.notes) ? ideasData.notes : [];
-  const signalStrength = String(ideasData?.market_context?.signal_strength || scannerSummary.signal_strength || "LOW").toUpperCase();
-  const ivExpansionBreadthPct = toFinite(ideasData?.market_context?.iv_expansion_breadth_pct ?? scannerSummary.iv_expansion_breadth_pct);
-  const ideasEmptyHeadline = String(ideasData?.market_context?.empty_state_headline || ideasNotes[0] || "No high-quality IV dislocations today.");
-  const ideasEmptySubhead = String(ideasData?.market_context?.empty_state_subhead || ideasNotes[1] || "System prefers patience over forcing trades.");
-  const opportunityRadar = scannerSummary.opportunity_radar || {};
-  const ideaStreak = ideasData?.idea_streak || {};
-  const ideasTodayCount = Number.isFinite(Number(ideaStreak.today_count)) ? Number(ideaStreak.today_count) : ideasTop.length;
-  const streakLookbackDays = Number.isFinite(Number(ideaStreak.lookback_days)) ? Number(ideaStreak.lookback_days) : 5;
-  const streakDaysWithTwoPlus = Number.isFinite(Number(ideaStreak.days_with_2plus_ideas))
-    ? Number(ideaStreak.days_with_2plus_ideas)
-    : 0;
+
   const marketRegime = data?.market_regime || {};
   const marketAlignment = data?.market_alignment || {};
   const regimeTrend = String(marketRegime.trend || "NEUTRAL").toUpperCase();
@@ -1357,51 +658,22 @@ export default function App() {
   const deltaLimitAbs = toFinite(dynamicLimits.delta_abs_limit);
 
   const bprCapPct = toFinite(dynamicLimits.bpr_max_pct);
-  const shortDeltaWatch = toFinite(dynamicLimits.short_delta_watch) ?? 0.3;
-  const shortDeltaActNow = toFinite(dynamicLimits.short_delta_act_now) ?? 0.35;
+
   const thetaLimits = dynamicLimits.theta || {};
   const thetaBandMaxUsd = toFinite(thetaLimits?.band_usd?.max);
   const thetaRatio = toFinite(thetaLimits?.ratio);
   const thetaZone = String(thetaLimits?.zone || "N/A").toUpperCase();
-  const volatilityRegime = String(dynamicLimits.volatility_regime || "UNKNOWN").toUpperCase();
+
   const positions = Array.isArray(data?.positions)
     ? data.positions
     : tickers.flatMap((t) => (t.positions || []).map((p) => ({ ...p, symbol: t.symbol })));
   const hasOpenPositions = positions.length > 0;
-  const mode = String(dynamicLimits.risk_mode || "UNKNOWN").toUpperCase();
+
   const tradingStatusSummary = data?.debug?.tradingStatusSummary || {};
   const hasTradingRestriction = Boolean(
     tradingStatusSummary.is_closing_only ||
     tradingStatusSummary.is_frozen ||
     tradingStatusSummary.has_margin_call
-  );
-
-  const guardrails = useMemo(() => {
-    const source = Array.isArray(data?.guardrails) ? data.guardrails : [];
-    return source.map((rule) => {
-      const status = String(rule.status || "NA").toUpperCase();
-      const normalizedStatus =
-        status === "PASS" ? "pass" : status === "WATCH" ? "watch" : status === "FAIL" ? "fail" : "na";
-      const proximity = toFinite(rule.proximity);
-      return {
-        id: String(rule.id || ""),
-        label: String(rule.label || "Guardrail"),
-        tooltip: String(rule.reason || "Not available"),
-        status: normalizedStatus,
-        currentLabel: formatGuardrailValue(rule.currentValue, rule.unit),
-        thresholdLabel: formatGuardrailTarget(rule.target, rule.unit),
-        meter: proximity,
-        meterLabel: proximity === null ? "N/A" : `${Math.round(proximity * 100)}% of limit`,
-        contributors: rule.reason ? [String(rule.reason)] : ["Not available"],
-        recommendation: String(rule.reason || "Not available"),
-        dependenciesMissing: Boolean(rule.dependenciesMissing),
-      };
-    });
-  }, [data?.guardrails]);
-
-  const guardrailMap = useMemo(
-    () => new Map(guardrails.map((row) => [row.id, row])),
-    [guardrails]
   );
 
   const refreshPendingOrders = useCallback(async () => {
@@ -1414,58 +686,15 @@ export default function App() {
     }
   }, [loadReport, modeParam]);
 
-  const submitIdeaFeedback = useCallback(async (idea, verdict) => {
-    try {
-      await fetch(`${API_BASE}/api/recommendations/feedback`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          candidate_id: idea?.candidate_id || null,
-          symbol: idea?.symbol || null,
-          verdict,
-          context: {
-            mode: modeParam,
-            strategy: idea?.strategy || null,
-            dte: idea?.dte ?? null,
-          },
-        }),
-      });
-    } catch {
-      // non-blocking UX action
-    }
-  }, [modeParam]);
-
-  const passCount = guardrails.filter((g) => g.status === "pass").length;
-  const watchCount = guardrails.filter((g) => g.status === "watch").length;
-  const failCount = guardrails.filter((g) => g.status === "fail").length;
-  const naCount = guardrails.filter((g) => g.status === "na").length;
-  const availableGuardrailCount = Math.max(guardrails.length - naCount, 0);
-  const closestGuardrail = [...guardrails]
-    .filter((g) => Number.isFinite(g.meter))
-    .sort((a, b) => b.meter - a.meter)[0];
-  const priorityQueue = portfolio.priority_queue || { act_now: [], prepare: [], maintain: [] };
-  const isGreenPortfolio = portfolioStatus === "GREEN" && fetchState === "OK";
   const noPositionsCleanState =
     !demoMode &&
     fetchState === "OK" &&
     !hasOpenPositions &&
     !hasTradingRestriction &&
     pendingCount === 0;
-  const actNowCount = priorityQueue.act_now?.length || 0;
-  const prepareCount = priorityQueue.prepare?.length || 0;
-  const maintainCount = priorityQueue.maintain?.length || 0;
-  const showPriorityColumns =
-    actNowCount > 0 ||
-    prepareCount > 0 ||
-    ((showMaintenanceLane || !isGreenPortfolio) && maintainCount > 0);
-  const guardrailsClean = !isFailedFetch && availableGuardrailCount > 0 && failCount === 0 && watchCount === 0;
-  const flatGuardrailsMode = !isFailedFetch && !hasOpenPositions;
+
   const materialDirectionalExposure = (dirExposurePct ?? 0) >= 0.03;
-  const showSubtleMarketContextLine =
-    !isFailedFetch &&
-    portfolioStatus === "YELLOW" &&
-    regimeMisaligned &&
-    materialDirectionalExposure;
+
   const showFullRiskContextLayer =
     !isFailedFetch &&
     portfolioStatus === "RED" &&
@@ -1474,10 +703,7 @@ export default function App() {
     confidencePass &&
     accelerationWorsening &&
     debounceSatisfied;
-  const subtleMarketContextText = showSubtleMarketContextLine
-    ? `Market Context: SPY ${regimeTrend.toLowerCase()} while portfolio is directionally opposite (${dirExposureDisplay} net-liq exposure).`
-    : "Market Context: Neutral alignment.";
-  const volatilityRegimeDisplay = hasOpenPositions ? `${volatilityRegime} (VIX-based)` : "Neutral - No active risk";
+
   const tapeBySymbol = useMemo(() => {
     const map = new Map();
     for (const row of marketTape?.items || []) {
@@ -1515,7 +741,7 @@ export default function App() {
   const showTapeSkeleton = marketTapeLoading && !(marketTape?.items?.length);
 
   const dailyActionData = data?.dailyActionItems || {};
-  const dailyActionSummary = dailyActionData?.summary || {};
+
   const dailyActionRows = useMemo(() => {
     const rows = Array.isArray(dailyActionData?.items) ? dailyActionData.items : [];
     const urgencyRank = { NOW: 0, SOON: 1, INFO: 2, NONE: 3 };
@@ -1651,10 +877,7 @@ export default function App() {
     }
     return positionCards;
   }, [openPositionFilter, positionCards]);
-  const actionTierPositionCards = useMemo(
-    () => filteredPositionCards.filter((row) => row.tier !== "GREEN"),
-    [filteredPositionCards]
-  );
+
   const hasOptionPositionCards = positionCards.length > 0;
   const stockHoldingsSummary = useMemo(
     () => (stockHoldingsData?.summary && typeof stockHoldingsData.summary === "object"
@@ -1698,12 +921,7 @@ export default function App() {
       redExpectedMoveCoverageCount: rows.filter((row) => row.coverageMin !== null && row.coverageMin < 1.05).length,
     };
   }, [positionCards]);
-  const capitalEfficiencySummary = useMemo(
-    () => (capitalEfficiencyData?.portfolioSummary && typeof capitalEfficiencyData.portfolioSummary === "object"
-      ? capitalEfficiencyData.portfolioSummary
-      : {}),
-    [capitalEfficiencyData?.portfolioSummary]
-  );
+
   const concentrationSummary = useMemo(() => {
     const symbolRows = positionCards.map((row) => ({
       symbol: String(row?.ticker?.symbol || "").toUpperCase(),
@@ -1819,213 +1037,12 @@ export default function App() {
   }, [capitalEfficiencyData?.positions, capitalEfficiencySort, capitalEfficiencyFilter, closeWinnerByPositionKey, positionCards]);
   const simpleCapital = useMemo(() => capitalEfficiencyView(capitalEfficiencyAllRows), [capitalEfficiencyAllRows]);
   const [showCapitalReviewOnly, setShowCapitalReviewOnly] = useState(false);
-  const checklistBuckets = useMemo(() => {
-    const severityRank = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3, INFO: 4 };
-    const rows = [
-      ...(priorityQueue?.act_now || []),
-      ...(priorityQueue?.prepare || []),
-    ];
-    const grouped = new Map();
-    rows.forEach((item, order) => {
-      const symbol = String(item?.symbol || "Portfolio").trim();
-      const positionId = String(item?.position_id || "").trim();
-      const strategy = String(item?.strategy || "").trim().toLowerCase();
-      const issue = String(item?.rule_trigger || "").trim();
-      const next = String(item?.recommended_next_step || "Review").trim();
-      const severity = String(item?.severity_tier || "MEDIUM").toUpperCase();
-      if (!issue) return;
-      const key = positionId
-        ? `${symbol}|${positionId}`
-        : `${symbol}|${strategy || "ticker"}`;
-      if (!grouped.has(key)) {
-        grouped.set(key, {
-          key,
-          symbol,
-          positionId,
-          strategy,
-          issues: [],
-          nextSteps: [],
-          severity,
-          order,
-        });
-      }
-      const bucket = grouped.get(key);
-      splitChecklistText(issue).forEach((issuePart) => {
-        if (!bucket.issues.includes(issuePart)) bucket.issues.push(issuePart);
-      });
-      splitChecklistText(next).forEach((nextPart) => {
-        if (!bucket.nextSteps.includes(nextPart)) bucket.nextSteps.push(nextPart);
-      });
-      if ((severityRank[severity] ?? 99) < (severityRank[bucket.severity] ?? 99)) {
-        bucket.severity = severity;
-      }
-      if (order < bucket.order) bucket.order = order;
-    });
-    const allItems = [...grouped.values()]
-      .map((item) => ({
-        ...item,
-        issueSummary: item.issues.join(" • "),
-        nextSummary: item.nextSteps.join(" • "),
-      }))
-      .sort((a, b) => {
-        const severityDiff = (severityRank[a.severity] ?? 99) - (severityRank[b.severity] ?? 99);
-        if (severityDiff !== 0) return severityDiff;
-        const symbolDiff = a.symbol.localeCompare(b.symbol);
-        if (symbolDiff !== 0) return symbolDiff;
-        return a.order - b.order;
-      })
-      .slice(0, 12);
-    const portfolioItems = allItems.filter((item) => item.symbol.toUpperCase() === "PORTFOLIO");
-    const positionItems = allItems.filter((item) => item.symbol.toUpperCase() !== "PORTFOLIO");
-    return { positionItems, portfolioItems };
-  }, [priorityQueue?.act_now, priorityQueue?.prepare]);
-  const positionChecklistBySymbol = useMemo(() => {
-    const map = new Map();
-    (checklistBuckets.positionItems || []).forEach((item) => {
-      const key = String(item.symbol || "").toUpperCase();
-      if (!key) return;
-      const strategyKey = String(item.strategy || "").toLowerCase();
-      const positionIdKey = String(item.positionId || "").trim();
-      if (positionIdKey) map.set(`POSITION:${positionIdKey}`, item);
-      if (strategyKey) map.set(`SYMBOL:${key}|${strategyKey}`, item);
-      if (!map.has(`SYMBOL:${key}`)) map.set(`SYMBOL:${key}`, item);
-    });
-    return map;
-  }, [checklistBuckets.positionItems]);
-  const portfolioChecklistItems = checklistBuckets.portfolioItems;
-  const breadthSummary = breadthData?.summary || {};
-  const breadthTiles = Array.isArray(breadthData?.tiles) ? breadthData.tiles : [];
-  const breadthGroups = useMemo(() => {
-    const groups = new Set(["all"]);
-    breadthTiles.forEach((tile) => {
-      const group = String(tile?.group || "").trim();
-      if (group) groups.add(group);
-    });
-    return [...groups];
-  }, [breadthTiles]);
-  const normalizedBreadthTiles = useMemo(() => breadthTiles.map((tile) => {
-    const iv5dPct = toFinite(tile?.ivx_5d_ch_pct)
-      ?? toFinite(tile?.iv_5d_pct)
-      ?? (toFinite(tile?.iv_chg_5d_pct) === null ? null : toFinite(tile?.iv_chg_5d_pct) * 100);
-    const shock = toFinite(tile?.volshock);
-    const tierMeta = String(tile?.iv_5d_tier || "").trim()
-      ? { label: String(tile.iv_5d_tier).toUpperCase(), key: String(tile?.iv_5d_tier_key || "").toLowerCase() || "quiet" }
-      : iv5dTierFromPct(iv5dPct);
-    return {
-      ...tile,
-      iv5dPct,
-      shock,
-      absShock: shock === null ? null : Math.abs(shock),
-      tierMeta,
-    };
-  }), [breadthTiles]);
-  const filteredBreadthTiles = useMemo(() => {
-    const threshold = signalLevelThreshold(breadthSignalLevel);
-    return normalizedBreadthTiles
-      .filter((tile) => {
-        const abs5d = Math.abs(toFinite(tile.iv5dPct) ?? 0);
-        if (breadthHideQuiet && abs5d < 3) return false;
-        if (threshold > 0 && abs5d < threshold) return false;
-        return true;
-      })
-      .sort((a, b) => {
-        if (breadthSort === "iv5d") {
-          if ((Math.abs(toFinite(a.iv5dPct) ?? 0)) !== (Math.abs(toFinite(b.iv5dPct) ?? 0))) {
-            return Math.abs(toFinite(b.iv5dPct) ?? 0) - Math.abs(toFinite(a.iv5dPct) ?? 0);
-          }
-          return String(a.symbol || "").localeCompare(String(b.symbol || ""));
-        }
-        if (breadthSort === "group") {
-          const g = String(a.group || "").localeCompare(String(b.group || ""));
-          if (g !== 0) return g;
-          return String(a.symbol || "").localeCompare(String(b.symbol || ""));
-        }
-        if (breadthSort === "liquidity") {
-          const lr = liquidityRank(a.liquidityTier) - liquidityRank(b.liquidityTier);
-          if (lr !== 0) return lr;
-          if ((Math.abs(toFinite(a.shock) ?? 0)) !== (Math.abs(toFinite(b.shock) ?? 0))) {
-            return Math.abs(toFinite(b.shock) ?? 0) - Math.abs(toFinite(a.shock) ?? 0);
-          }
-          return String(a.symbol || "").localeCompare(String(b.symbol || ""));
-        }
-        if ((Math.abs(toFinite(a.shock) ?? 0)) !== (Math.abs(toFinite(b.shock) ?? 0))) {
-          return Math.abs(toFinite(b.shock) ?? 0) - Math.abs(toFinite(a.shock) ?? 0);
-        }
-        return String(a.symbol || "").localeCompare(String(b.symbol || ""));
-      });
-  }, [normalizedBreadthTiles, breadthHideQuiet, breadthSignalLevel, breadthSort]);
-  const breadthVisibleTiles = useMemo(
-    () => (breadthShowAll ? filteredBreadthTiles : filteredBreadthTiles.slice(0, 12)),
-    [filteredBreadthTiles, breadthShowAll]
-  );
-  const hasAnyNonQuietBreadth = useMemo(
-    () => normalizedBreadthTiles.some((tile) => Math.abs(toFinite(tile.iv5dPct) ?? 0) >= 3),
-    [normalizedBreadthTiles]
-  );
-  const breadthExpansion = useMemo(() => {
-    if (!filteredBreadthTiles.length) return null;
-    const expanding = filteredBreadthTiles.filter((tile) => toFinite(tile.shock) !== null && toFinite(tile.shock) >= 0.75).length;
-    return expanding / filteredBreadthTiles.length;
-  }, [filteredBreadthTiles]);
-  const breadthContraction = useMemo(() => {
-    if (!filteredBreadthTiles.length) return null;
-    const contracting = filteredBreadthTiles.filter((tile) => toFinite(tile.shock) !== null && toFinite(tile.shock) <= -0.75).length;
-    return contracting / filteredBreadthTiles.length;
-  }, [filteredBreadthTiles]);
-  const breadthIntensity = useMemo(() => {
-    if (!filteredBreadthTiles.length) return null;
-    const top10 = filteredBreadthTiles
-      .map((tile) => Math.abs(toFinite(tile.shock) ?? 0))
-      .sort((a, b) => b - a)
-      .slice(0, 10);
-    if (!top10.length) return null;
-    return top10.reduce((acc, v) => acc + v, 0) / top10.length;
-  }, [filteredBreadthTiles]);
-  const liveBreadthRegimeKey = regimeFromBreadth(breadthExpansion ?? 0, breadthContraction ?? 0, breadthIntensity ?? 0);
-  const breadthRegime = breadthRegimeLabel(liveBreadthRegimeKey);
-  const breadthLegend = Array.isArray(breadthSummary.iv_5d_tier_legend) ? breadthSummary.iv_5d_tier_legend : [];
-  const breadthUpdatedAt = breadthData?.generated_at || null;
-  const showBreadthSkeleton = breadthLoading && !normalizedBreadthTiles.length;
-  const breadthExpandingCount = useMemo(
-    () => filteredBreadthTiles.filter((tile) => toFinite(tile.shock) !== null && toFinite(tile.shock) >= 0.75).length,
-    [filteredBreadthTiles]
-  );
-  const extremeCount = useMemo(
-    () => filteredBreadthTiles.filter((tile) => String(tile?.tierMeta?.key || "") === "extreme").length,
-    [filteredBreadthTiles]
-  );
-  const highCount = useMemo(
-    () => filteredBreadthTiles.filter((tile) => String(tile?.tierMeta?.key || "") === "high").length,
-    [filteredBreadthTiles]
-  );
-  const elevatedCount = useMemo(
-    () => filteredBreadthTiles.filter((tile) => String(tile?.tierMeta?.key || "") === "elevated").length,
-    [filteredBreadthTiles]
-  );
-  const breadthFooterText = !filteredBreadthTiles.length
-    ? "No elevated dislocations detected."
-    : extremeCount > 0
-      ? `Extreme IV expansion detected in ${extremeCount} name${extremeCount === 1 ? "" : "s"}.`
-      : highCount > 0
-        ? `High IV expansion across ${highCount} name${highCount === 1 ? "" : "s"}.`
-        : elevatedCount > 0
-          ? `Moderate expansion across ${elevatedCount} name${elevatedCount === 1 ? "" : "s"}.`
-          : "No elevated dislocations detected.";
-  const breadthEmptyMessage = breadthHideQuiet && !hasAnyNonQuietBreadth
-    ? "No elevated volatility expansion across monitored universe."
-    : "No elevated dislocations detected.";
-  const closestGuardrailSummary = closestGuardrail
-    ? `${closestGuardrail.label} (${Math.round(closestGuardrail.meter * 100)}% of envelope)`
-    : "N/A (insufficient data)";
-  const noIdeaSignals = !ideasLoading && ideasFetchState !== "FAILED" && ideasTop.length === 0;
+
   const handleForceRefresh = useCallback(() => {
     loadReport({ showRefreshing: true });
     loadMarketTape();
-    if (showSignalModules) {
-      loadVolatilityBreadth({ showRefreshing: true, force: true });
-      loadRecommendations({ generate: false, showRefreshing: true });
-    }
-  }, [loadMarketTape, loadRecommendations, loadReport, loadVolatilityBreadth, showSignalModules]);
+
+  }, [loadMarketTape, loadReport]);
   const dataStateTone = demoMode
     ? "demo"
     : isIdleFetch
@@ -2321,10 +1338,6 @@ export default function App() {
   const bprDisplay = isFailedFetch ? "N/A" : fmtUsd(account.bpr_used_usd);
   const deltaDisplay = isFailedFetch ? "N/A" : hasOpenPositions ? fmtSigned(delta, 1) : "Neutral (Flat)";
   const thetaDisplay = isFailedFetch ? "N/A" : fmtUsd(theta);
-  useEffect(() => {
-    setShowGuardrailBreakdown(!guardrailsClean && guardrails.length > 0);
-    if (guardrailsClean) setOpenGuardrailId("");
-  }, [guardrailsClean, guardrails.length]);
 
   useEffect(() => {
     setShowRiskContextDetails(showFullRiskContextLayer);
@@ -2337,39 +1350,7 @@ export default function App() {
   return (
     <main className="app">
       <div className="top-tools">
-        <label className="demo-toggle" title="Show or hide Priority Queue panel">
-          <span>Priority Queue</span>
-          <button
-            type="button"
-            className={`demo-switch ${showPriorityQueue ? "on" : "off"}`}
-            aria-pressed={showPriorityQueue}
-            onClick={() => setShowPriorityQueue((prev) => !prev)}
-          >
-            <span className="knob" />
-          </button>
-        </label>
-        <label className="demo-toggle" title="Show or hide Volatility Breadth and Trade Ideas panels">
-          <span>Signal Modules</span>
-          <button
-            type="button"
-            className={`demo-switch ${showSignalModules ? "on" : "off"}`}
-            aria-pressed={showSignalModules}
-            onClick={() => setShowSignalModules((prev) => !prev)}
-          >
-            <span className="knob" />
-          </button>
-        </label>
-        <label className="demo-toggle" title="Show or hide Daily Guardrails panel">
-          <span>Daily Guardrails</span>
-          <button
-            type="button"
-            className={`demo-switch ${showGuardrailsSection ? "on" : "off"}`}
-            aria-pressed={showGuardrailsSection}
-            onClick={() => setShowGuardrailsSection((prev) => !prev)}
-          >
-            <span className="knob" />
-          </button>
-        </label>
+
         <label className="demo-toggle" title="Show or hide Net Liquidity value">
           <span>Net Liquidity</span>
           <button
@@ -2392,24 +1373,25 @@ export default function App() {
             <span className="knob" />
           </button>
         </label>
-        <button
-          type="button"
-          className="link-button debug-link"
-          onClick={runSmtpTest}
-          disabled={smtpTesting}
-          title={`Send SMTP test email to ${smtpHealth.recipient || "anirudh.annamaneni1@gmail.com"}`}
-        >
-          {smtpTesting ? "Testing SMTP..." : "Test SMTP Email"}
-        </button>
-        {import.meta.env.DEV ? (
-          <button type="button" className="link-button debug-link" onClick={exportDebugReport}>
-            Debug Export
-          </button>
-        ) : null}
+        <label className="demo-toggle" title="Show diagnostic tools">
+          <span>Debug mode</span>
+          <button type="button" className={`demo-switch ${debugMode ? "on" : "off"}`} role="switch" aria-label="Debug mode" aria-checked={debugMode} onClick={() => setDebugMode(prev => !prev)}><span className="knob" /></button>
+        </label>
+        {debugMode ? <div className="debug-tools" aria-label="Debug tools">
+          <button type="button" className="link-button debug-link" onClick={runSmtpTest} disabled={smtpTesting}>{smtpTesting ? "Testing SMTP..." : "Test SMTP Email"}</button>
+          <button type="button" className="link-button debug-link" onClick={exportDebugReport}>Debug Export</button>
+        </div> : null}
       </div>
 
       <section className={`data-state-banner ${dataStateTone}`}>
         {dataStateWithSmtp}
+        {data?.connection ? <div className="connection-indicator" role="status" aria-label="Broker connection health">
+          <span className={data.connection.safeToReview ? "connection-ready" : "connection-limited"}>{demoMode ? 'Demo connections' : data.connection.safeToReview ? 'Connected & reconciled' : 'Data needs verification'}</span>
+          <span>Market: {data.connection.market}</span>
+          <span>Account: {data.connection.account}</span>
+          <span>Synced: {data.connection.accountSyncAt ? new Date(data.connection.accountSyncAt).toLocaleTimeString() : 'Not confirmed'}</span>
+          <span>Reconciliation: {data.connection.reconciliation}</span>
+        </div> : null}
       </section>
 
       {error ? (
@@ -2640,163 +1622,6 @@ export default function App() {
         {!marketTapeLoading && marketTapeError ? <p className="metric-helper market-tape-loading">{marketTapeError}</p> : null}
       </section>
 
-      {showSignalModules ? (
-      <section className="panel breadth-panel" aria-label="Volatility breadth heatmap">
-        <div className="breadth-head">
-          <div className="breadth-head-left">
-            <h2>Volatility Breadth</h2>
-            <p className="trade-ideas-subtitle">Monitored universe IV expansion vs contraction</p>
-            <p className="breadth-meta-inline">
-              Regime: {breadthRegime} · Intensity {breadthIntensity === null ? "N/A" : `${breadthIntensity.toFixed(2)}x`} · {breadthExpandingCount} expanding
-            </p>
-          </div>
-          <div className="breadth-head-right">
-            <div className="breadth-tier-guide">
-              <button type="button" className="breadth-tier-guide-btn">ⓘ Tier Guide</button>
-              {breadthLegend.length ? (
-                <div className="breadth-tier-guide-popover">
-                  {breadthLegend.map((item) => (
-                    <p key={item.tier}>{item.tier} {item.range}</p>
-                  ))}
-                </div>
-              ) : null}
-            </div>
-            <span className="breadth-updated">Updated {breadthUpdatedAt ? new Date(breadthUpdatedAt).toLocaleTimeString() : "N/A"}</span>
-          </div>
-        </div>
-        <div className="breadth-controls">
-          <div className="breadth-control-group scope">
-            <select className="ideas-select" value={breadthTier} onChange={(e) => setBreadthTier(e.target.value)} aria-label="Tier filter">
-              <option value="A+B">A+B tiers</option>
-              <option value="A">A tier</option>
-              <option value="ALL">All monitored</option>
-            </select>
-            <select className="ideas-select" value={breadthGroup} onChange={(e) => setBreadthGroup(e.target.value)} aria-label="Group filter">
-              {breadthGroups.map((group) => (
-                <option key={group} value={group}>
-                  {group === "all" ? "All groups" : group}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="breadth-control-group signals">
-            <label className="ideas-explain-toggle">
-              <input type="checkbox" checked={breadthHideQuiet} onChange={(e) => setBreadthHideQuiet(e.target.checked)} />
-              Hide Quiet (&lt;3%)
-            </label>
-            <label className="ideas-explain-toggle">
-              <input type="checkbox" checked={breadthHideEarnings} onChange={(e) => setBreadthHideEarnings(e.target.checked)} />
-              Hide earnings ≤ 7D
-            </label>
-            <label className="ideas-explain-toggle">
-              <input type="checkbox" checked={breadthIncludeC} onChange={(e) => setBreadthIncludeC(e.target.checked)} />
-              Include C tier
-            </label>
-          </div>
-          <div className="breadth-control-group view">
-            <select className="ideas-select" value={breadthSignalLevel} onChange={(e) => setBreadthSignalLevel(e.target.value)} aria-label="Signal level">
-              <option value="elevated">Signal: Elevated+</option>
-              <option value="high">Signal: High+</option>
-              <option value="extreme">Signal: Extreme only</option>
-              <option value="all">Signal: All</option>
-            </select>
-            <select className="ideas-select" value={breadthSort} onChange={(e) => setBreadthSort(e.target.value)} aria-label="Sort tiles">
-              <option value="shock">Sort: Shock desc</option>
-              <option value="iv5d">Sort: 5D change desc</option>
-              <option value="group">Sort: Group</option>
-              <option value="liquidity">Sort: Liquidity</option>
-            </select>
-            <button
-              type="button"
-              className="ideas-refresh"
-              onClick={() => loadVolatilityBreadth({ showRefreshing: true, force: true })}
-              disabled={breadthRefreshing}
-            >
-              {breadthRefreshing ? "Refreshing..." : "Refresh"}
-            </button>
-          </div>
-        </div>
-        {breadthError ? <p className="ideas-error">{summarizeError(breadthError, 220)}</p> : null}
-        {showBreadthSkeleton ? (
-          <div className="breadth-grid">
-            {Array.from({ length: 20 }).map((_v, index) => (
-              <div key={`skeleton-${index}`} className="breadth-tile loading" />
-            ))}
-          </div>
-        ) : !filteredBreadthTiles.length ? (
-          <div className="ideas-empty ideas-empty-compact">
-            <p>{breadthEmptyMessage}</p>
-          </div>
-        ) : (
-          <>
-          <p className="breadth-grid-title">Top Volatility Dislocations</p>
-          <div className="breadth-grid">
-            {breadthVisibleTiles.map((tile) => {
-              const shock = toFinite(tile?.shock);
-              const shockIntensity = String(tile?.shock_intensity_bucket ?? "").trim();
-              const tone = Number.isFinite(Number(shockIntensity))
-                ? `shock-${Math.max(0, Math.min(4, Number(shockIntensity)))}`
-                : shockIntensityClass(shock);
-              const arrow = shockArrow(shock);
-              const shockSignClass = shock === null ? "flat" : (shock > 0 ? "up" : (shock < 0 ? "down" : "flat"));
-              const iv5dPct = toFinite(tile?.iv5dPct);
-              const tierMeta = tile?.tierMeta || iv5dTierFromPct(iv5dPct);
-              const key = String(tile?.symbol || "");
-              const expanded = expandedBreadthSymbol === key;
-              const tooltip = [
-                `IV: ${toFinite(tile?.iv_current) === null ? "N/A" : `${(toFinite(tile.iv_current) * 100).toFixed(1)}%`}`,
-                `+1D: ${toFinite(tile?.iv_chg_1d_pct) === null ? "N/A" : `${(toFinite(tile.iv_chg_1d_pct) * 100).toFixed(1)}%`}`,
-                `IVx 5D (tastytrade): ${iv5dPct === null ? "N/A" : `${iv5dPct >= 0 ? "+" : ""}${iv5dPct.toFixed(1)}%`} (${tierMeta.label})`,
-                `z20: ${toFinite(tile?.iv_z20) === null ? "N/A" : toFinite(tile.iv_z20).toFixed(2)}`,
-                `IVR: ${toFinite(tile?.ivr) === null ? "N/A" : toFinite(tile.ivr).toFixed(0)}`,
-                `Earnings: ${toFinite(tile?.earnings_in_days) === null ? "N/A" : `${Math.round(toFinite(tile.earnings_in_days))}D`}`,
-                `Source: ${String(tile?.ivx_5d_ch_source || "tastytrade_direct") === "tastytrade_direct" ? "tastytrade market-metrics" : "computed fallback"}`,
-              ].join("\n");
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  className={`breadth-tile ${tone} tier-${tierMeta.key} ${tile?.tile_pop ? "pop" : ""} ${expanded ? "expanded" : ""}`}
-                  title={tooltip}
-                  onClick={() => setExpandedBreadthSymbol((current) => (current === key ? "" : key))}
-                >
-                  <div className="breadth-tile-top">
-                    <strong>{tile.symbol}</strong>
-                    <em className={`breadth-tier-chip tier-${tierMeta.key}`}>{tierMeta.label}</em>
-                  </div>
-                  <div className={`breadth-tile-mid ${shockSignClass}`}>
-                    <span>{iv5dPct === null ? "N/A" : `${iv5dPct >= 0 ? "+" : ""}${iv5dPct.toFixed(1)}%`}</span>
-                    <small className="breadth-shock-value">
-                      <span className="breadth-shock-arrow">{arrow}</span>
-                      {shock === null ? "Shock N/A" : `Shock ${shock.toFixed(2)}`}
-                    </small>
-                  </div>
-                  {tile?.tile_pop ? <em className="breadth-pop-dot" title="Confirmed move: +5D and shock both elevated">●</em> : null}
-                  {tile.tag === "EVENT" ? <em className="breadth-badge">E</em> : null}
-                  {expanded ? (
-                    <div className="breadth-detail">
-                      <p>Group: {tile.group}</p>
-                      <p>Tier: {tile.liquidityTier}</p>
-                      <p>Preferred: {(tile.preferredStrategies || []).slice(0, 2).join(", ") || "N/A"}</p>
-                    </div>
-                  ) : null}
-                </button>
-              );
-            })}
-          </div>
-          {filteredBreadthTiles.length > 12 ? (
-            <div className="breadth-more-row">
-              <button type="button" className="link-button" onClick={() => setBreadthShowAll((v) => !v)}>
-                {breadthShowAll ? "Show Top 12" : `Show All (${filteredBreadthTiles.length})`}
-              </button>
-            </div>
-          ) : null}
-          </>
-        )}
-        <p className="guardrail-calm">{breadthFooterText}</p>
-      </section>
-      ) : null}
-
       {isFailedFetch ? (
         <section className="panel failed-detail-panel">
           <h2>Live data unavailable</h2>
@@ -2814,359 +1639,6 @@ export default function App() {
         </section>
       ) : (
         <>
-          {showPriorityQueue ? (
-            <section className="panel focus-panel priority-panel">
-              <h2>Priority Queue</h2>
-              {showPriorityColumns ? (
-                <div className="priority-lanes">
-                  {priorityQueue.act_now?.length ? (
-                    <article className="priority-lane priority-act-now">
-                      <h3>Act Now</h3>
-                      <ul className="priority-items">
-                        {priorityQueue.act_now.slice(0, 4).map((item) => (
-                          <li key={`${item.rule_id}-${item.symbol || ""}-${item.position_id || ""}`}>
-                            <span className={`severity-badge ${severityClass(item.severity_tier)}`}>{item.severity_tier}</span>
-                            <span>{item.rule_trigger}</span>
-                            <span className="metric-helper">Next: {item.recommended_next_step}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    </article>
-                  ) : null}
-
-                  {priorityQueue.prepare?.length ? (
-                    <article className="priority-lane priority-prepare">
-                      <h3>Prepare</h3>
-                      <ul className="priority-items">
-                        {priorityQueue.prepare.slice(0, 4).map((item) => (
-                          <li key={`${item.rule_id}-${item.symbol || ""}-${item.position_id || ""}`}>
-                            <span className={`severity-badge ${severityClass(item.severity_tier)}`}>{item.severity_tier}</span>
-                            <span>{item.rule_trigger}</span>
-                            <span className="metric-helper">Next: {item.recommended_next_step}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    </article>
-                  ) : null}
-
-                  {(showMaintenanceLane || !isGreenPortfolio) && priorityQueue.maintain?.length ? (
-                    <article className="priority-lane priority-maintain">
-                      <h3>Maintain</h3>
-                      <ul className="priority-items">
-                        {priorityQueue.maintain.slice(0, 4).map((item) => (
-                          <li key={`${item.rule_id}-${item.symbol || ""}-${item.position_id || ""}`}>
-                            <span className={`severity-badge ${severityClass(item.severity_tier)}`}>{item.severity_tier}</span>
-                            <span>{item.rule_trigger}</span>
-                            <span className="metric-helper">Next: {item.recommended_next_step}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    </article>
-                  ) : null}
-                </div>
-              ) : (
-                <div className="priority-stable">
-                  <strong>System stable. No priority actions.</strong>
-                  {maintainCount ? (
-                    <button type="button" className="link-button" onClick={() => setShowMaintenanceLane((v) => !v)}>
-                      {showMaintenanceLane ? "Hide Maintenance" : `Show Maintenance (${maintainCount})`}
-                    </button>
-                  ) : null}
-                </div>
-              )}
-              {showSubtleMarketContextLine ? (
-                <p className="market-context-inline">{subtleMarketContextText}</p>
-              ) : null}
-            </section>
-          ) : null}
-
-          {showSignalModules ? (
-          <section className={`panel trade-ideas-panel ${ideasLimitedMode ? "limited" : ""}`}>
-            <div className="trade-ideas-head">
-              <div>
-                <h2>Today&apos;s Trade Ideas</h2>
-                <p className="trade-ideas-subtitle">
-                  Signal-driven opportunities based on IV regime + your portfolio guardrails
-                </p>
-                <div className="trade-ideas-badges">
-                  <span className="idea-chip">IV Regime: {String(ideasData?.market_context?.volatility_regime || "UNKNOWN").toUpperCase()}</span>
-                  <span className="idea-chip">IV Expansion Threshold: {layeredThresholdLabel}</span>
-                </div>
-              </div>
-              <div className="trade-ideas-controls">
-                <select
-                  className="ideas-select"
-                  value={ideasUniverse}
-                  onChange={(event) => setIdeasUniverse(event.target.value)}
-                  aria-label="Universe"
-                >
-                  <option value="all">All monitored</option>
-                  <option value="etf">ETFs only</option>
-                  <option value="mega_cap_tech">Mega-cap tech</option>
-                  <option value="crypto_proxy">Crypto proxies</option>
-                </select>
-                <div className="ideas-intent-group" role="tablist" aria-label="Strategy intent">
-                  {[
-                    { key: "income", label: "Income" },
-                    { key: "neutral", label: "Neutral" },
-                    { key: "directional", label: "Directional" },
-                    { key: "hedge", label: "Hedge" },
-                  ].map((intent) => (
-                    <button
-                      key={intent.key}
-                      type="button"
-                      className={`ideas-intent-btn ${ideasIntent === intent.key ? "active" : ""}`}
-                      onClick={() => setIdeasIntent(intent.key)}
-                    >
-                      {intent.label}
-                    </button>
-                  ))}
-                </div>
-                <button
-                  type="button"
-                  className="ideas-refresh"
-                  onClick={() => loadRecommendations({ generate: true, showRefreshing: true })}
-                  disabled={ideasRefreshing}
-                >
-                  {ideasRefreshing ? "Refreshing..." : "Refresh"}
-                </button>
-                <label className="ideas-explain-toggle">
-                  <input
-                    type="checkbox"
-                    checked={showIdeasExplain}
-                    onChange={(event) => setShowIdeasExplain(event.target.checked)}
-                  />
-                  Explain
-                </label>
-                <span className="metric-helper">
-                  Updated {ideasUpdatedAt ? new Date(ideasUpdatedAt).toLocaleTimeString() : "N/A"}
-                </span>
-                <span className="metric-helper ideas-streak">
-                  {ideasTodayCount} ideas today · {streakDaysWithTwoPlus} of last {streakLookbackDays} days had 2+ ideas
-                </span>
-              </div>
-            </div>
-
-            {ideasLimitedMode ? (
-              <div className="ideas-limited-banner">{ideasLimitedReason}</div>
-            ) : null}
-            {marketContextLines.length ? (
-              <div className="market-context-block">
-                <p className="metric-helper">Market Context</p>
-                <div className="market-context-lines">
-                  {marketContextLines.map((line) => (
-                    <span key={line}>• {line}</span>
-                  ))}
-                </div>
-              </div>
-            ) : null}
-            <p className="ideas-scanner-summary">
-              Scanned {scannedNames ?? "N/A"} names · {minorSpikesFiltered ?? 0} minor spikes filtered · {passedQualityThreshold ?? 0} passed quality threshold
-            </p>
-            <p className="ideas-scanner-summary">
-              Signal Strength: {signalStrength} · IV Expansion Breadth: {ivExpansionBreadthPct === null ? "N/A" : `${(ivExpansionBreadthPct * 100).toFixed(0)}% of universe`}
-            </p>
-            {(opportunityRadar && Object.keys(opportunityRadar).length) ? (
-              <div className="ideas-radar">
-                <div className="ideas-radar-row">
-                  <span>Opportunity Radar</span>
-                  <span>Income</span>
-                  <div className="ideas-radar-track"><span style={{ width: `${Math.round((toFinite(opportunityRadar.income) ?? 0) * 100)}%` }} /></div>
-                </div>
-                <div className="ideas-radar-row compact">
-                  <span>Neutral</span>
-                  <div className="ideas-radar-track"><span style={{ width: `${Math.round((toFinite(opportunityRadar.neutral) ?? 0) * 100)}%` }} /></div>
-                  <span>Directional</span>
-                  <div className="ideas-radar-track"><span style={{ width: `${Math.round((toFinite(opportunityRadar.directional) ?? 0) * 100)}%` }} /></div>
-                  <span>Hedge</span>
-                  <div className="ideas-radar-track"><span style={{ width: `${Math.round((toFinite(opportunityRadar.hedge) ?? 0) * 100)}%` }} /></div>
-                </div>
-              </div>
-            ) : null}
-            {ideasError ? <p className="ideas-error">{summarizeError(ideasError, 220)}</p> : null}
-
-            {ideasLoading ? (
-              <div className="ideas-loading">
-                {[1, 2, 3].map((index) => (
-                  <div key={index} className="ideas-skeleton-row" />
-                ))}
-              </div>
-            ) : (
-              noIdeaSignals ? (
-                <div className="ideas-empty">
-                  <div className="ideas-empty-icon">◔</div>
-                  <p>{ideasEmptyHeadline}</p>
-                  <span>{ideasEmptySubhead}</span>
-                  {ideasNotes.length > 2 ? <span>{ideasNotes[2]}</span> : null}
-                </div>
-              ) : (
-                <div className="ideas-rows">
-                  {ideasTop.slice(0, 5).map((idea, index) => {
-                    const ivrValue = toFinite(idea.ivr ?? idea.metrics?.ivr);
-                    const iv5d = toFinite(idea.implied_volatility_index_5_day_change ?? idea.metrics?.ivx5dChPct);
-                    const edgeScoreValue = toFinite(idea.edgeScore);
-                    const rowTier = ideaEdgeTier(edgeScoreValue, idea.edge_tier);
-                    const rowId = `${idea.candidate_id || idea.symbol || index}`;
-                    const expanded = expandedIdeaId === rowId;
-                    const warnings = Array.isArray(idea.warnings) ? idea.warnings : [];
-                    const whyNow = String(idea.why_now || idea.reason_signal || idea.reasonOneLiner || "").trim();
-                    const strategyLabel = `${idea.dte ?? "N/A"} DTE ${formatStrategyLabel(idea.strategy)}`;
-                    const reason = String(idea.reasonOneLiner || idea.reason_1l || "").trim() || "Signal aligned with guardrails and portfolio context.";
-                    return (
-                      <article key={rowId} className={`idea-row tier-${rowTier}`}>
-                        <div className="idea-row-head">
-                          <div className="idea-ticker-line">
-                            <strong>{idea.symbol || "N/A"}</strong>
-                            {Number.isFinite(ivrValue) ? <span className="idea-chip">IVR {ivrValue.toFixed(1)}%</span> : null}
-                            {Number.isFinite(iv5d) ? (
-                              <span className="idea-chip">IVx 5dCh {iv5d >= 0 ? "+" : ""}{iv5d.toFixed(1)}%</span>
-                            ) : null}
-                            {idea.volatility_regime === "HIGH" ? <span className="idea-chip">VIX Spike</span> : null}
-                            {idea.liquidity_tier ? <span className="idea-chip">Liquidity {idea.liquidity_tier}</span> : null}
-                          </div>
-                          <button
-                            type="button"
-                            className={`idea-chevron ${expanded ? "open" : ""}`}
-                            onClick={() => setExpandedIdeaId((current) => (current === rowId ? "" : rowId))}
-                            aria-expanded={expanded}
-                          >
-                            ▸
-                          </button>
-                        </div>
-                        <div className="idea-edge-row">
-                          <div className="idea-edge-track" role="img" aria-label={`Edge score ${edgeScoreValue?.toFixed(1) || "N/A"} out of 100`}>
-                            <span className="idea-edge-fill" style={{ width: `${Math.max(0, Math.min(100, edgeScoreValue || 0))}%` }} />
-                            <span className="idea-edge-tick tick-3" />
-                            <span className="idea-edge-tick tick-6" />
-                            <span className="idea-edge-tick tick-85" />
-                          </div>
-                          <span className="idea-edge-label">
-                            Edge {edgeScoreValue === null ? "N/A" : `${edgeScoreValue.toFixed(1)}/100`} · {confidenceCopy(idea.confidence).replace("Confidence: ", "")}
-                          </span>
-                        </div>
-                        <div className="idea-why-row">
-                          {(Array.isArray(idea.driver_chips) ? idea.driver_chips : [])
-                            .slice(0, 2)
-                            .map((chip) => (
-                              <span key={`${rowId}-${chip}`} className="idea-driver-chip">{chip}</span>
-                            ))}
-                        </div>
-                        <p className="idea-strategy">{strategyLabel}</p>
-                        <p className="idea-metrics-line">
-                          BP {fmtUsd(idea.bp_estimate)} • Max Risk {fmtUsd(idea.max_loss_estimate)} • Theta {fmtSigned(idea.theta_estimate, 0)} • POP {fmtPct(idea.pop_proxy)}
-                        </p>
-                        <p className="idea-guardrail-line">
-                          BPR after fill: {Number.isFinite(toFinite(idea?.metrics?.bprAfterFillPct))
-                            ? `${fmtPct(idea.metrics.bprAfterFillPct)} (limit ${fmtPct(idea?.metrics?.bprLimitPct)})`
-                            : "N/A"} • Net delta change: {Number.isFinite(toFinite(idea?.metrics?.netDeltaChangeEstimate))
-                              ? fmtSigned(idea.metrics.netDeltaChangeEstimate, 2)
-                              : "N/A"} {Number.isFinite(toFinite(idea?.metrics?.deltaEnvelope))
-                                ? `(envelope ±${toFinite(idea.metrics.deltaEnvelope).toFixed(1)})`
-                                : ""}
-                        </p>
-                        <p className="idea-reason" title={reason}>{reason}</p>
-                        <div className="idea-actions">
-                          <button type="button" className="idea-btn primary" onClick={() => submitIdeaFeedback(idea, "simulate")}>
-                            Simulate
-                          </button>
-                          <button type="button" className="idea-btn" onClick={() => submitIdeaFeedback(idea, "watch")}>
-                            Watch
-                          </button>
-                          <button type="button" className="idea-btn" onClick={() => submitIdeaFeedback(idea, "prefill")}>
-                            Prefill
-                          </button>
-                        </div>
-                        {expanded ? (
-                          <div className="idea-expanded">
-                            {showIdeasExplain ? (
-                              <>
-                                <div className="idea-detail-group">
-                                  <h4>Signal Breakdown</h4>
-                                  <ul className="tiny-list">
-                                    {Number.isFinite(ivrValue) ? <li>IVR {ivrValue.toFixed(1)} (signal regime)</li> : null}
-                                    {Number.isFinite(iv5d) ? <li>Implied-volatility-index 5-day-change {iv5d >= 0 ? "+" : ""}{iv5d.toFixed(2)}</li> : null}
-                                    {idea.volatility_regime ? <li>Volatility regime {idea.volatility_regime}</li> : null}
-                                    {whyNow ? <li>{whyNow}</li> : null}
-                                  </ul>
-                                </div>
-                                <div className="idea-detail-group">
-                                  <h4>Why This Strategy</h4>
-                                  <ul className="tiny-list">
-                                    <li>{strategyLabel} aligns to current intent ({formatStrategyLabel(idea.strategy_intent || idea.strategyType)})</li>
-                                    <li>Portfolio-aware sizing and BP estimate included in rank</li>
-                                    {Array.isArray(idea.driversTop) && idea.driversTop.length ? (
-                                      <li>Top drivers: {idea.driversTop.join(", ")}</li>
-                                    ) : null}
-                                  </ul>
-                                </div>
-                                <div className="idea-detail-group">
-                                  <h4>Driver Breakdown</h4>
-                                  <table className="idea-breakdown-table">
-                                    <tbody>
-                                      <tr>
-                                        <td>IV dislocation</td>
-                                        <td>{Number.isFinite(toFinite(idea?.explain?.contributions?.iv)) ? toFinite(idea.explain.contributions.iv).toFixed(2) : "N/A"}</td>
-                                      </tr>
-                                      <tr>
-                                        <td>Liquidity</td>
-                                        <td>{Number.isFinite(toFinite(idea?.explain?.contributions?.liquidity)) ? toFinite(idea.explain.contributions.liquidity).toFixed(2) : "N/A"}</td>
-                                      </tr>
-                                      <tr>
-                                        <td>Regime fit</td>
-                                        <td>{Number.isFinite(toFinite(idea?.explain?.contributions?.regime)) ? toFinite(idea.explain.contributions.regime).toFixed(2) : "N/A"}</td>
-                                      </tr>
-                                      <tr>
-                                        <td>Portfolio fit</td>
-                                        <td>{Number.isFinite(toFinite(idea?.explain?.contributions?.portfolioFit)) ? toFinite(idea.explain.contributions.portfolioFit).toFixed(2) : "N/A"}</td>
-                                      </tr>
-                                    </tbody>
-                                  </table>
-                                </div>
-                              </>
-                            ) : null}
-                            <div className="idea-detail-group">
-                              <h4>Risk Notes</h4>
-                              {warnings.length ? (
-                                <ul className="tiny-list">
-                                  {warnings.map((warning) => <li key={`${rowId}-${warning}`}>{warning}</li>)}
-                                </ul>
-                              ) : (
-                                <p className="metric-helper">No immediate warnings.</p>
-                              )}
-                            </div>
-                            {idea?.gates?.checks ? (
-                              <div className="idea-detail-group">
-                                <h4>Gate Status</h4>
-                                <ul className="tiny-list">
-                                  <li>IV Dislocation: {idea.gates.checks.ivDislocationPass ? "Pass" : "Fail"}</li>
-                                  <li>Liquidity: {idea.gates.checks.liquidityPass ? "Pass" : "Fail"}</li>
-                                  <li>Portfolio Safety: {idea.gates.checks.portfolioSafetyPass ? "Pass" : "Fail"}</li>
-                                  <li>Event Risk: {idea.gates.checks.eventRiskPass ? "Pass" : "Fail"}</li>
-                                </ul>
-                              </div>
-                            ) : null}
-                          </div>
-                        ) : null}
-                      </article>
-                    );
-                  })}
-                </div>
-              )
-            )}
-            {showIdeasExplain && ideasRejections.length ? (
-              <div className="ideas-rejections">
-                <h4>Filtered Out (Why not recommended)</h4>
-                <ul className="tiny-list">
-                  {ideasRejections.slice(0, 10).map((item, idx) => (
-                    <li key={`${item.symbol || "UNKNOWN"}-${idx}`}>
-                      {item.symbol || "UNKNOWN"}{item.strategy ? ` (${formatStrategyLabel(item.strategy)})` : ""}: {item.reason || "Filtered by quality gate"}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            ) : null}
-          </section>
-          ) : null}
 
           <section className="snapshot-grid" ref={openPositionsSectionRef}>
             {openPositionFilter !== "all" ? (
@@ -3227,29 +1699,13 @@ export default function App() {
                         const strategyLabel = card.strategyLabel || optionPositionLabel(p);
                         const thesisLabel = card.thesisLabel;
                         const strategyStrikeLabel = String(p?.strategy_strike_label || "").trim();
-                        const positionBprRaw = toFinite(p.bpr_usd);
-                        const tickerBprRaw = toFinite(ticker.ticker_bpr_usd);
+
                         const premiumCollectedUsd = toFinite(
                           card?.premiumCollectedUsd ?? p.premium_collected_usd ?? ticker.premium_collected_usd
                         );
-                        const contractSymbol = String(p.contract_symbol || "").trim();
-                        const contractLabel = contractSymbol
-                          ? contractSymbol.replace(/\s+/g, " ").replace(/(\d+)legs\b/gi, "$1 legs").trim()
-                          : "";
+
                         const dteBadge = dte !== null ? `${dte} DTE` : "DTE N/A";
-                        const closeWinnerStatus = String(p?.close_winner_signal?.status || "NONE").toUpperCase();
-                        const closeWinnerLabel = closeWinnerBadgeCopy(closeWinnerStatus);
-                        const premiumExpansionSignal = p?.premium_expansion_alert || null;
-                        const premiumExpansionTriggered = Boolean(premiumExpansionSignal?.triggered);
-                        const premiumExpansionIssue = premiumExpansionTriggered
-                          ? String(premiumExpansionSignal?.message || "Premium expansion risk detected.").trim()
-                          : "";
-                        const premiumExpansionNext = premiumExpansionTriggered
-                          ? String(
-                            premiumExpansionSignal?.recommended_next_step
-                            || "Review tested side and reduce/roll risk if premium expansion persists."
-                          ).trim()
-                          : "";
+
                         const symbolKey = String(ticker.symbol || "").toUpperCase();
                         const strategyKey = String(p?.structure || p?.strategy_type || "").toLowerCase();
                         const normalizedStrategyKey = strategyKey.replace(/[^a-z0-9]/g, "");
@@ -3275,38 +1731,11 @@ export default function App() {
                         const dailyActionLabel = dailyActionItem
                           ? dailyActionItem?.recommendation || dailyActionShortLabel(dailyActionItem?.verdict, dailyActionItem?.verdictLabel)
                           : "";
-                        const actionBundle =
-                          (positionIdKey && positionChecklistBySymbol.get(`POSITION:${positionIdKey}`)) ||
-                          (strategyKey && positionChecklistBySymbol.get(`SYMBOL:${symbolKey}|${strategyKey}`)) ||
-                          positionChecklistBySymbol.get(`SYMBOL:${symbolKey}`) ||
-                          null;
-                        const issueBullets = (actionBundle?.issues?.length
-                          ? actionBundle.issues
-                          : card.statusReason
-                            ? [card.statusReason]
-                            : premiumExpansionIssue
-                            ? [premiumExpansionIssue]
-                            : []);
-                        const nextBullets = (actionBundle?.nextSteps?.length
-                          ? actionBundle.nextSteps
-                          : card.nextAction
-                            ? [card.nextAction]
-                            : premiumExpansionNext
-                            ? [premiumExpansionNext]
-                            : []);
-                        const topIssue = issueBullets[0] || "";
-                        const topNextStep = nextBullets[0] || "";
-                        const bprSharePct = toFinite(bprShare);
-                        const thetaSharePct = toFinite(thetaShare);
-                        const showShareLine = (bprSharePct !== null && bprSharePct >= 0.1) || (thetaSharePct !== null && thetaSharePct >= 0.1);
+
                         const canReview = tier !== "GREEN" || Boolean(dailyActionItem);
                         const rowKey = `open-row-${String(card?.positionKey || positionIdKey || `${symbolKey}-${strategyKey || "strategy"}-${String(p.expiration_cycle || p.expiration_date || "NA")}`)}`;
                         const isExpanded = Boolean(expandedOpenPositionRows[rowKey]);
-                        const positionBpr =
-                          positionBprRaw !== null && positionBprRaw > 0
-                            ? positionBprRaw
-                            : tickerBprRaw;
-                        const positionBprPct = toFinite(p.bpr_pct_of_option_bp_used ?? ticker.ticker_bpr_pct_of_option_bp_used);
+
                         const shortDelta = Number(p.short_strike_abs_delta_max || 0);
                         const touch = Number(p.touch_probability || 0);
                         const deltaExposure = toFinite(p.delta_exposure ?? p.delta);
@@ -3596,135 +2025,6 @@ export default function App() {
                 <p className="muted">No pending orders.</p>
               )}
             </div>
-          </section>
-          ) : null}
-
-          {showGuardrailsSection ? (
-          <section className="panel guardrails-panel">
-            <div className="guardrails-head">
-              <div>
-                <h2>Daily Guardrails</h2>
-                <p className="metric-helper">
-                  {flatGuardrailsMode
-                    ? "No open positions. Risk guardrails are not applicable."
-                    : "Your portfolio vs your rules. If anything fails, your dashboard cannot be fully Green."}
-                </p>
-              </div>
-              {!flatGuardrailsMode ? (
-                <button
-                  type="button"
-                  className="link-button guardrails-toggle"
-                  onClick={() => setShowGuardrailBreakdown((v) => !v)}
-                >
-                  {showGuardrailBreakdown ? "Hide rule breakdown" : "View rule breakdown"}
-                </button>
-              ) : null}
-            </div>
-
-            {flatGuardrailsMode ? (
-              <div className="guardrails-summary">
-                <span><strong>No active risk exposure.</strong></span>
-                <span>Guardrails inactive until positions are opened.</span>
-              </div>
-            ) : (
-              <div className="guardrails-summary">
-                <span>
-                  <strong>
-                    {guardrailsClean
-                      ? "All guardrails within limits ✓"
-                      : "Guardrails require review"}
-                  </strong>
-                </span>
-                <span>
-                  <strong>Closest to limit:</strong> {closestGuardrailSummary}
-                </span>
-                <span>
-                  <strong>Rules Passing:</strong>{" "}
-                  {availableGuardrailCount ? `${passCount}/${availableGuardrailCount}` : "N/A"}
-                </span>
-                <span><strong>Volatility Regime:</strong> {volatilityRegimeDisplay}</span>
-              </div>
-            )}
-
-            {!flatGuardrailsMode && portfolioChecklistItems.length ? (
-              <div className="guardrail-portfolio-actions">
-                <p className="metric-helper"><strong>Portfolio Actions</strong></p>
-                <ul className="risk-checklist-bullets">
-                  {portfolioChecklistItems.flatMap((item) => item.issues).map((issue) => (
-                    <li key={`portfolio-issue-${issue}`}>{issue}</li>
-                  ))}
-                </ul>
-                <p className="metric-helper">Next steps</p>
-                <ul className="risk-checklist-bullets">
-                  {portfolioChecklistItems
-                    .flatMap((item) => item.nextSteps)
-                    .filter((value, index, arr) => arr.indexOf(value) === index)
-                    .map((step) => (
-                      <li key={`portfolio-next-${step}`}>{step}</li>
-                    ))}
-                </ul>
-              </div>
-            ) : null}
-
-            {guardrails.length && !flatGuardrailsMode && (showGuardrailBreakdown || !guardrailsClean) ? (
-              <div className="guardrails-list">
-                {guardrails.map((rule) => (
-                  <div key={rule.id} className={`guardrail-item ${rule.status}`}>
-                    <button
-                      type="button"
-                      className="guardrail-row"
-                      onClick={() => setOpenGuardrailId((current) => (current === rule.id ? "" : rule.id))}
-                    >
-                      <div className="guardrail-left">
-                        <span className={`guardrail-dot ${rule.status}`} />
-                        <span className="guardrail-label" title={rule.tooltip}>{rule.label}</span>
-                        <span className={`guardrail-state ${rule.status}`}>{statusCopy(rule.status)}</span>
-                      </div>
-                      <div className="guardrail-center">
-                        <strong>{rule.currentLabel}</strong>
-                        <span className="metric-helper">{rule.thresholdLabel}</span>
-                      </div>
-                      <div className="guardrail-right">
-                        <div className={`guardrail-meter ${rule.meter === null ? "na" : ""}`}>
-                          {rule.meter === null ? null : (
-                            <span className={`meter-${rule.status}`} style={{ width: `${Math.round(rule.meter * 100)}%` }} />
-                          )}
-                        </div>
-                        <span className="metric-helper">{rule.meterLabel}</span>
-                        <span className="guardrail-chevron">{openGuardrailId === rule.id ? "▾" : "▸"}</span>
-                      </div>
-                    </button>
-
-                    {openGuardrailId === rule.id ? (
-                      <div className="guardrail-detail">
-                        <p className="metric-helper">Top contributors</p>
-                        <ul className="tiny-list">
-                          {rule.contributors.map((item) => (
-                            <li key={`${rule.id}-${item}`}>{item}</li>
-                          ))}
-                        </ul>
-                        {rule.status !== "pass" ? (
-                          <p className={`guardrail-reco ${rule.status}`}>
-                            Recommendation: {rule.recommendation}
-                          </p>
-                        ) : null}
-                      </div>
-                    ) : null}
-                  </div>
-                ))}
-              </div>
-            ) : null}
-
-            <p className="guardrail-calm">
-              {flatGuardrailsMode
-                ? "No active risk exposure. Guardrails inactive until positions are opened."
-                : failCount === 0 && watchCount === 0
-                  ? "Portfolio operating inside defined risk boundaries."
-                  : failCount === 0
-                    ? `${watchCount} guardrail(s) are approaching limits. No immediate action required, review in weekly rebalance.`
-                    : `${failCount} guardrail(s) are over limits. Action is required today.`}
-            </p>
-            {data?.guardrails_note ? <p className="guardrail-calm">{data.guardrails_note}</p> : null}
           </section>
           ) : null}
 

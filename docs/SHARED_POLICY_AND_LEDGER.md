@@ -91,3 +91,21 @@ Covered strategies use stock capitalAtWork; other option strategies use BPR. Tot
 ### Efficiency colors
 
 Rows display ticker, strategy/strikes, and a labeled color badge. Existing server tiers map to green (Elite/Efficient), yellow (Neutral/Monitor), red (Review/Dead capital/High risk low reward), or grey (unrated or missing capital/theta). Efficiency colors remain separate from management urgency. Demo rows now run through the production capital-efficiency scorer using fictional inputs, replacing the previous unrated fixtures; tests cover every color.
+
+## Account streaming and DXLink recovery
+
+`accountStream.js` connects to Tastytrade's environment-specific account streamer using OAuth access tokens. It waits for a successful connect acknowledgement before heartbeating, refreshes authentication periodically, detects stalled connections, and reconnects with capped exponential backoff and jitter. Only notifications matching the selected account trigger reconciliation. Reconnecting always requests a fresh REST snapshot because messages may have been missed.
+
+Account notifications invalidate cached reports and trigger debounced REST refreshes. Concurrent refresh callers share one in-flight fetch. Events received during a fetch cause a subsequent reconciliation. Notifications do not directly mutate positions, quantities, realized P/L, or closure state. Full successful positions/balances reads establish the displayed account-sync time. A failed refresh leaves the synchronization indicator pending verification.
+
+DXLink reports LIVE only after authentication and feed configuration, with a handshake timeout, inbound-message watchdog, 23-hour quote-token rotation, backoff/jitter, retired-socket guards, and subscription replacement on portfolio refresh. Retired subscriptions and disconnected caches are removed so previously received prices are not treated as newly available. Idle mode closes both sockets; subsequent active live refreshes reconnect them.
+
+A compact indicator beside the mode banner shows market feed state, account stream state, last account-sync time, and ledger reconciliation. Connected & reconciled additionally requires recent account synchronization, fresh position prices/Greeks, and no unavailable strategy decisions. This is a data-readiness indication, not an execution guarantee. Demo connection status is labeled explicitly. No live broker connection was used to verify this change; `streamRecovery.test.mjs` uses injected WebSocket clients to exercise acknowledgement order, account isolation, reconnection, subscription removal, and stale callback rejection.
+
+Official protocol references: https://developer.tastytrade.com/docs/guides/stream-account-updates/ and https://developer.tastytrade.com/docs/concepts/streaming/.
+
+## Dashboard toolbar
+
+The toolbar contains Net Liquidity, Demo Data, and Debug mode. Debug mode defaults off; enabling it reveals Test SMTP Email and Debug Export in both development and production builds. Switching Debug mode on does not send an email or export a report: those actions require their own button clicks.
+
+Priority Queue, Signal Modules (Volatility Breadth/Trade Ideas), and Daily Guardrails panels and toggles have been removed from the dashboard, including their UI state, saved visibility settings, and signal-module fetches. Daily Action Items and the core portfolio risk calculations continue to provide strategy guidance. Broker/risk service APIs remain available internally.
