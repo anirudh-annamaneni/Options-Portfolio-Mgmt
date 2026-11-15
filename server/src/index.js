@@ -1,3 +1,4 @@
+import { DecisionEmailNotifier } from './lib/decisionAlerts.js';
 import { buildPortfolioRiskRadar } from './lib/portfolioRiskRadar.js';
 import { normalizePositionGreeks } from "./lib/greekNormalization.js";
 import { verifyBroker } from "./lib/brokerVerification.js";
@@ -78,6 +79,7 @@ function publishConnectionHealth() {
   if (!lastGoodLiveReport) return;
   lastGoodLiveReport.connection = connectionHealth(lastGoodLiveReport);
   emitSseReport(lastGoodLiveReport,'live');
+  if (!isIdleModeActive()) void maybeSendDecisionEmails(lastGoodLiveReport);
 }
 function scheduleAccountRefresh() {
   if (accountRefreshTimer || isIdleModeActive()) return;
@@ -88,6 +90,7 @@ function scheduleAccountRefresh() {
       const contract = withDashboardContract(report,{mode:'live',fetchState:meta.fetch_state || 'OK',errors:Object.values(meta.section_errors || {})});
       attachDailyActionItemsToReport(contract,{persist:true,source:'account-stream'});
       lastGoodLiveReport=contract;
+      void maybeSendDecisionEmails(contract);
       emitSseReport(contract,'live');
     } catch { accountDirty=true; publishConnectionHealth(); }
   }, 1000);
@@ -166,6 +169,31 @@ const smtpStatusState = {
   last_test_at: null,
   last_source: null,
 };
+const decisionEmailNotifier = new DecisionEmailNotifier({
+  dashboardUrl: process.env.ALERT_DASHBOARD_URL || 'http://localhost:5173/',
+  cooldownMs: Math.max(60000, Number(process.env.ALERT_EMAIL_DECISION_COOLDOWN_MS || 86400000)),
+  healthCooldownMs: Math.max(60000, Number(process.env.ALERT_EMAIL_DATA_HEALTH_COOLDOWN_MS || 3600000)),
+  send: async alert => {
+    const settings = resolveSmtpSettings();
+    await sendSmtpEmail({ ...settings, subject: alert.subject, text: alert.text, html: alert.html, logger: console });
+  },
+});
+async function maybeSendDecisionEmails(report) {
+  if (!resolveSmtpSettings().configured) return;
+  smtpStatusState.last_checked_at = new Date().toISOString();
+  try {
+    const results = await decisionEmailNotifier.notify(report);
+    if (!results.length) return;
+    smtpStatusState.last_ok = results.every(result => result.status === 'SENT');
+    smtpStatusState.last_error = smtpStatusState.last_ok ? '' : 'Automatic decision email failed; check SMTP configuration.';
+    smtpStatusState.last_source = 'auto';
+  } catch {
+    smtpStatusState.last_ok = false;
+    smtpStatusState.last_error = 'Automatic decision notification could not be prepared.';
+    smtpStatusState.last_source = 'auto';
+  }
+}
+
 const redAlertState = {
   sentAtBySymbol: new Map(),
 };
@@ -253,9 +281,8 @@ function getSmtpHealthPayload() {
     settings.configured &&
     smtpStatusState.last_ok === false &&
     (lastErrorText.includes("not fully configured") || lastErrorText.includes("not configured"));
-  const autoAlertFailure = settings.configured && smtpStatusState.last_ok === false && lastSource === "auto";
   const status =
-    settings.configured && (smtpStatusState.last_ok !== false || staleConfigError || autoAlertFailure)
+    settings.configured && (smtpStatusState.last_ok !== false || staleConfigError)
       ? "OK"
       : "FAIL";
   return {
@@ -865,6 +892,7 @@ function buildPortfolioThresholdAlertHtml(model) {
 </html>`;
 }
 
+// Legacy notification builders below are not used by automatic delivery.
 async function maybeSendPortfolioThresholdEmails(previousReport, currentReport, trigger = "unknown") {
   if (isIdleModeActive()) return;
   const settings = resolveSmtpSettings();
@@ -3275,24 +3303,20 @@ app.get("/api/report", async (req, res) => {
       errors: sectionErrors,
     });
     attachDailyActionItemsToReport(contract, { persist: String(fetchState).toUpperCase() !== "FAILED", source: "api-report" });
-    const previousLiveReport = lastGoodLiveReport;
     if (String(fetchState).toUpperCase() === "FAILED") {
       lastError = contract.errors?.[0] || "Live data unavailable";
     } else {
-      void maybeSendRedTransitionEmails(previousLiveReport, contract, "api-report");
-      void maybeSendCloseWinnerEmails(previousLiveReport, contract, "api-report");
-      void maybeSendPortfolioThresholdEmails(previousLiveReport, contract, "api-report");
-      void maybeSendPremiumCollectionEmails(previousLiveReport, contract, "api-report");
-      void maybeSendPremiumExpansionRiskEmails(previousLiveReport, contract, "api-report");
       lastGoodLiveReport = contract;
       lastError = "";
     }
+    void maybeSendDecisionEmails(contract);
     return res.json(contract);
   } catch (error) {
     const message = error instanceof Error ? error.message : "unknown error";
     const normalized = normalizeAuthError(message);
     lastError = normalized;
     const failed = makeUnknownBaseReport("live", normalized);
+    if (lastGoodLiveReport?.account) void maybeSendDecisionEmails({ ...failed, account: lastGoodLiveReport.account });
     if (lastGoodLiveReport?.report_version) {
       failed.report_version = lastGoodLiveReport.report_version;
       failed.bundle_id = lastGoodLiveReport.bundle_id || null;
@@ -5309,7 +5333,6 @@ function evaluateMarketFrame(tick) {
     ...(report.portfolio.metrics || {}),
     vix_change_1d_pct: extractVixDailyChangePctFromQuoteStream(),
   };
-  const previousLiveReport = lastGoodLiveReport;
   const nextLiveReport = withDashboardContract(report, {
     mode: "live",
     fetchState: report.partial ? "PARTIAL" : "OK",
@@ -5317,11 +5340,7 @@ function evaluateMarketFrame(tick) {
   });
   attachDailyActionItemsToReport(nextLiveReport, { persist: true, source: "stream-tick" });
   lastGoodLiveReport = nextLiveReport;
-  void maybeSendRedTransitionEmails(previousLiveReport, nextLiveReport, "stream-tick");
-  void maybeSendCloseWinnerEmails(previousLiveReport, nextLiveReport, "stream-tick");
-  void maybeSendPortfolioThresholdEmails(previousLiveReport, nextLiveReport, "stream-tick");
-  void maybeSendPremiumCollectionEmails(previousLiveReport, nextLiveReport, "stream-tick");
-  void maybeSendPremiumExpansionRiskEmails(previousLiveReport, nextLiveReport, "stream-tick");
+  void maybeSendDecisionEmails(nextLiveReport);
   emitSseReport(nextLiveReport, "live");
 }
 

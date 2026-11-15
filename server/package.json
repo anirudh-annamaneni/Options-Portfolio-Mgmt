@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "node --watch src/index.js",
     "start": "node src/index.js",
-    "test": "node tests/ruleEngine.test.mjs && node tests/stability.test.mjs && node tests/optionsManagement.test.mjs && node tests/ledgerPolicy.test.mjs && node tests/decisionSummary.test.mjs && node tests/demoDecisions.test.mjs && node tests/previewFreshness.test.mjs && node tests/capitalEfficiencyView.test.mjs && node tests/streamRecovery.test.mjs && node tests/brokerHardening.test.mjs && node tests/portfolioRiskRadar.test.mjs",
+    "test": "node tests/ruleEngine.test.mjs && node tests/stability.test.mjs && node tests/optionsManagement.test.mjs && node tests/ledgerPolicy.test.mjs && node tests/decisionSummary.test.mjs && node tests/demoDecisions.test.mjs && node tests/previewFreshness.test.mjs && node tests/capitalEfficiencyView.test.mjs && node tests/streamRecovery.test.mjs && node tests/brokerHardening.test.mjs && node tests/portfolioRiskRadar.test.mjs && node tests/decisionAlerts.test.mjs",
     "verify:broker": "node scripts/verifyBroker.mjs"
   },
   "dependencies": {

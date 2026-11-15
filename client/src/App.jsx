@@ -304,6 +304,15 @@ function deltaChipDelta(postFill, key) {
 
 export default function App() {
   const [data, setData] = useState(null);
+  const reviewedAlertHash = useRef(null);
+  useEffect(() => {
+    if (reviewedAlertHash.current === window.location.hash) return;
+    if (!data || !window.location.hash.startsWith('#position-')) return;
+    try {
+      const target = document.getElementById(decodeURIComponent(window.location.hash.slice(1)));
+      if (target) { target.scrollIntoView({ block: 'center' }); reviewedAlertHash.current = window.location.hash; }
+    } catch { /* Ignore malformed external fragments. */ }
+  }, [data]);
   const [radarClock, setRadarClock] = useState(Date.now());
   useEffect(() => {
     const timer = setInterval(() => setRadarClock(Date.now()), 5000);
@@ -1667,7 +1676,7 @@ export default function App() {
                         const legDetails = Array.isArray(p?.strategy_legs) ? p.strategy_legs : [];
 
                         return (
-                          <li key={rowKey} className={`open-position-row positions-tier-${tier.toLowerCase()}`}>
+                          <li id={`position-${dailyActionItem?.positionKey || rowKey}`} key={rowKey} className={`open-position-row positions-tier-${tier.toLowerCase()}`}>
                             <div className="open-position-compact-line">
                               <div className="open-position-compact-left">
                                 <span className={`open-position-check tone-${tier.toLowerCase()}`}>✓</span>

@@ -156,3 +156,43 @@ Cards show uncapped utilization (e.g. 150%); only chart geometry is capped. Expa
 Greek timestamps and coverage, alongside deliberate stale and missing-data states.
 `portfolioRiskRadar.test.mjs` covers missing inputs, independent freshness, incomplete
 feeds, symbol hedges, mixed concentration caps and size-weighted DTE exposure.
+
+### Final-decision email notifications
+
+`decisionAlerts.js` is a presentation/delivery adapter over
+`report.dailyActionItems.items`, not another trading rule engine. Automatic email
+calls from REST reports, account-stream reconciliation and market frames use one
+`DecisionEmailNotifier`. Previous ticker-RED, winner-score, raw premium and VIX
+notification builders are no longer called by automatic delivery.
+
+Eligible final verdicts: profit-taking, 21-DTE management, tested-side adjustment,
+risk reduction, position risk-limit warnings and monitor/prepare. Email action,
+reason and urgency copy comes from `decisionSummary`; rule ID, estimated P/L,
+close cost, source timestamps and a position review link accompany it. No order is
+submitted and no margin release is promised. Inferred entry warnings are preserved
+from the policy instead of assuming a confirmed 45-DTE entry.
+
+Only live, reconciled account reports with recent account sync, bid/ask quotes
+(30 seconds) and Greeks (five minutes) can produce trading guidance. Unknown,
+stale or partial data produces one informational data-health email per account,
+without copying trading instructions from blocked decisions. Demo/idle reports,
+hold/closed verdicts, acknowledged or snoozed actions, and closes pending broker
+confirmation do not produce position-action emails. Connection health updates
+also evaluate data warnings during the active window.
+
+`ALERT_DASHBOARD_URL` must point to the user's accessible dashboard. The default is
+local development only. `ALERT_EMAIL_DECISION_COOLDOWN_MS` defaults to one day;
+`ALERT_EMAIL_DATA_HEALTH_COOLDOWN_MS` to one hour. Changed rule/verdict/urgency can
+notify before the old cooldown expires. In-flight sends are deduplicated per
+account/position; SMTP failures wait at least one minute before another attempt
+and are exposed as failed SMTP health. All paths use the existing SMTP settings.
+
+Delivery cooldowns are currently process-local: this milestone does not implement
+a durable outbox, scheduled digest, or restart-safe delivery history. Those remain
+separate reliability work. `decisionAlerts.test.mjs` uses mocked delivery only;
+no real SMTP messages are sent by tests.
+
+Portfolio-level warnings remain available through the same dispatcher: they consume
+complete, fresh radar axes already marked `bad` for BPR, concentration, delta or
+gamma, rather than re-evaluating raw market thresholds. These emails identify their
+source axis and request portfolio review without inventing per-position instructions.
