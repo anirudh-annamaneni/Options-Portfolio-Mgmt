@@ -1,3 +1,4 @@
+import { buildPortfolioRiskRadar } from './lib/portfolioRiskRadar.js';
 import { normalizePositionGreeks } from "./lib/greekNormalization.js";
 import { verifyBroker } from "./lib/brokerVerification.js";
 import { AccountStream } from "./lib/accountStream.js";
@@ -2701,6 +2702,7 @@ function attachDailyActionItemsToReport(report, { persist = false, source = "liv
     row.status_reason = decision.reason;
     row.next_action = decision.recommendedAction;
   }
+  report.portfolioRiskRadar = buildPortfolioRiskRadar(report, { now });
   report.position_management = {
     version: "1.0.0",
     objective: dailyActionItems.objective,
@@ -4920,7 +4922,10 @@ async function computeLiveReportImpl() {
         !Number.isFinite(Number(p.gamma_ratio))
       );
     }),
-    positions_incomplete: (enrichedPositions || []).some((p) => !p.symbol || !(p["expiration-date"] || p["expires-at"])),
+    positions_incomplete: (enrichedPositions || []).some((p) => !p.symbol || (
+      String(p['instrument-type'] || p.instrument_type || '').toLowerCase().includes('option') &&
+      !(p['expiration-date'] || p['expires-at'] || p.expiration_date)
+    )),
     missing_sections: [...new Set(missingSections)],
     quote_age_seconds: Number.isFinite(quoteAgeSeconds) ? Number(quoteAgeSeconds.toFixed(2)) : null,
     greeks_age_minutes: Number.isFinite(greeksAgeMinutes) ? Number(greeksAgeMinutes.toFixed(2)) : null,

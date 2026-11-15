@@ -4424,3 +4424,9 @@ body {
 .stock-empty-copy p { color:#a8bdd0; font-size:.85rem; line-height:1.5; margin:5px 0 0; }
 .stock-empty-badge { color:#a8bdd0; border:1px solid rgba(143,163,184,.25); padding:5px 10px; border-radius:20px; font-size:.75rem; white-space:nowrap; }
 @media(max-width:640px) { .stock-holdings-empty-panel { padding:18px; } .stock-empty-state { flex-wrap:wrap; padding:14px; } .stock-empty-copy { flex-basis:calc(100% - 60px); } .stock-empty-badge { margin-left:58px; } }
+
+.risk-radar-metric.tone-neutral { border-color: #64748b; }
+.risk-radar-metric.tone-neutral strong { color: #a8b6c6; }
+.risk-radar-metric details { margin-top: 0.6rem; font-size: 0.85rem; }
+.risk-radar-metric summary { cursor: pointer; color: #a5d7f5; }
+.risk-radar-metric ul { padding-left: 1.2rem; overflow-wrap: anywhere; }

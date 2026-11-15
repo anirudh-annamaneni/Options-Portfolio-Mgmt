@@ -304,6 +304,11 @@ function deltaChipDelta(postFill, key) {
 
 export default function App() {
   const [data, setData] = useState(null);
+  const [radarClock, setRadarClock] = useState(Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setRadarClock(Date.now()), 5000);
+    return () => clearInterval(timer);
+  }, []);
   const [marketTape, setMarketTape] = useState(null);
   const [marketTapeLoading, setMarketTapeLoading] = useState(true);
   const [loading, setLoading] = useState(true);
@@ -968,7 +973,7 @@ export default function App() {
     }
     const groupRows = [...groupMap.values()];
     const topByBpr = [...symbolRows].sort((a, b) => b.bprShare - a.bprShare)[0] || null;
-    const topByConcentration = [...symbolRows]
+    const topByConcentration = data?.portfolioRiskRadar?.concentration || [...symbolRows]
       .filter((row) => row.concentrationUtilization !== null)
       .sort((a, b) => b.concentrationUtilization - a.concentrationUtilization)[0] || null;
     const topByTheta = [...symbolRows].sort((a, b) => b.thetaShare - a.thetaShare)[0] || null;
@@ -987,7 +992,7 @@ export default function App() {
       symbolRows,
       groupRows,
     };
-  }, [positionCards]);
+  }, [positionCards, data?.portfolioRiskRadar?.concentration]);
   const closeWinnerByPositionKey = useMemo(() => {
     const map = new Map();
     for (const row of positionCards) {
@@ -1187,120 +1192,14 @@ export default function App() {
     [positionCards]
   );
   const portfolioRiskRadarAxes = useMemo(() => {
-    const totalPositions = positionCards.length;
-    const axisTone = (score) => {
-      if (score >= 85) return "bad";
-      if (score >= 60) return "warn";
-      return "good";
-    };
-    const bprAxisTone = (usedPct, capPct) => {
-      if (usedPct === null) return "good";
-      if (capPct !== null && capPct > 0) {
-        if (usedPct <= capPct) return "good";
-        if (usedPct <= capPct * 1.1) return "warn";
-        return "bad";
-      }
-      return axisTone(Math.round(clamp(usedPct, 0, 1.25) * 100));
-    };
-
-    const deltaScoreRaw = deltaUtilization === null ? null : clamp(deltaUtilization, 0, 1.25) * 100;
-    const gammaRatio = totalPositions > 0 ? (toFinite(strategyHealth?.positionsHighGammaRiskCount) ?? 0) / totalPositions : 0;
-    const nearWindowRatio = totalPositions > 0 ? nearGammaWindowCount / totalPositions : 0;
-    const gammaScoreRaw = clamp((gammaRatio * 0.7) + (nearWindowRatio * 0.3), 0, 1.25) * 100;
-    const bprUtilizationRatio = bprPct === null
-      ? null
-      : (bprCapPct !== null && bprCapPct > 0 ? bprPct / bprCapPct : bprPct);
-    const bprScoreRaw = bprUtilizationRatio === null ? null : clamp(bprUtilizationRatio, 0, 1.25) * 100;
-    const concentrationScoreRaw = topConcentrationUtilization === null ? null : clamp(topConcentrationUtilization, 0, 1.25) * 100;
-    const coverageScoreRaw = clamp(weakCoverageRatio, 0, 1.25) * 100;
-    const dteRiskScoreRaw = clamp(totalPositions > 0 ? nearGammaWindowCount / totalPositions : 0, 0, 1.25) * 100;
-    const topSymbol = concentrationSummary?.topByConcentration?.symbol || "N/A";
-    const toAxis = (key, label, shortLabel, rawScore, helper, toneOverride = null) => {
-      const score = rawScore === null ? 0 : Math.round(clamp(rawScore, 0, 100));
-      return {
-        key,
-        label,
-        shortLabel,
-        score,
-        rawScore,
-        displayValue: rawScore === null ? "N/A" : `${Math.round(rawScore)}%`,
-        helper,
-        tone: toneOverride || axisTone(score),
-      };
-    };
-    return [
-      toAxis(
-        "delta",
-        "Delta Utilization",
-        "Delta Utilization",
-        deltaScoreRaw,
-        delta === null || deltaLimitAbs === null
-          ? "Net delta envelope unavailable"
-          : `Net Δ ${fmtSigned(delta, 1)} vs ±${deltaLimitAbs.toFixed(1)}`
-      ),
-      toAxis(
-        "gamma",
-        "Gamma Risk",
-        "Gamma Risk",
-        gammaScoreRaw,
-        totalPositions
-          ? `${toFinite(strategyHealth?.positionsHighGammaRiskCount) ?? 0}/${totalPositions} high gamma`
-          : "No open positions"
-      ),
-      toAxis(
-        "bpr",
-        "BPR Usage",
-        "BPR Usage",
-        bprScoreRaw,
-        bprPct === null
-          ? "BPR usage unavailable"
-          : `${fmtPct(bprPct)} used${bprCapPct === null ? "" : ` of ${fmtPct(bprCapPct)} cap`}`,
-        bprAxisTone(bprPct, bprCapPct)
-      ),
-      toAxis(
-        "concentration",
-        "Concentration",
-        "Concentration",
-        concentrationScoreRaw,
-        topConcentrationPctNetLiq === null
-          ? "No concentration data"
-          : `${topSymbol} at ${fmtPct(topConcentrationPctNetLiq, { digits: 1 })} of net liq${topConcentrationLimitPct === null ? "" : ` (${fmtPct(topConcentrationLimitPct, { digits: 1 })} cap)`}`
-      ),
-      toAxis(
-        "coverage",
-        "Strike Coverage",
-        "Strike Coverage",
-        coverageScoreRaw,
-        totalPositions
-          ? `${weakCoverageCount}/${totalPositions} positions below 1.3x expected move`
-          : "No open positions"
-      ),
-      toAxis(
-        "dte",
-        "Time (DTE) Risk",
-        "DTE Risk",
-        dteRiskScoreRaw,
-        totalPositions
-          ? `${nearGammaWindowCount}/${totalPositions} positions at or inside 21 DTE`
-          : "No open positions"
-      ),
-    ];
-  }, [
-    bprCapPct,
-    bprPct,
-    concentrationSummary?.topByConcentration?.symbol,
-    delta,
-    deltaLimitAbs,
-    deltaUtilization,
-    nearGammaWindowCount,
-    positionCards.length,
-    strategyHealth?.positionsHighGammaRiskCount,
-    topConcentrationLimitPct,
-    topConcentrationPctNetLiq,
-    topConcentrationUtilization,
-    weakCoverageCount,
-    weakCoverageRatio,
-  ]);
+    const axes = data?.portfolioRiskRadar?.axes;
+    const expired = !data?.portfolioRiskRadar?.asOf || radarClock - Date.parse(data.portfolioRiskRadar.asOf) > 30000;
+    return (axes || ['Delta Exposure', 'Gamma Exposure', 'Options BPR Usage', 'Symbol Concentration', 'Strike Coverage', 'Time (DTE) Exposure'].map((label, i) => ({ key: String(i), label, shortLabel: label, score: 0, rawScore: null, tone: 'neutral', displayValue: 'Unavailable', helper: 'Refresh to obtain a validated risk snapshot.', contributions: [] }))).map(axis =>
+      isFailedFetch || isIdleFetch || expired ||
+      (['delta','gamma','coverage'].includes(axis.key) && axis.oldestQuoteAt && radarClock - Date.parse(axis.oldestQuoteAt) > 30000) ||
+      (['delta','gamma'].includes(axis.key) && axis.oldestGreeksAt && radarClock - Date.parse(axis.oldestGreeksAt) > 300000)
+        ? { ...axis, rawScore: null, score: 0, tone: 'neutral', displayValue: 'Unavailable', evaluated: 0, unavailable: axis.total, helper: 'Risk snapshot is stale or broker data is unavailable.' } : axis);
+  }, [data?.portfolioRiskRadar, isFailedFetch, isIdleFetch, radarClock]);
   const portfolioRiskRadarGeometry = useMemo(() => {
     const size = 340;
     const center = size / 2;
@@ -1472,7 +1371,7 @@ export default function App() {
       <section className="panel portfolio-risk-radar-panel">
         <div className="portfolio-risk-radar-head">
           <h2>Portfolio Risk Radar</h2>
-          <p className="metric-helper">Center = safe · outer ring = risk zone</p>
+          <p className="metric-helper">Outer ring = limit or full exposure share · grey = unavailable</p>
         </div>
         <div className="portfolio-risk-radar-layout">
           <div className="portfolio-risk-radar-chart-wrap">
@@ -1512,8 +1411,8 @@ export default function App() {
                   </text>
                 );
               })}
-              <polygon className="risk-radar-shape" points={portfolioRiskRadarGeometry.dataPolygon} />
-              {portfolioRiskRadarGeometry.dataPoints.map((point, index) => (
+              {portfolioRiskRadarAxes.every(axis => axis.rawScore !== null) && <polygon className="risk-radar-shape" points={portfolioRiskRadarGeometry.dataPolygon} />}
+              {portfolioRiskRadarGeometry.dataPoints.map((point, index) => portfolioRiskRadarAxes[index]?.rawScore === null ? null : (
                 <circle
                   key={`radar-point-${portfolioRiskRadarAxes[index]?.key || index}`}
                   cx={point.x}
@@ -1538,6 +1437,14 @@ export default function App() {
                   <strong>{axis.displayValue}</strong>
                 </div>
                 <p className="metric-helper">{axis.helper}</p>
+                <p className="metric-helper">{axis.evaluated ?? 0}/{axis.total ?? positionCards.length} evaluated · {axis.unavailable ?? positionCards.length} unavailable</p>
+                <details><summary>Calculation &amp; positions</summary>
+                  <p className="metric-helper">{axis.formula}</p>
+                  {axis.oldestQuoteAt && <p className="metric-helper">Oldest quote: {new Date(axis.oldestQuoteAt).toLocaleTimeString()}</p>}
+                  {axis.oldestGreeksAt && <p className="metric-helper">Oldest Greeks: {new Date(axis.oldestGreeksAt).toLocaleTimeString()}</p>}
+                  <ul>{(axis.contributions || []).map((row, i) => <li key={row.key || i}>{row.symbol} · {row.strategy}: {row.value}</li>)}</ul>
+                  {(axis.unavailablePositions || []).map((row, i) => <p className="metric-helper" key={row.key || i}>{row.symbol} · {row.strategy}: missing or stale required inputs</p>)}
+                </details>
               </article>
             ))}
           </div>

@@ -3,6 +3,8 @@ export const RISK_POLICY = Object.freeze({
   version: "3.0.0",
   bprMode: "FIXED",
   profitTarget: 0.5,
+  radarPriceShockPct: Number(process.env.RADAR_PRICE_SHOCK_PCT || 0.01),
+  radarShockBudgetPct: Number(process.env.RADAR_SHOCK_BUDGET_PCT_NET_LIQ || 0.01),
   testedDelta: 0.30,
   testedTouch: 0.45,
   bprCap: Number(process.env.PORTFOLIO_BPR_CAP || 0.80),

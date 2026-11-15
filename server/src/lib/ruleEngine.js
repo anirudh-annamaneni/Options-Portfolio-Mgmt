@@ -2437,6 +2437,9 @@ function aggregateStrategyRow(symbol, group, sequence = 0) {
       : `${optionRows.length || rows.length} leg${(optionRows.length || rows.length) === 1 ? "" : "s"}`;
   const view = {
     ...(template?.view || {}),
+    // Option marks must never stand in for an underlying stock price in exposure estimates.
+    ...(rows.some(row => Number.isFinite(row.live_underlying_price) && row.live_underlying_price > 0)
+      ? { live_underlying_price: firstFiniteNumber(...rows.map(row => row.live_underlying_price)) } : {}),
     position_id: positionKey,
     strategy_group_id: positionKey,
     structure: strategy,

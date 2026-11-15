@@ -121,3 +121,38 @@ REST GETs and dry-run POSTs have bounded exponential backoff/jitter for 429, ser
 Market ticks are coalesced into 250ms frames, retaining the latest per-symbol update. A frame rebuilds a coherent report for affected portfolio symbols; updates wait during a full broker refresh. Stream lifecycle persistence happens on decision transitions or at a one-minute interval instead of every tick. This initial batching still rebuilds the portfolio report; incremental strategy-only evaluation remains future work.
 
 Greek normalization selects timestamped DXLink per-contract fields, explicitly timestamped broker per-contract fields, or clearly identified estimates. Signed quantity times contract multiplier produces exposure once; stale prior exposure is not reused as if it were a fresh per-contract input. Each field carries value, source, and timestamp into strategy leg details. Ambiguous raw Greek values are not inferred from magnitude. Estimated values have no broker timestamp and cannot satisfy live freshness requirements.
+
+### Portfolio risk radar: validated exposure snapshot
+
+`server/src/lib/portfolioRiskRadar.js` consumes normalized strategy rows after daily
+policy decisions and publishes `report.portfolioRiskRadar`. The client does not
+recalculate exposures or strategy classification. Every axis includes coverage,
+source timestamps, calculation text, and contributing strategies. Any missing
+required input or incomplete/unreconciled position feed makes that axis neutral;
+missing coverage is never a zero-risk observation. Bid/ask freshness is 30 seconds,
+Greek freshness is five minutes. The client also ages out snapshots and sources
+between fetches. Unknown axes have no plotted point or filled polygon.
+
+- Delta: signed strategy delta times underlying price times a price shock, netted
+  within each symbol; absolute symbol exposures are summed. This is not claimed
+  to be beta-weighted delta, probability of loss, or VaR.
+- Gamma: adverse signed `0.5 * gamma * priceMove^2`, netted within each symbol.
+  These local estimates exclude volatility changes, jumps, fees and slippage.
+  Position exposures already contain quantity and contract multipliers.
+- Shock and budget default to 1% price move and 1% of account net liquidity.
+  Configure `RADAR_PRICE_SHOCK_PCT` and `RADAR_SHOCK_BUDGET_PCT_NET_LIQ` as fractions.
+  These are configurable monitoring budgets, not empirically calibrated loss limits.
+- Options BPR: normalized strategy BPR divided by net liquidity and the policy cap;
+  standalone stock inventory is excluded. BPR is not maximum possible loss.
+- Concentration: aggregate all strategies per symbol, summing each strategy's
+  utilization of its defined/undefined position cap. For mixed strategies this is
+  a conservative shared-budget measure, not a broker margin-netting calculation.
+- Coverage and DTE: BPR-weighted exposure shares, not equal-weight position counts.
+  DTE includes strategies at or inside 21 days; coverage uses the existing 1.3x
+  expected-move field. Neither percentage independently generates a trade instruction.
+
+Cards show uncapped utilization (e.g. 150%); only chart geometry is capped. Expand
+“Calculation & positions” for attribution. The MAG7 demo includes fictional prices,
+Greek timestamps and coverage, alongside deliberate stale and missing-data states.
+`portfolioRiskRadar.test.mjs` covers missing inputs, independent freshness, incomplete
+feeds, symbol hedges, mixed concentration caps and size-weighted DTE exposure.
