@@ -889,6 +889,8 @@ export default function App() {
     () => (Array.isArray(stockHoldingsData?.positions) ? stockHoldingsData.positions : []),
     [stockHoldingsData?.positions]
   );
+  const stocksUnavailable = isFailedFetch || (data?.missing_sections || []).includes('positions') || (data?.data_quality?.missing_sections || []).includes('positions') || (!demoMode && !data?.stockHoldings && !data?.stock_holdings);
+  const hasCoveredStock = positionCards.some(card => /covered_call|covered_put/i.test(card.position?.structure || card.position?.strategy_type || ''));
   const strategyHealth = useMemo(() => {
     const rows = positionCards;
     const dtes = rows.map((row) => toFinite(row?.position?.dte)).filter((v) => v !== null);
@@ -1896,11 +1898,11 @@ export default function App() {
             </section>
           ) : null}
 
-          <section className="panel stock-holdings-panel">
+          <section className={`panel stock-holdings-panel ${!stockHoldingRows.length ? "stock-holdings-empty-panel" : ""}`}>
             <div className="stock-holdings-head">
               <div>
                 <h2>Stock Holdings</h2>
-                <p className="metric-helper">Long stock inventory tracked separately from options strategies.</p>
+                {stockHoldingRows.length ? <p className="metric-helper">Stock inventory tracked separately from options strategies.</p> : null}
               </div>
             </div>
             {stockHoldingRows.length ? (
@@ -1957,7 +1959,15 @@ export default function App() {
                 </ul>
               </>
             ) : (
-              <p className="metric-helper">No standalone stock holdings are currently open.</p>
+              <div className="stock-empty-state" role="status">
+                <span className="stock-empty-icon" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none"><path d="m16 5 12 6-12 6-12-6 12-6Zm-12 12 12 6 12-6M4 23l12 6 12-6" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" /></svg></span>
+                <div className="stock-empty-copy">
+                  <strong>{stocksUnavailable ? "Stock holdings couldn’t be verified" : hasCoveredStock ? "Your shares are part of covered strategies" : "No standalone stock holdings"}</strong>
+                  <p>{stocksUnavailable ? "Refresh account data to check your stock inventory." : hasCoveredStock ? "Covered shares appear with their option strategy. Any remaining shares will appear here." : "Unpaired shares will appear here when held in your account."}</p>
+                  {isIdleFetch && !stocksUnavailable ? <span className="metric-helper">Based on the last available account snapshot.</span> : null}
+                </div>
+                {stocksUnavailable ? <button type="button" className="mini-button" disabled={refreshing} onClick={() => loadReport({showRefreshing:true})}>{refreshing ? "Refreshing…" : "Refresh holdings"}</button> : <span className="stock-empty-badge">{hasCoveredStock ? "Grouped with options" : "No stock inventory"}</span>}
+              </div>
             )}
           </section>
 

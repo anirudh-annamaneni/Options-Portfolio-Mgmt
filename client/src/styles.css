@@ -4412,3 +4412,15 @@ body {
 
 .debug-tools { display:flex; align-items:center; flex-wrap:wrap; gap:12px; padding-left:12px; border-left:1px solid rgba(143,163,184,.25); }
 @media(max-width:640px) { .debug-tools { flex-basis:100%; padding:8px 0 0; border-left:0; } }
+
+.stock-holdings-empty-panel { padding:22px 26px; }
+.stock-holdings-empty-panel .stock-holdings-head { margin-bottom:14px; }
+.stock-holdings-empty-panel h2 { margin:0; font-size:1.3rem; }
+.stock-empty-state { display:flex; align-items:center; gap:16px; padding:16px; border:1px dashed rgba(143,163,184,.26); border-radius:12px; background:linear-gradient(110deg,rgba(74,137,168,.08),transparent); }
+.stock-empty-icon { display:grid; place-items:center; flex:0 0 42px; width:42px; height:42px; color:#8eb8cf; background:rgba(74,137,168,.12); border-radius:10px; }
+.stock-empty-icon svg { width:26px; height:26px; }
+.stock-empty-copy { flex:1; min-width:0; }
+.stock-empty-copy strong { font-size:.95rem; font-weight:600; }
+.stock-empty-copy p { color:#a8bdd0; font-size:.85rem; line-height:1.5; margin:5px 0 0; }
+.stock-empty-badge { color:#a8bdd0; border:1px solid rgba(143,163,184,.25); padding:5px 10px; border-radius:20px; font-size:.75rem; white-space:nowrap; }
+@media(max-width:640px) { .stock-holdings-empty-panel { padding:18px; } .stock-empty-state { flex-wrap:wrap; padding:14px; } .stock-empty-copy { flex-basis:calc(100% - 60px); } .stock-empty-badge { margin-left:58px; } }
