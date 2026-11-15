@@ -1,6 +1,10 @@
+import crypto from "node:crypto";
 import https from "node:https";
 import dns from "node:dns";
 import { loadTastytradeEnv } from "../config/tastytradeEnv.js";
+
+const oauthFlights = new Map();
+const oauthCache = new Map();
 
 function envTrim(name, fallback = "") {
   const raw = process.env[name];
@@ -173,7 +177,19 @@ export class TastytradeClient {
     };
   }
 
-  async request(url, { method = "GET", headers = {}, body = "" } = {}) {
+  async request(url, options = {}) {
+    const method = options.method || 'GET';
+    const safe = method === 'GET' || (method === 'POST' && new URL(url).pathname.endsWith('/dry-run'));
+    for (let attempt=0; ; attempt++) {
+      try {
+        const response = await this.requestOnce(url, options);
+        if (!safe || attempt >= 2 || (response.status !== 429 && response.status < 500)) return response;
+      } catch(error) { if (!safe || attempt >= 2) throw error; }
+      await new Promise(resolve => setTimeout(resolve, Math.min(4000, 500*2**attempt)*(0.75+Math.random()*0.5)));
+    }
+  }
+
+  async requestOnce(url, { method = "GET", headers = {}, body = "" } = {}) {
     const attempts = this.forceIpv4 ? [4, 0] : [0];
     let lastError = "";
     const normalizedBody = typeof body === "string" ? body : String(body || "");
@@ -232,37 +248,23 @@ export class TastytradeClient {
   }
 
   async authenticate() {
-    if (this.accessToken) return this.accessToken;
-    let refreshError = "";
-    if (this.creds.refreshToken) {
-      try {
-        const token = await this.authenticateWithRefreshToken();
-        this.authMode = "refresh_token";
-        return token;
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        refreshError = message;
-        if (!this.creds.legacyLoginEnabled || !this.creds.username || !this.creds.password) {
-          throw new Error(`OAuth refresh failed (${message}). Check TT_REFRESH_TOKEN / TT_CLIENT_* values.`);
-        }
-      }
-    }
+    if (this.accessToken && (!this.tokenExpiresAt || Date.now() < this.tokenExpiresAt)) return this.accessToken;
+    const key=crypto.createHash('sha256').update([this.creds.baseUrl,this.creds.clientId,this.creds.clientSecret,this.creds.refreshToken].join('|')).digest('hex');
+    this.oauthCacheKey=key;
+    const cached=oauthCache.get(key);
+    if(cached && Date.now()<cached.expiresAt) { this.accessToken=cached.token;this.tokenExpiresAt=cached.expiresAt;return cached.token; }
+    if (!oauthFlights.has(key)) oauthFlights.set(key,this.authenticateOnce().finally(()=>oauthFlights.delete(key)));
+    const token=await oauthFlights.get(key);
+    this.accessToken=token; this.tokenExpiresAt=Date.now()+12*60000;
+    oauthCache.set(key,{token,expiresAt:this.tokenExpiresAt});
+    return token;
+  }
 
-    if (!this.creds.legacyLoginEnabled || !this.creds.username || !this.creds.password) {
-      throw new Error("No usable auth credentials found. Provide TT_ACCESS_TOKEN, or TT_REFRESH_TOKEN (+TT_CLIENT_SECRET), or TT_USERNAME/TT_PASSWORD.");
-    }
-
-    try {
-      const token = await this.authenticateWithLegacySession();
-      this.authMode = "legacy_session";
-      return token;
-    } catch (legacyError) {
-      const legacyMsg = legacyError instanceof Error ? legacyError.message : String(legacyError);
-      if (refreshError) {
-        throw new Error(`OAuth refresh failed (${refreshError}) and legacy login failed (${legacyMsg}).`);
-      }
-      throw new Error(`Legacy login failed (${legacyMsg}).`);
-    }
+  async authenticateOnce() {
+    if (!this.creds.refreshToken) throw new Error('OAuth credentials required: configure TT_REFRESH_TOKEN and TT_CLIENT_SECRET, or a current TT_ACCESS_TOKEN.');
+    const token=await this.authenticateWithRefreshToken();
+    this.authMode='refresh_token';
+    return token;
   }
 
   async authenticateWithRefreshToken() {
@@ -520,7 +522,7 @@ export class TastytradeClient {
       headers: {
         Authorization: this.authHeaderValue(),
         Accept: "application/json",
-        ...(this.creds.acceptVersion ? { "Accept-Version": this.creds.acceptVersion } : {}),
+        ...((pathname.includes("/orders") || pathname.includes("/complex-orders")) ? { "Accept-Version": this.creds.acceptVersion || "20261012" } : this.creds.acceptVersion ? { "Accept-Version": this.creds.acceptVersion } : {}),
       },
     });
 
@@ -528,6 +530,7 @@ export class TastytradeClient {
       throw new Error("[TT] 401 returned HTML. Likely wrong TT_BASE_URL or proxy routing.");
     }
     if (resp.status === 401 && allowRetry) {
+      oauthCache.delete(this.oauthCacheKey);
       this.accessToken = "";
       await this.authenticate();
       return this.apiGet(pathname, params, false);
@@ -566,6 +569,7 @@ export class TastytradeClient {
       throw new Error("[TT] 401 returned HTML. Likely wrong TT_BASE_URL or proxy routing.");
     }
     if (resp.status === 401 && allowRetry) {
+      oauthCache.delete(this.oauthCacheKey);
       this.accessToken = "";
       await this.authenticate();
       return this.apiPost(pathname, payload, false);
@@ -602,6 +606,7 @@ export class TastytradeClient {
       throw new Error("[TT] 401 returned HTML. Likely wrong TT_BASE_URL or proxy routing.");
     }
     if (resp.status === 401 && allowRetry) {
+      oauthCache.delete(this.oauthCacheKey);
       this.accessToken = "";
       await this.authenticate();
       return this.apiPut(pathname, payload, false);
@@ -635,6 +640,7 @@ export class TastytradeClient {
       throw new Error("[TT] 401 returned HTML. Likely wrong TT_BASE_URL or proxy routing.");
     }
     if (resp.status === 401 && allowRetry) {
+      oauthCache.delete(this.oauthCacheKey);
       this.accessToken = "";
       await this.authenticate();
       return this.apiDelete(pathname, false);
@@ -655,14 +661,17 @@ export class TastytradeClient {
   async getBalances() {
     const accountNumber = await this.resolveAccountNumber();
     const payload = await this.apiGet(`/accounts/${accountNumber}/balances`);
-    return firstData(payload);
+    const balances=firstData(payload);
+    if (balances == null || balances["net-liquidating-value"] == null || !Number.isFinite(Number(balances["net-liquidating-value"]))) throw new Error("Invalid broker balance schema");
+    return balances;
   }
 
   async getPositions() {
     const accountNumber = await this.resolveAccountNumber();
     const payload = await this.apiGet(`/accounts/${accountNumber}/positions`);
     const data = firstData(payload);
-    const rows = Array.isArray(data) ? data : [];
+    if (!Array.isArray(data)) throw new Error("Invalid broker positions schema");
+    const rows = data;
     return rows.filter((row) => {
       const direction = String(row?.["quantity-direction"] || row?.quantity_direction || "").toLowerCase();
       if (direction === "zero") return false;
@@ -858,18 +867,36 @@ export class TastytradeClient {
     return firstData(payload);
   }
 
+  async getAllPages(pathname, params = {}) {
+    const rows=[]; const seen=new Set();
+    for(let page=0;page<10000;page++) {
+      const payload=await this.apiGet(pathname,{...params,'page-offset':page,'per-page':200});
+      if(!Array.isArray(payload?.data?.items))throw new Error('Invalid paginated response schema');
+      let added=0;
+      for(const row of payload.data.items) {
+        if(row.id == null)throw new Error('Paginated item missing id');
+        if(!seen.has(String(row.id))) { seen.add(String(row.id));rows.push(row);added++; }
+      }
+      const count=Number(payload.pagination?.['total-pages']);
+      if(!payload.pagination) {
+        if(payload.data.items.length>=200)throw new Error('Full page missing pagination');
+        return rows;
+      }
+      if(!Number.isFinite(count))throw new Error('Invalid pagination metadata');
+      if(page+1>=count)return rows;
+      if(!added)throw new Error('Pagination did not advance');
+    }
+    throw new Error('Pagination safety limit exceeded');
+  }
+
   async getLiveOrders(accountNumberOverride = "") {
-    const accountNumber = accountNumberOverride || (await this.resolveAccountNumber());
-    const payload = await this.apiGet(`/accounts/${accountNumber}/orders/live`);
-    const data = firstData(payload);
-    return Array.isArray(data) ? data : data ? [data] : [];
+    const accountNumber=accountNumberOverride || await this.resolveAccountNumber();
+    return this.getAllPages(`/accounts/${accountNumber}/orders/live`);
   }
 
   async getLiveComplexOrders(accountNumberOverride = "") {
-    const accountNumber = accountNumberOverride || (await this.resolveAccountNumber());
-    const payload = await this.apiGet(`/accounts/${accountNumber}/complex-orders/live`);
-    const data = firstData(payload);
-    return Array.isArray(data) ? data : data ? [data] : [];
+    const accountNumber=accountNumberOverride || await this.resolveAccountNumber();
+    return this.getAllPages(`/accounts/${accountNumber}/complex-orders/live`);
   }
 
   async dryRunOrder(order) {

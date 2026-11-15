@@ -278,6 +278,7 @@ Primary dashboard endpoints:
 | POST | `/api/positions/close-winner/action` | Close-winner controls |
 | GET | `/api/alerts/email/status` | SMTP status |
 | POST | `/api/alerts/email/test` | Explicitly sends a test email |
+| POST | `/api/debug/broker-verification` | Read-only broker/stream/dry-run verification |
 | GET | `/api/debug/tt-auth`, `/api/debug/connection` | Connection diagnostics |
 | GET | `/api/debug/export/latest` | Diagnostic export |
 
@@ -290,9 +291,15 @@ npm test --prefix server
 npm run build --prefix client
 ```
 
-Nine backend suites cover engine fixtures, stability, management/lifecycle rules, ledger reconciliation, decision summaries, Mag7 scenarios, preview/freshness validation, efficiency presentation, and account/DXLink recovery.
+Ten backend suites cover engine fixtures, stability, management/lifecycle rules, ledger reconciliation, decision summaries, Mag7 scenarios, preview/freshness validation, efficiency presentation, and account/DXLink recovery.
 
 Streaming tests use injected mock WebSockets, and broker previews use mocked responses. Passing tests and a successful frontend build do not replace a live OAuth/market-data/dry-run smoke test. Production build output is generated in `client/dist`; `npm run preview --prefix client` previews that frontend build and still requires the backend.
+
+### Broker Verification
+
+Enable Debug mode and choose **Verify live broker**, or run `npm run verify:broker --prefix server` with the backend running. The workflow checks OAuth, REST account data, both streams, option-data coverage, and available closing dry-runs without submitting orders. Outcomes are PASS, PARTIAL, or FAILED; absent open positions explicitly skip option coverage and dry-runs.
+
+Read-only production verification on November 15, 2026 passed OAuth, account reads, account subscription, and DXLink readiness after correcting account-stream Bearer formatting. The account had no positions, so option coverage and closing dry-runs remain unverified against live contracts.
 
 ## Troubleshooting and Limitations
 

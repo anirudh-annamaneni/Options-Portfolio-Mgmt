@@ -1,3 +1,5 @@
+import { normalizePositionGreeks } from "./lib/greekNormalization.js";
+import { verifyBroker } from "./lib/brokerVerification.js";
 import { AccountStream } from "./lib/accountStream.js";
 import { buildClosingPreview } from "./lib/positionPreview.js";
 import { addMag7DecisionScenarios } from "./config/demoPositions.js";
@@ -52,6 +54,7 @@ let accountDirty = true;
 let accountEventVersion = 0;
 let accountRefreshTimer = null;
 let liveReportFlight = null;
+const persistedStreamDecisions = new Map();
 
 function connectionHealth(report) {
   if (report?.mode === 'demo') return { market:'DEMO',account:'DEMO',accountSyncAt:report.timestamp,reconciliation:'DEMO',safeToReview:false };
@@ -2710,6 +2713,13 @@ function attachDailyActionItemsToReport(report, { persist = false, source = "liv
       closed_trades: "closed_trades.json",
     },
   };
+  if (persist && source === 'stream-tick') {
+    const key=accountNumber || 'unknown';
+    const hash=crypto.createHash('sha256').update(JSON.stringify(dailyActionItems.items.map(item=>[item.positionKey,item.verdict,item.ruleId,item.reviewState]))).digest('hex');
+    const previous=persistedStreamDecisions.get(key);
+    if(previous?.hash===hash && Date.now()-previous.at<60000) persist=false;
+    else persistedStreamDecisions.set(key,{hash,at:Date.now()});
+  }
   if (persist) {
     const missingSections = new Set([
       ...(Array.isArray(report?.missing_sections) ? report.missing_sections : []),
@@ -3043,6 +3053,16 @@ app.post("/api/positions/close-winner/action", (req, res) => {
   } catch (error) {
     return res.status(500).json({ ok: false, error: error instanceof Error ? error.message : String(error) });
   }
+});
+
+let verificationFlight = null;
+app.post("/api/debug/broker-verification", async (_req,res) => {
+  if (!verificationFlight) verificationFlight = (async () => {
+    const {report} = await computeLiveReport();
+    const position=(report.tickers || []).flatMap(ticker=>ticker.positions || []).find(row=>(row.strategy_legs || []).some(leg=>['CALL','PUT'].includes(leg.option_type)));
+    return verifyBroker({client:new TastytradeClient(),position});
+  })().catch(() => ({status:'FAILED',checks:[{name:'live-report',status:'FAIL'}],orderSubmitted:false})).finally(()=>{verificationFlight=null;});
+  res.json(await verificationFlight);
 });
 
 app.get("/api/debug/tt-auth", (_req, res) => {
@@ -4309,21 +4329,6 @@ function resolveGreekScale(position) {
   };
 }
 
-function deriveGreekRatio(rawValue, explicitRatio, scale) {
-  if (Number.isFinite(explicitRatio)) return explicitRatio;
-  if (!Number.isFinite(rawValue)) return null;
-  if (Math.abs(rawValue) <= 1.5) return rawValue;
-  if (Number.isFinite(scale) && Math.abs(scale) > 0) return rawValue / scale;
-  return null;
-}
-
-function deriveGreekExposure(rawValue, explicitExposure, ratio, scale) {
-  if (Number.isFinite(explicitExposure)) return explicitExposure;
-  if (Number.isFinite(rawValue) && Math.abs(rawValue) > 1.5) return rawValue;
-  if (Number.isFinite(ratio) && Number.isFinite(scale)) return ratio * scale;
-  return null;
-}
-
 function impliedVolForPosition(metrics, expirationDate) {
   if (!metrics || !expirationDate) return ivToFraction(metrics?.["implied-volatility-index"]);
   const expirations =
@@ -4576,46 +4581,17 @@ function enrichPositionsWithLiveMoves(positions, quotesMap, metricsBySymbol, quo
     const streamVegaRatio = firstFinite(streamedGreeks?.vega);
     const streamRhoRatio = firstFinite(streamedGreeks?.rho);
     const streamVolatility = firstFinite(streamedGreeks?.volatility);
-    const rawDelta = firstFinite(position.delta, position["delta"]);
-    const rawTheta = firstFinite(position.theta, position["theta"]);
-    const rawGamma = firstFinite(position.gamma, position["gamma"]);
-    const explicitDeltaRatio = firstFinite(position.delta_ratio, position["delta-ratio"]);
-    const explicitThetaRatio = firstFinite(position.theta_ratio, position["theta-ratio"]);
-    const explicitGammaRatio = firstFinite(position.gamma_ratio, position["gamma-ratio"]);
-    const explicitDeltaExposure = firstFinite(position.delta_exposure, position["delta-exposure"]);
-    const explicitThetaExposure = firstFinite(position.theta_exposure, position["theta-exposure"]);
-    const explicitGammaExposure = firstFinite(position.gamma_exposure, position["gamma-exposure"]);
-    const existingDeltaRatio = deriveGreekRatio(rawDelta, explicitDeltaRatio, greekScale);
-    const existingThetaRatio = deriveGreekRatio(rawTheta, explicitThetaRatio, greekScale);
-    const existingGammaRatio = deriveGreekRatio(rawGamma, explicitGammaRatio, greekScale);
-    const syntheticGreeks =
-      existingDeltaRatio === null || existingThetaRatio === null || existingGammaRatio === null
-        ? computeBlackScholesGreeks({
-            underlyingPx,
-            strike: optionMeta?.strike,
-            dte,
-            iv: impliedVol,
-            isCall: Boolean(optionMeta?.isCall),
-          })
-        : null;
-    const deltaRatio = firstFinite(streamDeltaRatio, existingDeltaRatio, syntheticGreeks?.deltaRatio);
-    const thetaRatio = firstFinite(streamThetaRatio, existingThetaRatio, syntheticGreeks?.thetaRatio);
-    const gammaRatio = firstFinite(streamGammaRatio, existingGammaRatio, syntheticGreeks?.gammaRatio);
-    const vegaRatio = firstFinite(streamVegaRatio, position.vega_ratio, position["vega-ratio"]);
-    const rhoRatio = firstFinite(streamRhoRatio, position.rho_ratio, position["rho-ratio"]);
+    const syntheticGreeks=computeBlackScholesGreeks({underlyingPx,strike:optionMeta?.strike,dte,iv:impliedVol,isCall:Boolean(optionMeta?.isCall)});
+    const normalizedGreeks=normalizePositionGreeks(position,streamedGreeks || {},syntheticGreeks || {});
+    const deltaRatio=normalizedGreeks.fields.delta.perContract;
+    const thetaRatio=normalizedGreeks.fields.theta.perContract;
+    const gammaRatio=normalizedGreeks.fields.gamma.perContract;
+    const vegaRatio=normalizedGreeks.fields.vega.perContract;
+    const rhoRatio=normalizedGreeks.fields.rho.perContract;
+    const deltaExposure=normalizedGreeks.fields.delta.exposure;
+    const thetaExposure=normalizedGreeks.fields.theta.exposure;
+    const gammaExposure=normalizedGreeks.fields.gamma.exposure;
 
-    const deltaExposure = deriveGreekExposure(rawDelta, explicitDeltaExposure, deltaRatio, greekScale);
-    const thetaExposure = deriveGreekExposure(rawTheta, explicitThetaExposure, thetaRatio, greekScale);
-    const gammaExposure = deriveGreekExposure(rawGamma, explicitGammaExposure, gammaRatio, greekScale);
-
-    const streamHasAnyGreeks =
-      streamDeltaRatio !== null ||
-      streamThetaRatio !== null ||
-      streamGammaRatio !== null;
-    const existingHasCompleteGreeks =
-      existingDeltaRatio !== null &&
-      existingThetaRatio !== null &&
-      existingGammaRatio !== null;
 
     return {
       ...position,
@@ -4634,6 +4610,8 @@ function enrichPositionsWithLiveMoves(positions, quotesMap, metricsBySymbol, quo
       delta_exposure: deltaExposure !== null ? Number(deltaExposure.toFixed(4)) : null,
       theta_exposure: thetaExposure !== null ? Number(thetaExposure.toFixed(4)) : null,
       gamma_exposure: gammaExposure !== null ? Number(gammaExposure.toFixed(6)) : null,
+      greek_provenance: normalizedGreeks.fields,
+      vega_exposure: normalizedGreeks.fields.vega.exposure,
       greeks_volatility: streamVolatility !== null ? Number(streamVolatility.toFixed(6)) : null,
       short_strike_abs_delta_max:
         Number.isFinite(Number(position.short_strike_abs_delta_max))
@@ -4651,18 +4629,9 @@ function enrichPositionsWithLiveMoves(positions, quotesMap, metricsBySymbol, quo
           : Number.isFinite(syntheticGreeks?.touchProbability)
             ? Number(syntheticGreeks.touchProbability.toFixed(4))
             : null,
-      greeks_updated_at:
-        Number.isFinite(Number(streamedGreeks?.updatedAtMs))
-          ? new Date(Number(streamedGreeks.updatedAtMs)).toISOString()
-          : position.greeks_updated_at || null,
-      greeks_source:
-        streamHasAnyGreeks
-          ? "dxlink_greeks"
-          : existingHasCompleteGreeks
-          ? "tastytrade_position"
-          : syntheticGreeks
-            ? "black_scholes_estimate"
-            : "unavailable",
+      greeks_updated_at: Object.values(normalizedGreeks.fields).every(field=>field.asOf) ? Object.values(normalizedGreeks.fields).map(field=>field.asOf).sort()[0] : null,
+      greeks_source: normalizedGreeks.source,
+
     };
   });
 }
@@ -5241,7 +5210,17 @@ liveQuoteStream.on("status", ({ connected }) => {
   publishConnectionHealth();
 });
 
-liveQuoteStream.on("tick", (tick) => {
+const pendingMarketTicks = new Map();
+liveQuoteStream.on('tick', tick => { pendingMarketTicks.set(tick.symbol,tick); });
+const marketFrameTimer=setInterval(() => {
+  if(!pendingMarketTicks.size || !lastSnapshot || liveReportFlight) return;
+  const ticks=[...pendingMarketTicks.values()]; pendingMarketTicks.clear();
+  const symbols=new Set(lastSnapshot.positions.flatMap(position=>[position.symbol,position['streamer-symbol'],position['underlying-symbol']]));
+  const tick=ticks.find(tick=>symbols.has(tick.symbol));
+  if(tick)evaluateMarketFrame(tick);
+},250);
+marketFrameTimer.unref?.();
+function evaluateMarketFrame(tick) {
   if (isIdleModeActive()) return;
   streamLastTickAt = new Date().toISOString();
   if (!lastSnapshot) return;
@@ -5339,7 +5318,8 @@ liveQuoteStream.on("tick", (tick) => {
   void maybeSendPremiumCollectionEmails(previousLiveReport, nextLiveReport, "stream-tick");
   void maybeSendPremiumExpansionRiskEmails(previousLiveReport, nextLiveReport, "stream-tick");
   emitSseReport(nextLiveReport, "live");
-});
+}
+
 
 const connectionWatcher = setInterval(() => {
   if (isIdleModeActive()) { accountStream.close(); liveQuoteStream.close(); }
@@ -5382,6 +5362,7 @@ server.on("error", (error) => {
 });
 
 process.on("SIGINT", () => {
+  clearInterval(marketFrameTimer);
   clearTimeout(accountRefreshTimer);
   accountStream.close();
   clearInterval(connectionWatcher);

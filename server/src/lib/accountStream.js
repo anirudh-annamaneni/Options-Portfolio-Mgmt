@@ -47,7 +47,7 @@ export class AccountStream extends EventEmitter {
   }
   send(action,value) {
     if(this.socket?.readyState!==1)return;
-    this.socket.send(JSON.stringify({action,...(value?{value}:{}),'auth-token':this.client.accessToken,'request-id':this.now()}));
+    this.socket.send(JSON.stringify({action,...(value?{value}:{}),'auth-token':this.client.authHeaderValue?.() || 'Bearer '+this.client.accessToken,'request-id':this.now()}));
   }
   async beat() {
     if(this.renewing || this.stopped)return;

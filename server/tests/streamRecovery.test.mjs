@@ -1,3 +1,5 @@
+import fs from "node:fs";
+const observedAcks=JSON.parse(fs.readFileSync(new URL("./fixtures/account-stream-acks.json",import.meta.url)));
 import assert from 'node:assert/strict';
 import { AccountStream } from '../src/lib/accountStream.js';
 import { LiveQuoteStream } from '../src/lib/liveQuoteStream.js';
@@ -19,8 +21,9 @@ let socket=Socket.instances.at(-1);
 assert.equal(socket.url,'wss://streamer.cert.tastyworks.com');
 socket.open();assert.equal(account.state,'CONNECTING');
 assert.equal(socket.sent[0].action,'connect');
+assert.equal(socket.sent[0]['auth-token'],'Bearer secret');
 assert.equal(socket.sent.some(message=>message.action==='heartbeat'),false);
-socket.message({status:'ok',action:'connect'});
+socket.message(observedAcks.connect);
 assert.equal(account.state,'LIVE');assert.equal(invalidations,1);
 socket.message({type:'Order',data:{'account-number':'B'}});assert.equal(invalidations,1);
 socket.message({type:'Order',data:{'account-number':'A'}});assert.equal(invalidations,2);

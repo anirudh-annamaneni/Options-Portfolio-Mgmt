@@ -2094,6 +2094,7 @@ function buildStrategyLegDetails(rows = []) {
   return rows.map((row) => ({
     symbol: String(row?.symbol || row?.view?.contract_symbol || "").trim(),
     contract_symbol: String(row?.view?.contract_symbol || row?.symbol || "").trim(),
+    ...((row?.raw?.greek_provenance || row?.view?.greek_provenance) ? {greek_provenance:row?.raw?.greek_provenance || row?.view?.greek_provenance} : {}),
     quantity: asNumber(row?.quantity, 0),
     quantity_direction: String(row?.quantity_direction || row?.view?.quantity_direction || "").toUpperCase() || null,
     option_type: String(row?.option_type || "").toUpperCase() || null,
@@ -4197,6 +4198,7 @@ export function buildPortfolioReport({ balances, positions }, options = {}) {
         quantity: asNumber(raw.quantity, 0),
         quantity_direction: quantityDirection.toUpperCase(),
         greeks_source: String(raw.greeks_source || ""),
+        ...(raw.greek_provenance ? {greek_provenance:raw.greek_provenance} : {}),
         short_strike_abs_delta_max: shortDeltaAbs === null ? null : Number(shortDeltaAbs.toFixed(3)),
         touch_probability: touchProb === null ? null : Number(touchProb.toFixed(3)),
         delta_exposure: deltaExposureNormalized === null ? null : Number(deltaExposureNormalized.toFixed(2)),

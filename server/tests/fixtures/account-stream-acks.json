@@ -1,0 +1,5 @@
+{
+  "provenance": "Sanitized production protocol shapes observed during read-only verification, 2026-11-15. Session IDs and account values removed.",
+  "connect": {"action":"connect","status":"ok","request-id":2,"web-socket-session-id":"REDACTED","ws-sequence":1},
+  "rejected": {"action":"connect","status":"error","request-id":2,"web-socket-session-id":"REDACTED","ws-sequence":1}
+}

@@ -328,6 +328,8 @@ export default function App() {
     }
   });
   const [debugMode, setDebugMode] = useState(false);
+  const [brokerVerification, setBrokerVerification] = useState(null);
+  const [verifyingBroker, setVerifyingBroker] = useState(false);
   const [error, setError] = useState("");
   const [showErrorDetails, setShowErrorDetails] = useState(false);
   const [marketTapeError, setMarketTapeError] = useState("");
@@ -381,6 +383,16 @@ export default function App() {
     setData(wrappedReport);
     setError(wrappedReport.error || wrappedReport?.errors?.[0] || "");
   }, [modeParam]);
+
+  const runBrokerVerification = async () => {
+    setVerifyingBroker(true);
+    try {
+      const response=await fetch(API_BASE + '/api/debug/broker-verification',{method:'POST'});
+      if(!response.ok)throw new Error('Verification request failed');
+      setBrokerVerification(await response.json());
+    } catch { setBrokerVerification({status:'UNAVAILABLE',checks:[]}); }
+    finally { setVerifyingBroker(false); }
+  };
 
   const exportDebugReport = useCallback(() => {
     if (!data) return;
@@ -1382,9 +1394,11 @@ export default function App() {
         {debugMode ? <div className="debug-tools" aria-label="Debug tools">
           <button type="button" className="link-button debug-link" onClick={runSmtpTest} disabled={smtpTesting}>{smtpTesting ? "Testing SMTP..." : "Test SMTP Email"}</button>
           <button type="button" className="link-button debug-link" onClick={exportDebugReport}>Debug Export</button>
+          <button type="button" className="link-button debug-link" disabled={verifyingBroker || demoMode} onClick={runBrokerVerification}>{verifyingBroker ? "Verifying broker…" : "Verify live broker"}</button>
         </div> : null}
       </div>
 
+      {debugMode && brokerVerification ? <section className="data-state-banner" role="status"><strong>Broker verification: {brokerVerification.status}</strong><p>No orders submitted.</p><ul>{(brokerVerification.checks || []).map(check=><li key={check.name}>{check.name}: {check.status}{check.reason ? " · " + check.reason : ""}</li>)}</ul></section> : null}
       <section className={`data-state-banner ${dataStateTone}`}>
         {dataStateWithSmtp}
         {data?.connection ? <div className="connection-indicator" role="status" aria-label="Broker connection health">
