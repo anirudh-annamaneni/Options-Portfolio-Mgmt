@@ -1,3 +1,4 @@
+import { RISK_POLICY } from "./riskPolicy.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -7,7 +8,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const rulesetPath = path.resolve(__dirname, "../config/ruleset.json");
 const rawRuleset = JSON.parse(fs.readFileSync(rulesetPath, "utf-8"));
-const RULESET_SHA = crypto.createHash("sha256").update(JSON.stringify(rawRuleset)).digest("hex");
+const RULESET_SHA = crypto.createHash("sha256").update(JSON.stringify({ ruleset: rawRuleset, policy: RISK_POLICY })).digest("hex");
 
 const TIER_PRIORITY = {
   ACT_NOW: 1,
@@ -144,7 +145,7 @@ const ENTRY_SHORT_DELTA_MIN = clamp(asNumber(process.env.ENTRY_SHORT_DELTA_MIN, 
 const ENTRY_SHORT_DELTA_MAX = clamp(asNumber(process.env.ENTRY_SHORT_DELTA_MAX, 0.20), 0, 1);
 const ENTRY_SHORT_DELTA_TARGET = clamp(asNumber(process.env.ENTRY_SHORT_DELTA_TARGET, 0.16), 0, 1);
 const ENTRY_IVR_MIN = Math.max(0, asNumber(process.env.ENTRY_IVR_MIN, 30));
-const ENTRY_MAX_SINGLE_UNDEFINED_BPR_PCT = clamp(asNumber(process.env.ENTRY_MAX_SINGLE_UNDEFINED_BPR_PCT, 0.05), 0, 1);
+const ENTRY_MAX_SINGLE_UNDEFINED_BPR_PCT = RISK_POLICY.undefinedPositionCap;
 
 const CLOSE_WINNER_STATUS_RANK = {
   NONE: 0,
@@ -1003,7 +1004,7 @@ function computeCapitalEfficiency({ mapped, totalBpr, netLiq }) {
     // option book but is not necessarily concentrated relative to net liq.
     const concentration = netLiq > 0 ? (row.bpr / netLiq) : 0;
     const riskDefined = strategyIsRiskDefined(row.strategy_type);
-    const concentrationLimit = riskDefined ? 0.10 : ENTRY_MAX_SINGLE_UNDEFINED_BPR_PCT;
+    const concentrationLimit = riskDefined ? RISK_POLICY.definedPositionCap : RISK_POLICY.undefinedPositionCap;
     const concentrationUtilization = concentrationLimit > 0 ? concentration / concentrationLimit : 0;
     const dteRisk = capitalEfficiencyTimeRisk(row.dte);
     const touchRisk = capitalEfficiencyTouchRisk(row.touch_probability);
@@ -3485,8 +3486,8 @@ function computeDynamicLimits({ netLiq, bprUsed, bprUsedPct, netTheta, mapped })
       risk_mode: "NORMAL",
       volatility_regime: "UNKNOWN",
       avg_entry_ivr: null,
-      bpr_max_pct: 0.8,
-      bpr_watch_pct: 0.5,
+      bpr_max_pct: RISK_POLICY.bprCap,
+      bpr_watch_pct: RISK_POLICY.bprWatch,
       delta_abs_limit: null,
       delta_watch_abs: null,
       short_delta_watch: Number(asNumber(ruleset.thresholds?.short_strike_abs_delta?.watch_range?.[0], 0.3).toFixed(3)),
@@ -3513,12 +3514,12 @@ function computeDynamicLimits({ netLiq, bprUsed, bprUsedPct, netTheta, mapped })
   const regime = volatilityRegimeFromState({ avgEntryIvr: entryIvrAvg, bprUsedPct });
 
   const bprCapByRegime = {
-    LOW: 0.8,
-    NORMAL: 0.8,
-    HIGH: 0.8,
+    LOW: RISK_POLICY.bprCap,
+    NORMAL: RISK_POLICY.bprCap,
+    HIGH: RISK_POLICY.bprCap,
   };
   const bprMaxPct = asNumber(bprCapByRegime[regime], 0.6);
-  const bprWatchPct = Math.max(0.35, bprMaxPct - 0.1);
+  const bprWatchPct = RISK_POLICY.bprWatch;
 
   const deltaAbsLimit = Math.max(40, netLiq * 0.0004);
   const deltaWatchAbs = deltaAbsLimit * 0.8;

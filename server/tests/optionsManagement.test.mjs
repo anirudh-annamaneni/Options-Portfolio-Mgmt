@@ -266,7 +266,7 @@ function firstDecision(position, options = {}) {
   assert.equal(decision.ruleId, "PROFIT_50_PERCENT");
   assert.equal(decision.urgency, "NOW");
   assert.equal(decision.recommendation, "CLOSE");
-  assert.match(decision.recommendedAction, /Remaining reward is smaller than remaining tail risk/);
+  assert.match(decision.recommendedAction, /confirmed profit target/);
 }
 
 // Missing current close value suppresses 50% profit capture, even if close-winner data is present.
@@ -444,3 +444,22 @@ function recordEmpty(store, now, overrides = {}) {
 }
 
 console.log("options position management tests: all passed");
+
+// Shared policy exposes the same final state as the daily verdict.
+{
+  const decision = firstDecision(mkPosition({ bpr_usd: 3000 }), { reportOverrides: { netLiq: 50000 } });
+  assert.equal(decision.managementState, 'RED_ADJUST');
+  assert.equal(decision.policyVersion, '3.0.0');
+}
+// A suggestion must not claim the profit target is already reached.
+{
+  const decision = firstDecision(mkPosition({ close_winner_signal: { status: 'SUGGEST_CLOSE' } }));
+  assert.match(decision.recommendedAction, /Consider closing/);
+  assert.doesNotMatch(decision.recommendedAction, /You captured 50%/);
+}
+// Broker entry evidence supersedes a first-seen estimate.
+{
+  const decision = firstDecision(mkPosition({ confirmed_entry_date:'2026-03-03', confirmed_dte_at_entry:45, dte_at_entry_source:'BROKER_FILL_HISTORY', dte:18 }));
+  assert.equal(decision.ruleId,'MANAGE_21_DTE_45_DTE_ENTRY');
+  assert.equal(decision.confirmedDteAtEntry,45);
+}

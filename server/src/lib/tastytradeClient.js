@@ -678,11 +678,30 @@ export class TastytradeClient {
     if (symbol) params.set("underlying-symbol", symbol);
     if (startDate) params.set("start-date", startDate);
     if (endDate) params.set("end-date", endDate);
-    const query = params.toString();
-    const payload = await this.apiGet(`/accounts/${resolvedAccount}/transactions${query ? `?${query}` : ""}`);
-    const data = firstData(payload);
-    if (Array.isArray(data?.items)) return data.items;
-    return Array.isArray(data) ? data : [];
+    const items = [];
+    const seen = new Set();
+    for (let page = 0; page < 10000; page += 1) {
+      params.set("page-offset", String(page));
+      params.set("per-page", "250");
+      const payload = await this.apiGet(`/accounts/${resolvedAccount}/transactions?${params.toString()}`);
+      const rows = payload?.data?.items;
+      if (!Array.isArray(rows)) throw new Error("Invalid transaction page schema");
+      let added = 0;
+      for (const row of rows) {
+        if (row.id === undefined || row.id === null) throw new Error("Transaction missing id");
+        if (!seen.has(String(row.id))) { seen.add(String(row.id)); items.push(row); added += 1; }
+      }
+      const pagination = payload.pagination;
+      if (!pagination) {
+        if (rows.length >= 250) throw new Error("Full transaction page missing pagination metadata");
+        return items;
+      }
+      const totalPages = Number(pagination["total-pages"]);
+      if (!Number.isFinite(totalPages)) throw new Error("Invalid transaction pagination");
+      if (page + 1 >= totalPages) return items;
+      if (!added) throw new Error("Transaction pagination did not advance");
+    }
+    throw new Error("Transaction pagination exceeded safety limit");
   }
 
   async getAccountProfile() {

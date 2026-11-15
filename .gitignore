@@ -11,3 +11,6 @@ server/data/options-position-management/*.json
 server/data/options-position-management/daily_snapshots/*.json
 !server/data/options-position-management/*.example.json
 !server/data/options-position-management/daily_snapshots/.gitkeep
+
+server/data/options-position-management/*.sqlite*
+server/data/options-position-management/accounts/

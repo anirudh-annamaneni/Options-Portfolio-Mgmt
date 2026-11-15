@@ -1592,7 +1592,7 @@ export default function App() {
       .map((row) => {
         const bprShare = totalBpr > 0 && row.positionBpr !== null ? row.positionBpr / totalBpr : null;
         const bprPctNetLiq = netLiq > 0 && row.positionBpr !== null ? row.positionBpr / netLiq : null;
-        const bprLimitPctNetLiq = row.riskDefined ? 0.10 : 0.05;
+        const bprLimitPctNetLiq = row.riskDefined ? (data?.riskPolicy?.definedPositionCap ?? 0.10) : (data?.riskPolicy?.undefinedPositionCap ?? 0.05);
         const thetaShare = totalTheta > 0 ? row.thetaExposure / totalTheta : null;
         const deltaAbsShare = totalAbsDelta > 0 ? row.deltaExposureAbs / totalAbsDelta : null;
         return {
@@ -2695,7 +2695,7 @@ export default function App() {
           <p className="metric-helper">
             {isFailedFetch || bprPct === null || bprCapPct === null
               ? "N/A"
-              : `${fmtPct(bprPct)} of ${fmtPct(bprCapPct)} vol-adjusted cap`}
+              : `${fmtPct(bprPct)} of ${fmtPct(bprCapPct)} configured cap`}
           </p>
           <div className={`bar ${isFailedFetch || bprPct === null || bprCapPct === null ? "bar-na" : ""}`}>
             <span style={{ width: `${barPct(bprPct, bprCapPct)}%` }} />
@@ -3333,6 +3333,14 @@ export default function App() {
                       <div>
                         <p className="eyebrow">Daily Action Items</p>
                         <h3>Mechanical Position Decisions</h3>
+                        {data?.tradeLedger && (
+                          <details className="muted">
+                            <summary>Broker ledger: {data.tradeLedger.status} {data.tradeLedger.updatedAt ? 'as of ' + new Date(data.tradeLedger.updatedAt).toLocaleString() : ''}</summary>
+                            <p>Realized P/L uses matched broker fills after fees. Cash transfers are excluded. Unreconciled history is provisional.</p>
+                            {Object.entries(data.tradeLedger.monthlyRealizedPnlAfterFees || {}).map(([month, pnl]) => <p key={month}>{month}: {fmtUsd(pnl)} realized</p>)}
+                            {(data.tradeLedger.issues || []).slice(0, 10).map((issue, i) => <p key={i}>{issue.symbol || 'Account'}: {issue.reason}</p>)}
+                          </details>
+                        )}
                         <p className="metric-helper daily-action-objective">
                           {dailyActionData?.objective || "For today, here are the positions that need action, why they need action, and what mechanical rule triggered the recommendation."}
                         </p>

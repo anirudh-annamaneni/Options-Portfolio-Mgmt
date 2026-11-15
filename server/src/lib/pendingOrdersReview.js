@@ -1,7 +1,8 @@
+import { RISK_POLICY } from "./riskPolicy.js";
 import crypto from "node:crypto";
 
-const BPR_RED_PCT = 0.6;
-const BPR_YELLOW_PCT = 0.55;
+const BPR_RED_PCT = RISK_POLICY.bprCap;
+const BPR_YELLOW_PCT = RISK_POLICY.bprWatch;
 const DELTA_HARD_LIMIT = 20;
 const DELTA_SOFT_LIMIT = 15;
 const THETA_HARD_LIMIT = 100;
@@ -568,8 +569,8 @@ function evaluateImpactViolations(simulated) {
   const hard = [];
   const soft = [];
   const m = simulated.metrics;
-  if (m.bpr_used_pct > BPR_RED_PCT) hard.push("BPR over 60%");
-  else if (m.bpr_used_pct >= BPR_YELLOW_PCT) soft.push("BPR in 55%-60% zone");
+  if (m.bpr_used_pct > BPR_RED_PCT) hard.push(`BPR over ${BPR_RED_PCT * 100}%`);
+  else if (m.bpr_used_pct >= BPR_YELLOW_PCT) soft.push(`BPR between ${BPR_YELLOW_PCT * 100}% and ${BPR_RED_PCT * 100}%`);
   if (Math.abs(m.net_delta) > DELTA_HARD_LIMIT) hard.push("Delta outside ±20");
   else if (Math.abs(m.net_delta) >= DELTA_SOFT_LIMIT) soft.push("Delta in ±15 to ±20 zone");
   if (m.net_theta > THETA_HARD_LIMIT) hard.push("Theta over $100/day");

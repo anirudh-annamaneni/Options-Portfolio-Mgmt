@@ -1,3 +1,5 @@
+import { RISK_POLICY } from "./lib/riskPolicy.js";
+import { TradeLedger, enrichReportFromLedger } from "./lib/tradeLedger.js";
 import express from "express";
 import cors from "cors";
 import fs from "node:fs";
@@ -42,7 +44,10 @@ const sseClientsByMode = {
 const liveQuoteStream = new LiveQuoteStream({ logger: console });
 const MONITOR_WATCHLIST_NAME = process.env.MONITOR_WATCHLIST_NAME || "Calm Risk Monitor";
 const pendingOrdersService = new PendingOrdersReviewService();
-const positionLifecycleStore = new PositionLifecycleStore({
+const tradeLedger = new TradeLedger(path.resolve(__dirname, "../data/options-position-management/trade_ledger.sqlite"));
+const ledgerSyncTimes = new Map();
+const ledgerSyncFailures = new Set();
+let positionLifecycleStore = new PositionLifecycleStore({
   rootDir: path.resolve(__dirname, "../data/options-position-management"),
 });
 let lastPendingHash = "";
@@ -2119,7 +2124,7 @@ function normalizeBalances(rawBalances = {}, selectedAccountNumber = "") {
     "derivative-buying-power": firstFiniteNum(rawBalances["derivative-buying-power"], rawBalances.derivative_buying_power),
     "used-derivative-buying-power": firstFiniteNum(rawBalances["used-derivative-buying-power"], rawBalances.used_derivative_buying_power),
     "pending-cash": firstFiniteNum(rawBalances["pending-cash"], rawBalances.pending_cash),
-    "pending-cash-effect": firstFiniteNum(rawBalances["pending-cash-effect"], rawBalances.pending_cash_effect),
+    "pending-cash-effect": String(rawBalances["pending-cash-effect"] || rawBalances.pending_cash_effect || "None"),
   };
 
   // Preserve original keys for downstream compatibility while injecting parsed numeric sources.
@@ -2590,10 +2595,33 @@ function buildIdleModeReport(baseReport = null, reason = "") {
 
 function attachDailyActionItemsToReport(report, { persist = false, source = "live", now = new Date() } = {}) {
   if (!report || typeof report !== "object") return report;
+  const accountNumber = report?.account?.selected_account_number || report?.account?.account_number || report?.account_number;
+  report.riskPolicy = RISK_POLICY;
+  if (accountNumber && source !== "demo" && report.mode !== "demo" && report.meta?.mode !== "demo") {
+    const accountKey = crypto.createHash("sha256").update(accountNumber).digest("hex").slice(0,24);
+    positionLifecycleStore = new PositionLifecycleStore({ rootDir: path.resolve(__dirname, "../data/options-position-management/accounts", accountKey) });
+  }
+  if (accountNumber && source !== "demo" && report.mode !== "demo" && report.meta?.mode !== "demo") {
+    const ledger = tradeLedger.read(accountNumber);
+    const fresh = ledger && !ledgerSyncFailures.has(accountNumber) && Date.now() - Date.parse(ledger.updatedAt) < 90_000;
+    enrichReportFromLedger(report, fresh ? ledger : null);
+  }
   const lifecycleState = positionLifecycleStore.readState();
   const managementState = positionLifecycleStore.readManagementState();
   const dailyActionItems = buildDailyActionItems(report, { now, lifecycleState, managementState });
   report.dailyActionItems = dailyActionItems;
+  // The checklist and expanded position view expose the same final policy decision.
+  const decisions = new Map(dailyActionItems.items.map(item => [item.positionKey, item]));
+  for (const ticker of report.tickers || []) for (const row of ticker.positions || []) {
+    const decision = decisions.get(row.position_key || row.position_id || row.strategy_group_id);
+    if (!decision) continue;
+    row.policy_decision = decision;
+    row.source_management_state = row.source_management_state || row.management_state;
+    row.management_state = decision.status === "GREY" ? "NO_DATA" : decision.status === "RED" ? "RED_ADJUST" : decision.status === "YELLOW" ? "AMBER_MONITOR" : "GREEN_ON_PLAN";
+    row.management_tier = decision.status;
+    row.status_reason = decision.reason;
+    row.next_action = decision.recommendedAction;
+  }
   report.position_management = {
     version: "1.0.0",
     objective: dailyActionItems.objective,
@@ -2620,7 +2648,7 @@ function attachDailyActionItemsToReport(report, { persist = false, source = "liv
       return report;
     }
     try {
-      report.dailyActionItems.persistence = positionLifecycleStore.record(report, dailyActionItems, { now, source });
+      report.dailyActionItems.persistence = positionLifecycleStore.record(report, dailyActionItems, { now, source, ledger: accountNumber && !ledgerSyncFailures.has(accountNumber) ? tradeLedger.read(accountNumber) : null });
     } catch (error) {
       report.dailyActionItems.persistence = {
         ok: false,
@@ -3175,6 +3203,11 @@ app.get("/api/report", async (req, res) => {
   }
 });
 
+
+app.get("/api/position-management/ledger", (req, res) => {
+  const account = lastGoodLiveReport?.account?.selected_account_number;
+  res.json(account ? tradeLedger.read(account) || { status: "UNAVAILABLE" } : { status: "UNAVAILABLE" });
+});
 
 app.get("/api/position-management/history", (_req, res) => {
   res.json({
@@ -4639,6 +4672,21 @@ async function computeLiveReport() {
     ),
     safeFetch("market_time_holidays", "/market-time/equities/holidays", () => client.getEquityHolidays(), []),
   ]);
+  // A failed history fetch never replaces the last committed ledger or confirms entry.
+  if (!missingSections.includes("positions") && Date.now() - (ledgerSyncTimes.get(resolvedAccount) || 0) > 60_000) {
+    try {
+      const history = await client.getTradeHistory(resolvedAccount);
+      tradeLedger.ingest(resolvedAccount, history, positions, now);
+      ledgerSyncTimes.set(resolvedAccount, Date.now());
+      ledgerSyncFailures.delete(resolvedAccount);
+    } catch (error) {
+      sectionErrors.trade_history = String(error.message || error);
+      ledgerSyncFailures.add(resolvedAccount);
+    }
+  }
+  if (!missingSections.includes("positions") && !ledgerSyncFailures.has(resolvedAccount) && tradeLedger.read(resolvedAccount)) {
+    tradeLedger.ingest(resolvedAccount, [], positions, now);
+  }
   const sessionCalendar = buildSessionCalendar(equitySessions, equityHolidays, now);
   const balances = normalizeBalances(balancesRaw || {}, resolvedAccount);
   const balancesAccountNumber = extractAccountNumber(balances);
@@ -4678,7 +4726,7 @@ async function computeLiveReport() {
         derivativeBP: firstFiniteNum(balances["derivative-buying-power"]),
         usedDerivativeBP: firstFiniteNum(balances["used-derivative-buying-power"]),
         pendingCash: firstFiniteNum(balances["pending-cash"]),
-        pendingCashEffect: firstFiniteNum(balances["pending-cash-effect"]),
+        pendingCashEffect: balances["pending-cash-effect"],
       },
       openPositionsCount: 0,
       tradingStatusSummary: {
@@ -4981,7 +5029,7 @@ async function computeLiveReport() {
       derivativeBP: firstFiniteNum(balances["derivative-buying-power"]),
       usedDerivativeBP: firstFiniteNum(balances["used-derivative-buying-power"]),
       pendingCash: firstFiniteNum(balances["pending-cash"]),
-      pendingCashEffect: firstFiniteNum(balances["pending-cash-effect"]),
+      pendingCashEffect: balances["pending-cash-effect"],
     },
     openPositionsCount: (enrichedPositions || []).length,
     tradingStatusSummary: {

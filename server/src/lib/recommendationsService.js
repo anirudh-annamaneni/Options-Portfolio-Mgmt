@@ -1,3 +1,4 @@
+import { RISK_POLICY } from "./riskPolicy.js";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -710,7 +711,7 @@ function buildCandidate({
   const strategyType = strategyTypeFromStrategy(strategy);
   const netLiq = safeNum(portfolio?.netLiq, 0);
   const bprUsedPct = safeNum(portfolio?.bprUsedPct, 0);
-  const bprCap = safeNum(portfolio?.bprCapPct, 0.6);
+  const bprCap = safeNum(portfolio?.bprCapPct, RISK_POLICY.bprCap);
   const netDelta = safeNum(portfolio?.netDelta, 0);
   const portfolioStatus = String(portfolio?.status || "UNKNOWN").toUpperCase();
   const riskAcceleration = safeNum(portfolio?.riskAcceleration, 1);
@@ -721,8 +722,8 @@ function buildCandidate({
 
   const bpEstimate = Math.max(0, netLiq * tpl.bp_pct);
   const projectedBprPct = netLiq > 0 ? bprUsedPct + (bpEstimate / netLiq) : 0;
-  const hardBprBreach = projectedBprPct > 0.60;
-  const bprWarn = projectedBprPct > 0.50;
+  const hardBprBreach = projectedBprPct > RISK_POLICY.bprCap;
+  const bprWarn = projectedBprPct > RISK_POLICY.bprWatch;
   const maxLoss = bpEstimate * tpl.max_loss_mult;
   const thetaEstimate = netLiq * tpl.theta_pct;
   const deltaExposure = strategy === "hedge_put_debit_spread" ? -Math.abs(netDelta) * 0.35 : tpl.delta_target * 100;
@@ -812,7 +813,7 @@ function buildCandidate({
     ? 100 * ((0.45 * lSpr) + (0.30 * safeNum(lVol, 0)) + (0.25 * safeNum(lOi, 0)))
     : 100 * ((0.65 * liquidityScoreProxy) + (0.35 * lSpr));
 
-  const qBp = 1 - lin01(projectedBprPct, 0.50, 0.60);
+  const qBp = 1 - lin01(projectedBprPct, RISK_POLICY.bprWatch, RISK_POLICY.bprCap);
   const qDelta =
     Number.isFinite(deltaEnvelopeUtilization)
       ? 1 - lin01(deltaEnvelopeUtilization, 0.60, 0.75)
