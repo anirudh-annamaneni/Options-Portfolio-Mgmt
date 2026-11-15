@@ -28,3 +28,29 @@ const later = addMag7DecisionScenarios({},new Date('2027-02-15T15:00:00Z'));
 assert.equal(later.tickers[0].positions[0].dte,42);
 assert.notEqual(later.tickers[0].positions[0].expiration_date,report.tickers[0].positions[0].expiration_date);
 console.log('Mag7 demo decisions: all passed');
+
+// Simulated preview results travel through the real checklist without broker calls.
+assert.equal(find('AMZN').demoClosingPreview.status,'VALIDATED');
+assert.equal(find('AMZN').demoClosingPreview.simulated,true);
+assert.equal(find('AMZN').demoClosingPreview.orderSubmitted,false);
+assert.equal(find('AMZN').demoClosingPreview.midpointCloseCost,650);
+assert.equal(find('AMZN').demoClosingPreview.buyingPowerChange,2700);
+assert.equal(find('MSFT').demoClosingPreview.warnings.length,1);
+assert.equal(find('GOOGL').demoClosingPreview.status,'UNAVAILABLE');
+assert.equal(find('TSLA','call_credit_spread').demoClosingPreview.status,'UNAVAILABLE');
+assert.equal(find('META').reviewState,'PENDING_BROKER');
+assert.equal(find('META').demoClosingPreview.buyingPowerChange,0);
+assert.ok(Date.parse(find('AMZN').demoClosingPreview.expiresAt)>now.getTime());
+// Demo controls and fixtures must never override a live report.
+const live={...report,mode:'live'};
+const liveItems=buildDailyActionItems(live,{now}).items;
+assert.notEqual(liveItems.find(item=>item.symbol==='META').reviewState,'PENDING_BROKER');
+assert.ok(liveItems.every(item=>item.demoClosingPreview===null));
+
+// Demo efficiency ratings use the production scorer and exercise every color.
+const {capitalEfficiencyView}=await import('../../client/src/lib/capitalEfficiencyView.js');
+const colors=new Set(capitalEfficiencyView(report.capitalEfficiency.positions).rows.map(row=>row.color));
+assert.ok(colors.has('green'));
+assert.ok(colors.has('yellow'));
+assert.ok(colors.has('red'));
+assert.ok(colors.has('grey'));

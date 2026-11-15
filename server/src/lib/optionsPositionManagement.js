@@ -494,6 +494,7 @@ function normalizeManagedPosition(position = {}, ticker = {}, report = {}, index
     pendingBrokerConfirmation: Boolean(context.managementState?.position_controls?.[positionKey]?.pending_confirmation_at),
     greeksUpdatedAt: position.greeks_updated_at || null,
     managementHistory: lifecycleRecord?.management_history || [],
+    demoClosingPreview: report.mode === "demo" ? position.demo_closing_preview || null : null,
     sourceSignals: [],
   };
 }
@@ -811,7 +812,7 @@ function makeDecision(model, partial) {
 
 function evaluateDailyChecklist(model, context) {
   const decision = evaluateStrategyPolicy(model, context, { pushSignal, makeDecision, hasCriticalDataUnavailable, staleReasons, round, OPTION_MANAGEMENT_VERDICTS, POSITION_LIFECYCLE_STATUS, ENTRY_DATA_SOURCE });
-  return { ...decision, reviewState: model.pendingBrokerConfirmation ? "PENDING_BROKER" : decision.snoozedUntil && Date.parse(decision.snoozedUntil) > new Date(context.now).getTime() ? "SNOOZED" : decision.acknowledged ? "REVIEWED" : decision.requiresAction ? "NEEDS_REVIEW" : "MONITORING", managementHistory: model.managementHistory || [], decisionSummary: buildPositionDecisionSummary(decision, model, context.now, BROKER_QUOTE_STALE_MS) };
+  return { ...decision, demoClosingPreview: model.demoClosingPreview, reviewState: model.pendingBrokerConfirmation ? "PENDING_BROKER" : decision.snoozedUntil && Date.parse(decision.snoozedUntil) > new Date(context.now).getTime() ? "SNOOZED" : decision.acknowledged ? "REVIEWED" : decision.requiresAction ? "NEEDS_REVIEW" : "MONITORING", managementHistory: model.managementHistory || [], decisionSummary: buildPositionDecisionSummary(decision, model, context.now, BROKER_QUOTE_STALE_MS) };
 }
 
 function extractModels(report = {}, context = {}) {
@@ -900,7 +901,7 @@ export function buildDailyActionItems(report = {}, { now = new Date(), timezone 
     now: nowDate,
     timezone,
     lifecycleState: lifecycleState || { open_trades: {} },
-    managementState: managementState || { position_controls: {} },
+    managementState: report.mode === "demo" ? report.demo_management_state || { position_controls: {} } : managementState || { position_controls: {} },
     capitalEfficiencyByKey: buildCapitalEfficiencyMap(report),
   };
   const models = [...new Map(extractModels(report, context).map(model => [model.positionKey, model])).values()];

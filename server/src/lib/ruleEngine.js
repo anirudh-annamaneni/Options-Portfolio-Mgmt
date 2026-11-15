@@ -873,7 +873,7 @@ function computeCloseWinnerSignals({
   };
 }
 
-function computeCapitalEfficiency({ mapped, totalBpr, netLiq }) {
+export function computeCapitalEfficiency({ mapped, totalBpr, netLiq }) {
   const groups = new Map();
   for (const row of mapped || []) {
     if (!capitalEfficiencySupportsStrategy(row?.strategy)) continue;

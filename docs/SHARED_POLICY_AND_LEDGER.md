@@ -75,3 +75,19 @@ Live cards require valid bid/ask prices for all option legs. Bid, ask, delta, ga
 `POST /api/position-management/preview` accepts a current positionKey and rebuilds the closing package server-side. It checks broker account selection, current quantities, fresh REST bid/ask prices, and order plus margin dry-runs. The response exposes estimated midpoint/conservative close cost, available fee estimates, broker BP change, and a 30-second expiry. No order is submitted. P/L after all fees remains unavailable until both opening fees and closing fees can be attributed reliably. Preview failures are shown inline; demo mode disables live preview calls.
 
 Daily review filters replace the discipline score. Reviewed/snoozed actions persist using the lifecycle store. Recording a completed close from the card now uses CLOSE_REPORTED, which leaves the trade pending broker confirmation rather than removing it immediately. Broker reconciliation and the existing missing-position confirmation process resolve closure. Manual CLOSED remains a separate explicit API override for existing integrations.
+
+### Simulated preview and pending-close states
+
+Demo cards provide **Simulate closing preview** with fictional midpoint costs, conservative costs, closing fees, and BP changes. AMZN demonstrates a successful preview; MSFT includes a liquidity warning; GOOGL and the TSLA spread demonstrate unavailable-data failures. Results are explicitly marked simulated, expire after 30 seconds, and never invoke broker endpoints.
+
+META starts in **Pending broker confirmation**. Under More, **Simulate completed close** can put another demo card into that display state for the current browser session. Live action/history APIs and persistence are bypassed. Live reports ignore all demo fixtures and controls.
+
+## Compact capital efficiency
+
+Capital Efficiency now shows capital tracked, estimated daily option decay, and the number of strategies needing an efficiency review. The compact list shows strategy, capital, daily decay, and the existing server rating. One review-only filter replaces the previous checkboxes, heatmap, sort controls, score buckets, and duplicated concentration summaries. Expand a row for its explanation and daily decay per $1,000.
+
+Covered strategies use stock capitalAtWork; other option strategies use BPR. Totals include only rows with known theta and a positive capital denominator, with the coverage count shown explicitly. Missing values are not coerced to zero. Missing ratings remain Not rated. If all efficiency rows are unavailable, the module presents a single refresh state rather than six N/A metrics. Demo mode supplies fictional capital/theta values without fabricating risk-adjusted scores.
+
+### Efficiency colors
+
+Rows display ticker, strategy/strikes, and a labeled color badge. Existing server tiers map to green (Elite/Efficient), yellow (Neutral/Monitor), red (Review/Dead capital/High risk low reward), or grey (unrated or missing capital/theta). Efficiency colors remain separate from management urgency. Demo rows now run through the production capital-efficiency scorer using fictional inputs, replacing the previous unrated fixtures; tests cover every color.

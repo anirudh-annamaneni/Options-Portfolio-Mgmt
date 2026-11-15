@@ -1,3 +1,4 @@
+import { capitalEfficiencyView } from "./lib/capitalEfficiencyView.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:8787";
@@ -860,10 +861,9 @@ export default function App() {
   const [harvestActionBusy, setHarvestActionBusy] = useState({});
   const [positionActionBusy, setPositionActionBusy] = useState({});
   const [closingPreviews, setClosingPreviews] = useState({});
+  const [demoReportedCloses, setDemoReportedCloses] = useState({});
   const [reviewFilter, setReviewFilter] = useState("all");
   const [capitalEfficiencySort, setCapitalEfficiencySort] = useState("best");
-  const [hideNeutralEfficiency, setHideNeutralEfficiency] = useState(false);
-  const [hideReviewEfficiency, setHideReviewEfficiency] = useState(false);
   const [openPositionFilter, setOpenPositionFilter] = useState("all");
   const [expandedOpenPositionRows, setExpandedOpenPositionRows] = useState({});
   const [capitalEfficiencyFilter, setCapitalEfficiencyFilter] = useState("all");
@@ -1004,6 +1004,12 @@ export default function App() {
 
   const requestClosingPreview = async (item) => {
     const key = item.positionKey;
+    if (demoMode) {
+      const fixture = item.demoClosingPreview || {status:'UNAVAILABLE',simulated:true,error:'Demo preview unavailable'};
+      const now = new Date();
+      setClosingPreviews(prev => ({...prev,['demo:' + key]:{...fixture,createdAt:now.toISOString(),expiresAt:new Date(now.getTime()+30000).toISOString()}}));
+      return;
+    }
     setClosingPreviews(prev => ({...prev,[key]:{status:"LOADING"}}));
     try {
       const response = await fetch(API_BASE + '/api/position-management/preview', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({positionKey:key})});
@@ -1016,6 +1022,10 @@ export default function App() {
   const runPositionManagementAction = useCallback(async (item, actionType) => {
     const positionKey = item?.positionKey;
     if (!positionKey) return;
+    if (demoMode && actionType === "CLOSED") {
+      setDemoReportedCloses(prev => ({...prev,[positionKey]:true}));
+      return;
+    }
     if (actionType === "CLOSED") {
       const ok = window.confirm(`Confirm you already closed ${item?.symbol || "this position"} at your broker. Record that completed close in app history? No order will be submitted.`);
       if (!ok) return;
@@ -1054,7 +1064,7 @@ export default function App() {
         return next;
       });
     }
-  }, [loadReport]);
+  }, [loadReport, demoMode]);
 
   const loadMarketTape = useCallback(async () => {
     try {
@@ -1794,6 +1804,7 @@ export default function App() {
       const closeWinnerStatus = String(closeWinnerSignal?.status || "NONE").toUpperCase();
       return {
         ...row,
+        positionDescription: row.positionDescription || positionCards.find(card => card.position?.position_key === positionKey || card.positionKey === positionKey)?.position?.strategy_strike_label || "",
         duplicateIndex: nextIndex,
         duplicateTotal: total,
         displaySymbol: total > 1 ? `${symbol} (#${nextIndex})` : symbol,
@@ -1805,166 +1816,9 @@ export default function App() {
       return decorated.filter((row) => closeWinnerRank(row.closeWinnerStatus) >= closeWinnerRank("SUGGEST_CLOSE"));
     }
     return decorated;
-  }, [capitalEfficiencyData?.positions, capitalEfficiencySort, capitalEfficiencyFilter, closeWinnerByPositionKey]);
-  const capitalEfficiencyBuckets = useMemo(() => {
-    const efficient = [];
-    const neutral = [];
-    const monitor = [];
-    const review = [];
-    const deadCapital = [];
-    const highRiskLowReward = [];
-    capitalEfficiencyAllRows.forEach((row) => {
-      const tier = capitalEfficiencyNormalizeTier(row?.efficiencyTier, row?.grade);
-      if (tier === "ELITE" || tier === "EFFICIENT") efficient.push(row);
-      else if (tier === "DEAD_CAPITAL") deadCapital.push(row);
-      else if (tier === "HIGH_RISK_LOW_REWARD") highRiskLowReward.push(row);
-      else if (tier === "MONITOR") monitor.push(row);
-      else if (tier === "REVIEW") review.push(row);
-      else neutral.push(row);
-    });
-    return { efficient, neutral, monitor, review, deadCapital, highRiskLowReward };
-  }, [capitalEfficiencyAllRows]);
-  const capitalBucketSummary = useMemo(() => {
-    const summarize = (rows = []) => ({
-      count: rows.length,
-      bpr: rows.reduce((sum, row) => sum + (toFinite(row?.bpr) ?? 0), 0),
-    });
-    return {
-      efficient: summarize(capitalEfficiencyBuckets.efficient),
-      neutral: summarize(capitalEfficiencyBuckets.neutral),
-      monitor: summarize(capitalEfficiencyBuckets.monitor),
-      review: summarize(capitalEfficiencyBuckets.review),
-      deadCapital: summarize(capitalEfficiencyBuckets.deadCapital),
-      highRiskLowReward: summarize(capitalEfficiencyBuckets.highRiskLowReward),
-    };
-  }, [capitalEfficiencyBuckets]);
-  const capitalBucketMetaLabel = useCallback(
-    (bucket) => `${bucket.count} position${bucket.count === 1 ? "" : "s"} · ${fmtUsd(bucket.bpr)} BPR`,
-    []
-  );
-  const renderCapitalEfficiencyRow = useCallback((row) => {
-    const score = toFinite(row?.efficiencyScore) ?? toFinite(row?.riskAdjThetaScore);
-    const tier = capitalEfficiencyNormalizeTier(row?.efficiencyTier, row?.grade);
-    const heatMeta = capitalEfficiencyHeatMeta(score);
-    const heatOpacity = capitalEfficiencyHeatOpacity(score);
-    const touchValue = toFinite(row?.touchPct);
-    const gammaDanger = toFinite(row?.riskBreakdown?.gammaDanger);
-    const dteValue = toFinite(row?.dte);
-    const showGradeBadge = true;
-    const closeWinnerStatus = String(row?.closeWinnerStatus || "NONE").toUpperCase();
-    const closeWinnerLabel = closeWinnerBadgeCopy(closeWinnerStatus);
-    const showTakeProfit = closeWinnerRank(closeWinnerStatus) >= closeWinnerRank("SUGGEST_CLOSE");
-    const thetaPctRaw = toFinite(row?.thetaROBP_pct);
-    const thetaDisplayCap = toFinite(capitalEfficiencySummary?.thetaROBPDisplayCapPct) ?? 1;
-    const thetaPctDisplay = thetaPctRaw === null ? null : Math.min(thetaPctRaw, thetaDisplayCap);
-    const thetaPctLabel = thetaPctDisplay === null ? "—" : `${thetaPctRaw !== null && thetaPctRaw > thetaDisplayCap ? "~" : ""}${thetaPctDisplay.toFixed(2)}%/day`;
-    const thetaTooltip = row?.inScope
-      ? `Theta ${fmtSigned(row?.thetaPerDay, 2)}/day on ${fmtUsd(row?.bpr)} BPR`
-      : `Excluded: BPR below $${toFinite(capitalEfficiencySummary?.minBprForRatio) ?? 50}`;
-    return (
-      <details
-        key={`cap-eff-${row.position_key}`}
-        className={`capital-efficiency-row tone-${capitalEfficiencyGradeTone(tier)} heat-${heatMeta.bucket}`}
-        style={{ "--heat-opacity": heatOpacity }}
-      >
-        <summary>
-          <div className="capital-efficiency-row-main">
-            <strong>{row.displaySymbol || row.symbol}</strong>
-            <span className="metric-helper">
-              {[
-                row.strategyLabel || formatStrategyLabel(row.strategyType),
-                row.thesisLabel || null,
-                dteValue === null ? "DTE N/A" : `${Math.round(dteValue)} DTE`,
-              ].filter(Boolean).join(" • ")}
-            </span>
-          </div>
-          <div className="capital-efficiency-row-metrics">
-            <span title={thetaTooltip}>Theta/day {fmtSigned(row?.thetaPerDay, 1)}</span>
-            <span>BPR {toFinite(row?.bpr) !== null && toFinite(row?.bpr) >= 50 ? fmtUsd(row?.bpr) : "—"}</span>
-            <span title={thetaTooltip}>Theta/BPR {thetaPctLabel}</span>
-            <span>Score {score === null ? "N/A" : Math.round(score)}</span>
-            {showTakeProfit ? (
-              <span className={`snapshot-close-winner-chip ${closeWinnerStatus.toLowerCase()}`}>TAKE PROFIT</span>
-            ) : null}
-            {showGradeBadge ? (
-              <span className={`capital-efficiency-grade ${capitalEfficiencyGradeTone(tier)}`}>{capitalEfficiencyGradeLabel(tier)}</span>
-            ) : null}
-          </div>
-        </summary>
-        <div className="capital-efficiency-row-body">
-          <div className="capital-efficiency-chip-row">
-            {touchValue !== null && touchValue >= 40 ? <span className="idea-chip">Touch {touchValue.toFixed(1)}%</span> : null}
-            {gammaDanger !== null && gammaDanger >= 0.6 ? <span className="idea-chip">Gamma danger</span> : null}
-            {dteValue !== null && dteValue <= 10 ? <span className="idea-chip">DTE {Math.round(dteValue)}</span> : null}
-            {toFinite(row?.thetaPerDay) !== null && toFinite(row?.thetaPerDay) <= 0 ? <span className="idea-chip">No carry</span> : null}
-            {Boolean(row?.thetaROBP_scale_warning) ? <span className="idea-chip">⚠ Check scaling</span> : null}
-          </div>
-          <div className="capital-efficiency-driver-list">
-            {(Array.isArray(row?.explainDrivers) && row.explainDrivers.length ? row.explainDrivers.slice(0, 2) : [row?.explain]).filter(Boolean).map((line) => (
-              <p key={`${row.position_key}-${line}`} className="metric-helper">• {line}</p>
-            ))}
-            {row?.statusReason ? <p className="metric-helper">• Thesis: {row.statusReason}</p> : null}
-          </div>
-          <div className="capital-efficiency-mini-bars">
-            <div className="capital-efficiency-mini-bar">
-              <span className="metric-helper">Carry</span>
-              <div className="capital-efficiency-mini-track">
-                <span style={{ width: `${Math.max(0, Math.min(100, toFinite(row?.carryScore) ?? 0))}%` }} />
-              </div>
-            </div>
-            <div className="capital-efficiency-mini-bar">
-              <span className="metric-helper">Risk</span>
-              <div className="capital-efficiency-mini-track risk">
-                <span style={{ width: `${Math.max(0, Math.min(100, (toFinite(row?.riskPenalty) ?? 0) * 100))}%` }} />
-              </div>
-            </div>
-          </div>
-          <div className="capital-efficiency-detail-grid">
-            <span>Theta/day: {fmtSigned(row.thetaPerDay, 2)}</span>
-            <span>BPR: {toFinite(row?.bpr) !== null && toFinite(row?.bpr) >= 50 ? fmtUsd(row.bpr) : "—"}</span>
-            <span>Delta: {fmtSigned(row.positionDelta, 2)}</span>
-            <span>Gamma: {fmtSigned(row.positionGamma, 4)}</span>
-            <span>Touch: {touchValue === null ? "N/A" : `${touchValue.toFixed(1)}%`}</span>
-            <span>Risk penalty: {toFinite(row.riskPenaltyPct) === null ? "N/A" : `${toFinite(row.riskPenaltyPct).toFixed(1)}%`}</span>
-          </div>
-          <div className="capital-efficiency-detail-grid">
-            <span>Touch risk: {toFinite(row?.riskBreakdown?.touchRisk) === null ? "N/A" : `${(toFinite(row.riskBreakdown.touchRisk) * 100).toFixed(1)}%`}</span>
-            <span>DTE risk: {toFinite(row?.riskBreakdown?.dteRisk) === null ? "N/A" : `${(toFinite(row.riskBreakdown.dteRisk) * 100).toFixed(1)}%`}</span>
-            <span>Gamma risk: {toFinite(row?.riskBreakdown?.gammaRisk) === null ? "N/A" : `${(toFinite(row.riskBreakdown.gammaRisk) * 100).toFixed(1)}%`}</span>
-          </div>
-          {showTakeProfit ? (
-            <div className="capital-efficiency-profit-capture">
-              <p className="metric-helper"><strong>Profit capture</strong></p>
-              <p className="metric-helper">
-                {closeWinnerLabel || "Close Winner"} · Profit {toFinite(row?.closeWinnerSignal?.profit_pct) === null
-                  ? "N/A"
-                  : fmtPct(toFinite(row.closeWinnerSignal.profit_pct), { digits: 1 })} ·
-                {" "}
-                Theta remaining {toFinite(row?.closeWinnerSignal?.theta_roi) === null
-                  ? "N/A"
-                  : fmtPct(toFinite(row.closeWinnerSignal.theta_roi), { digits: 3 })}
-              </p>
-              <p className="metric-helper">
-                {Array.isArray(row?.closeWinnerSignal?.reasons) && row.closeWinnerSignal.reasons.length
-                  ? row.closeWinnerSignal.reasons.join(", ")
-                  : "Profit milestone reached with reduced remaining carry."}
-              </p>
-            </div>
-          ) : null}
-          {Array.isArray(row.nextSteps) && row.nextSteps.length ? (
-            <>
-              <p className="metric-helper capital-efficiency-next-steps-label">What can be done</p>
-              <ul className="risk-checklist-bullets capital-efficiency-next-steps">
-                {row.nextSteps.map((step) => (
-                  <li key={`${row.position_key}-${step}`}>{step}</li>
-                ))}
-              </ul>
-            </>
-          ) : null}
-        </div>
-      </details>
-    );
-  }, [capitalEfficiencySummary?.minBprForRatio, capitalEfficiencySummary?.thetaROBPDisplayCapPct]);
+  }, [capitalEfficiencyData?.positions, capitalEfficiencySort, capitalEfficiencyFilter, closeWinnerByPositionKey, positionCards]);
+  const simpleCapital = useMemo(() => capitalEfficiencyView(capitalEfficiencyAllRows), [capitalEfficiencyAllRows]);
+  const [showCapitalReviewOnly, setShowCapitalReviewOnly] = useState(false);
   const checklistBuckets = useMemo(() => {
     const severityRank = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3, INFO: 4 };
     const rows = [
@@ -3411,7 +3265,7 @@ export default function App() {
                         if (reviewFilter === 'unavailable' && dailyActionItem?.verdict !== 'DATA_UNAVAILABLE') return null;
                         if (reviewFilter === 'review' && (!dailyActionItem?.requiresAction || dailyActionItem?.acknowledged)) return null;
                         if (reviewFilter === 'monitor' && (dailyActionItem?.verdict === 'DATA_UNAVAILABLE' || (dailyActionItem?.requiresAction && !dailyActionItem?.acknowledged))) return null;
-                        const preview = closingPreviews[dailyActionItem?.positionKey];
+                        const preview = closingPreviews[(demoMode ? "demo:" : "") + dailyActionItem?.positionKey];
                         const decisionSummary = dailyActionItem?.decisionSummary;
                         const quoteTime = decisionSummary?.freshness?.quoteUpdatedAt;
                         const quoteMs = quoteTime ? Date.parse(quoteTime) : NaN;
@@ -3499,7 +3353,7 @@ export default function App() {
                               <div className="position-decision-meta">
                                 <span>{decisionSummary?.urgencyLabel || "Review data"}{decisionSummary?.nextSessionAt ? ' · ' + new Date(decisionSummary.nextSessionAt).toLocaleString() : ''}</span>
                                 <span>{freshnessLabel}</span>
-                                {dailyActionItem?.reviewState === "PENDING_BROKER" ? <span>Pending broker confirmation</span> : dailyActionItem?.acknowledged ? <span>Reviewed</span> : null}
+                                {(dailyActionItem?.reviewState === "PENDING_BROKER" || (demoMode && demoReportedCloses[dailyActionItem?.positionKey])) ? <span>Pending broker confirmation</span> : dailyActionItem?.acknowledged ? <span>Reviewed</span> : null}
                                 {dailyActionItem?.snoozedUntil ? <span>Reminder: {new Date(dailyActionItem.snoozedUntil).toLocaleString()}</span> : null}
                               </div>
                             </div>
@@ -3518,10 +3372,10 @@ export default function App() {
                                     <summary className="mini-button">{decisionSummary?.action?.toLowerCase().includes('clos') ? "View closing details" : "View action details"}</summary>
                                     <p>{decisionSummary?.action?.toLowerCase().includes('clos') ? "Review a closing order for the option legs below in your broker. Verify the net price and fees before submitting." : dailyActionItem.recommendedAction}</p>
                                     <p>No order is submitted from this view.</p>
-                                    <button type="button" className="mini-button" disabled={demoMode || preview?.status === 'LOADING'} onClick={() => requestClosingPreview(dailyActionItem)}>{preview?.status === 'LOADING' ? 'Checking broker…' : 'Validate closing preview'}</button>
+                                    <button type="button" className="mini-button" disabled={preview?.status === 'LOADING'} onClick={() => requestClosingPreview(dailyActionItem)}>{preview?.status === 'LOADING' ? 'Checking broker…' : demoMode ? 'Simulate closing preview' : 'Validate closing preview'}</button>
                                     {preview?.error ? <p role="alert">{preview.error}</p> : null}
                                     {preview?.status === 'VALIDATED' ? <div aria-live="polite">
-                                      <p>{Date.parse(preview.expiresAt) > Date.now() ? 'Broker validated' : 'Preview expired — validate again'} · {new Date(preview.createdAt).toLocaleTimeString()}</p>
+                                      <p>{Date.parse(preview.expiresAt) > Date.now() ? preview.simulated ? 'Simulated validation — demo only' : 'Broker validated' : 'Preview expired — validate again'} · {new Date(preview.createdAt).toLocaleTimeString()}</p>
                                       <p>Midpoint cost {fmtUsd(preview.midpointCloseCost)} · Conservative cost {fmtUsd(preview.conservativeCloseCost)}</p>
                                       <p>Estimated fees: {preview.estimatedFees == null ? 'Unavailable' : fmtUsd(preview.estimatedFees)} · P/L after all fees: {preview.estimatedPnlAfterFees == null ? 'Unavailable' : fmtUsd(preview.estimatedPnlAfterFees)}</p>
                                       <p>Broker BP change: {preview.buyingPowerChange == null ? 'Unavailable' : fmtUsd(preview.buyingPowerChange)}</p>
@@ -3533,8 +3387,8 @@ export default function App() {
                                   <details className="position-secondary-details">
                                     <summary className="mini-button">More</summary>
                                     <button type="button" className="mini-button" disabled={demoMode || Boolean(positionActionBusy[dailyActionItem.positionKey + ':IGNORED'])} onClick={() => runPositionManagementAction(dailyActionItem, 'IGNORED')}>Acknowledge</button>
-                                    <button type="button" className="mini-button" disabled={demoMode || Boolean(positionActionBusy[dailyActionItem.positionKey + ':CLOSED'])} onClick={() => runPositionManagementAction(dailyActionItem, 'CLOSED')}>Record completed close</button>
-                                    <p className="metric-helper">Records a completed broker trade in history; does not place an order.</p>
+                                    <button type="button" className="mini-button" disabled={Boolean(positionActionBusy[dailyActionItem.positionKey + ':CLOSED']) || (demoMode && (demoReportedCloses[dailyActionItem.positionKey] || dailyActionItem.reviewState === 'PENDING_BROKER'))} onClick={() => runPositionManagementAction(dailyActionItem, 'CLOSED')}>{demoMode ? 'Simulate completed close' : 'Record completed close'}</button>
+                                    <p className="metric-helper">Records a completed broker trade in history; does not place an order. Demo simulations stay in this session.</p>
                                   </details>
                                 </div> : null}
                                 {demoMode ? <p className="metric-helper">Demo · {p.demo_scenario || "Fictional position"}</p> : null}
@@ -3578,176 +3432,38 @@ export default function App() {
           {hasOpenPositions ? (
             <section className="panel capital-efficiency-panel" ref={capitalEfficiencySectionRef}>
               <div className="capital-efficiency-head">
-                <div>
-                  <h2>Capital Efficiency</h2>
-                  <p className="metric-helper">How effectively each position converts buying power into theta.</p>
-                  <p className="metric-helper capital-efficiency-inline-health">
-                    Avg DTE {toFinite(strategyHealth?.avgDte) === null ? "N/A" : Math.round(toFinite(strategyHealth.avgDte))}
-                    {" · "}
-                    Theta/BPR {toFinite(strategyHealth?.avgThetaBpr) === null ? "N/A" : `${(toFinite(strategyHealth.avgThetaBpr) * 100).toFixed(2)}%/day`}
-                    {" · "}
-                    Earnings≤7D {Math.round(toFinite(strategyHealth?.earningsRiskCount) ?? 0)}
-                    {" · "}
-                    Top BPR {concentrationSummary?.topByBpr?.symbol || "N/A"} {concentrationSummary?.topByBpr?.bprShare === undefined ? "" : fmtPct(concentrationSummary.topByBpr.bprShare, { digits: 1 })}
-                  </p>
-                </div>
-                <div className="capital-efficiency-controls">
-                  <span className="metric-helper capital-efficiency-topline">
-                    Top BPR: {concentrationSummary?.topByBpr?.symbol || "N/A"} {concentrationSummary?.topByBpr?.bprShare === undefined ? "" : fmtPct(concentrationSummary.topByBpr.bprShare, { digits: 1 })}
-                    {" · "}
-                    Top Theta: {concentrationSummary?.topByTheta?.symbol || "N/A"} {concentrationSummary?.topByTheta?.thetaShare === undefined ? "" : fmtPct(concentrationSummary.topByTheta.thetaShare, { digits: 1 })}
-                  </span>
-                  <label className="capital-efficiency-toggle">
-                    <input
-                      type="checkbox"
-                      checked={hideNeutralEfficiency}
-                      onChange={(event) => setHideNeutralEfficiency(event.target.checked)}
-                    />
-                    <span>Hide Neutral</span>
-                  </label>
-                  <label className="capital-efficiency-toggle">
-                    <input
-                      type="checkbox"
-                      checked={hideReviewEfficiency}
-                      onChange={(event) => setHideReviewEfficiency(event.target.checked)}
-                    />
-                    <span>Hide Review</span>
-                  </label>
-                  <label className="capital-efficiency-toggle">
-                    <input
-                      type="checkbox"
-                      checked={capitalEfficiencyFilter === "close_winners"}
-                      onChange={(event) => setCapitalEfficiencyFilter(event.target.checked ? "close_winners" : "all")}
-                    />
-                    <span>Close winners only</span>
-                  </label>
-                  <select
-                    className="ideas-select"
-                    value={capitalEfficiencySort}
-                    onChange={(event) => setCapitalEfficiencySort(event.target.value)}
-                    aria-label="Capital efficiency sorting"
-                  >
-                    <option value="best">Best efficiency</option>
-                    <option value="worst">Worst efficiency</option>
-                    <option value="waste">Largest BPR waste</option>
-                  </select>
-                  <div className="capital-efficiency-legend" aria-label="Efficiency heatmap legend">
-                    <span className="metric-helper">Efficiency heatmap</span>
-                    <span className="legend-dot risk" />
-                    <span className="legend-dot amber" />
-                    <span className="legend-dot neutral" />
-                    <span className="legend-dot good" />
-                    <span className="legend-dot strong" />
-                  </div>
-                </div>
+                <div><h2>Capital Efficiency</h2><p className="metric-helper">Compare daily option decay with the capital tied up in each strategy.</p></div>
               </div>
-              <div className="capital-efficiency-summary-grid">
-                <span>
-                  Portfolio Theta/BPR: {toFinite(capitalEfficiencySummary?.thetaROBP_display_pct) === null
-                    ? "N/A"
-                    : `${toFinite(capitalEfficiencySummary.thetaROBP_display_pct).toFixed(2)}%/day`}
-                  {capitalEfficiencySummary?.thetaROBP_scale_warning ? " ⚠" : ""}
-                </span>
-                <span>
-                  Weighted Score: {toFinite(capitalEfficiencySummary?.weightedRiskAdjScore) === null
-                    ? "N/A"
-                    : `${toFinite(capitalEfficiencySummary.weightedRiskAdjScore).toFixed(0)}/100`}
-                </span>
-                <span>% Efficient capital: {toFinite(capitalEfficiencySummary?.efficientCapitalPct) === null ? "N/A" : fmtPct(toFinite(capitalEfficiencySummary.efficientCapitalPct), { digits: 1 })}</span>
-                <span>Dead capital: {fmtUsd(capitalEfficiencySummary?.deadCapitalBpr)}</span>
-                <span>High risk / low reward: {fmtUsd(capitalEfficiencySummary?.highRiskLowRewardBpr)}</span>
-                <span>Total BPR: {fmtUsd(capitalEfficiencySummary?.totalBpr)}</span>
-              </div>
-
-              {!capitalEfficiencyAllRows.length ? (
-                <p className="muted">
-                  Capital efficiency data is currently unavailable for open positions. Try refresh; if this persists, restart the server to load the latest rules engine.
-                </p>
-              ) : null}
-
-              {capitalEfficiencyBuckets.efficient.length ? (
-                <details className="capital-efficiency-bucket" open>
-                  <summary>
-                    <h3>Efficient (Score 65+)</h3>
-                    <span className="metric-helper">{capitalBucketMetaLabel(capitalBucketSummary.efficient)}</span>
-                  </summary>
-                  <div className="capital-efficiency-list">
-                    {capitalEfficiencyBuckets.efficient.map((row) => renderCapitalEfficiencyRow(row))}
-                  </div>
-                </details>
-              ) : null}
-
-              {!hideNeutralEfficiency && capitalEfficiencyBuckets.neutral.length ? (
-                <details className="capital-efficiency-bucket" open>
-                  <summary>
-                    <h3>Neutral (Score 50-64 / N/A)</h3>
-                    <span className="metric-helper">{capitalBucketMetaLabel(capitalBucketSummary.neutral)}</span>
-                  </summary>
-                  <div className="capital-efficiency-list">
-                    {capitalEfficiencyBuckets.neutral.map((row) => renderCapitalEfficiencyRow(row))}
-                  </div>
-                </details>
-              ) : null}
-
-              {capitalEfficiencyBuckets.monitor.length ? (
-                <details className="capital-efficiency-bucket" open>
-                  <summary>
-                    <h3>Monitor (Score 35-49)</h3>
-                    <span className="metric-helper">{capitalBucketMetaLabel(capitalBucketSummary.monitor)}</span>
-                  </summary>
-                  <p className="metric-helper capital-efficiency-bucket-note">
-                    Carry is acceptable, but one or more risk vectors need monitoring.
-                  </p>
-                  <div className="capital-efficiency-list">
-                    {capitalEfficiencyBuckets.monitor.map((row) => renderCapitalEfficiencyRow(row))}
-                  </div>
-                </details>
-              ) : null}
-
-              {!hideReviewEfficiency && capitalEfficiencyBuckets.review.length ? (
-                <details className="capital-efficiency-bucket" open>
-                  <summary>
-                    <h3>Review (Score &lt; 35)</h3>
-                    <span className="metric-helper">{capitalBucketMetaLabel(capitalBucketSummary.review)}</span>
-                  </summary>
-                  <p className="metric-helper capital-efficiency-bucket-note">
-                    Not bad, but needs inspection. Usually risk penalty is high or carry is below median.
-                  </p>
-                  <div className="capital-efficiency-list">
-                    {capitalEfficiencyBuckets.review.map((row) => renderCapitalEfficiencyRow(row))}
-                  </div>
-                </details>
-              ) : null}
-
-              {capitalEfficiencyBuckets.deadCapital.length ? (
-                <details className="capital-efficiency-bucket">
-                  <summary>
-                    <h3>Dead capital (inefficient but safe)</h3>
-                    <span className="metric-helper">{capitalBucketMetaLabel(capitalBucketSummary.deadCapital)}</span>
-                  </summary>
-                  <p className="metric-helper capital-efficiency-bucket-note">
-                    Low carry, low risk, long DTE. Consider redeploying capital.
-                  </p>
-                  <div className="capital-efficiency-list">
-                    {capitalEfficiencyBuckets.deadCapital.map((row) => renderCapitalEfficiencyRow(row))}
-                  </div>
-                </details>
-              ) : null}
-
-              {capitalEfficiencyBuckets.highRiskLowReward.length ? (
-                <details className="capital-efficiency-bucket">
-                  <summary>
-                    <h3>High risk / low reward</h3>
-                    <span className="metric-helper">{capitalBucketMetaLabel(capitalBucketSummary.highRiskLowReward)}</span>
-                  </summary>
-                  <p className="metric-helper capital-efficiency-bucket-note">
-                    Low carry plus elevated risk. Action bias recommended.
-                  </p>
-                  <div className="capital-efficiency-list">
-                    {capitalEfficiencyBuckets.highRiskLowReward.map((row) => renderCapitalEfficiencyRow(row))}
-                  </div>
-                </details>
-              ) : null}
+              {!simpleCapital.rows.length ? (
+                <div className="capital-empty-state"><p>Efficiency data is not available yet.</p><p className="metric-helper">Refresh to load strategy-level capital and theta.</p><button type="button" className="mini-button" disabled={refreshing} onClick={() => loadReport({showRefreshing:true})}>{refreshing ? "Refreshing…" : "Refresh data"}</button></div>
+              ) : <>
+                <div className="capital-simple-summary">
+                  <div><span>Capital tracked</span><strong>{simpleCapital.pricedCount ? fmtUsd(simpleCapital.capital) : "Unavailable"}</strong></div>
+                  <div><span>Estimated decay / day</span><strong>{simpleCapital.pricedCount ? fmtUsd(simpleCapital.theta) : "Unavailable"}</strong></div>
+                  <div><span>Review efficiency</span><strong>{simpleCapital.reviewCount} strategies</strong></div>
+                </div>
+                <div className="capital-simple-toolbar">
+                  <span className="metric-helper">{simpleCapital.pricedCount} of {simpleCapital.rows.length} strategies have capital and theta data{simpleCapital.unratedCount ? ' · ' + simpleCapital.unratedCount + ' not rated' : ''}</span>
+                  <label className="capital-efficiency-toggle"><input type="checkbox" checked={showCapitalReviewOnly} onChange={event => setShowCapitalReviewOnly(event.target.checked)} />Needs review only</label>
+                </div>
+                <div className="capital-simple-list">
+                  {simpleCapital.rows.filter(row=>!showCapitalReviewOnly || row.needsReview).map(row=><details className={`capital-simple-row efficiency-status-${row.color}`} key={row.position_key}>
+                    <summary>
+                      <div><strong>{row.symbol}</strong><span className="metric-helper">{row.strategyLabel || formatStrategyLabel(row.strategyType)}{row.positionDescription ? " · " + row.positionDescription : ""}</span></div>
+                      <div><span className="metric-helper">{row.covered ? "Stock capital" : "Buying power"}</span><strong>{row.capital == null ? "Unavailable" : fmtUsd(row.capital)}</strong></div>
+                      <div><span className="metric-helper">Decay / day</span><strong>{row.theta == null ? "Unavailable" : fmtUsd(row.theta)}</strong></div>
+                      <span className={`capital-status-chip efficiency-${row.color}`}><span aria-hidden="true">● </span>{row.label}</span>
+                    </summary>
+                    <div className="capital-simple-explanation">
+                      <p>{row.explain || "An efficiency rating is unavailable. Capital and daily decay are shown where known."}</p>
+                      <p>Estimated daily decay per $1,000: {row.ratio == null ? "Unavailable" : fmtUsd(row.ratio*1000)}. {row.covered ? "Uses covered stock market value." : "Uses strategy buying power."}</p>
+                      <p className="metric-helper">Efficiency describes capital usage. Follow Daily Action Items for trade management.</p>
+                    </div>
+                  </details>)}
+                  {showCapitalReviewOnly && !simpleCapital.reviewCount ? <p className="metric-helper">No rated strategies need an efficiency review.</p> : null}
+                </div>
+                <details className="position-secondary-details"><summary>How to read this</summary><p className="metric-helper">Green: efficient; yellow: neutral or monitor; red: needs efficiency review. Grey: insufficient data. Colors use the server’s capital efficiency rating, not the position management state. Daily decay is estimated theta, not guaranteed income. Capital tracked includes buying power for options and stock market value for covered strategies. Totals cover only rows with both figures available.</p></details>
+              </>}
             </section>
           ) : null}
 

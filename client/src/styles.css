@@ -4381,3 +4381,27 @@ body {
 .position-review-simple .position-secondary-details { padding: 8px 0; }
 .position-decision-metrics > div { padding: 9px 12px; gap: 3px; }
 .open-positions-action-summary button[aria-pressed="true"] { border-color: #8ec8eb; background: rgba(85,157,201,.18); }
+
+.capital-simple-summary { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; margin:16px 0; }
+.capital-simple-summary > div { display:grid; gap:6px; padding:12px; border:1px solid #244158; border-radius:10px; }
+.capital-simple-summary span { color:#a8bdd0; font-size:.85rem; }
+.capital-simple-summary strong { font-size:1.25rem; }
+.capital-simple-toolbar { display:flex; justify-content:space-between; flex-wrap:wrap; gap:12px; margin-bottom:12px; }
+.capital-simple-row { border-top:1px solid rgba(143,163,184,.16); }
+.capital-simple-row summary { display:grid; grid-template-columns:2fr 1fr 1fr 1fr; align-items:center; gap:12px; padding:14px 0; cursor:pointer; }
+.capital-simple-row summary > div { display:grid; gap:4px; }
+.capital-simple-explanation { color:#a8bdd0; font-size:.88rem; line-height:1.5; padding:0 0 10px; }
+.capital-rating-review { color:#f0c56b; }
+.capital-empty-state { padding:12px 0; }
+@media(max-width:640px) { .capital-simple-summary { grid-template-columns:1fr; } .capital-simple-row summary { grid-template-columns:1fr 1fr; } }
+
+.capital-simple-row.efficiency-status-green { border-left:3px solid #27c983; background:rgba(39,201,131,.04); }
+.capital-simple-row.efficiency-status-yellow { border-left:3px solid #efbd4b; background:rgba(239,189,75,.04); }
+.capital-simple-row.efficiency-status-red { border-left:3px solid #ef7078; background:rgba(239,112,120,.04); }
+.capital-simple-row.efficiency-status-grey { border-left:3px solid #70869b; }
+.capital-simple-row[class*="efficiency-status-"] { padding:0 12px; margin-bottom:6px; border-radius:6px; }
+.capital-status-chip { border:1px solid currentColor; border-radius:20px; padding:5px 10px; font-size:.8rem; justify-self:end; }
+.capital-status-chip.efficiency-green { color:#7cdeb2; }
+.capital-status-chip.efficiency-yellow { color:#f0c56b; }
+.capital-status-chip.efficiency-red { color:#f39a9e; }
+.capital-status-chip.efficiency-grey { color:#a8bdd0; }

@@ -1,3 +1,4 @@
+import { computeCapitalEfficiency } from "../lib/ruleEngine.js";
 import { RISK_POLICY } from '../lib/riskPolicy.js';
 
 const DAY = 86_400_000;
@@ -46,7 +47,7 @@ export function addMag7DecisionScenarios(report, now = new Date()) {
       premium_collected_usd:spec.credit, opening_credit_usd:spec.credit,
       current_close_value_usd:spec.close, current_pnl_usd:spec.credit - spec.close,
       delta_exposure:spec.missing ? null : spec.shares ? 82 : spec.symbol === 'NVDA' ? -20 : 8,
-      theta_exposure:spec.missing ? null : 4, gamma_exposure:spec.missing ? null : -0.02, vega_exposure:spec.missing ? null : -8,
+      theta_exposure:spec.missing ? null : ({AAPL:12,MSFT:8,NVDA:24,AMZN:28}[spec.symbol] || 4), gamma_exposure:spec.missing ? null : -0.02, vega_exposure:spec.missing ? null : -8,
       short_strike_abs_delta_max:spec.shortDelta || 0.16, touch_probability:spec.touch || 0.24,
       quote_updated_at:new Date(now.getTime() - (spec.stale ? 3_600_000 : 20_000)).toISOString(), quote_stale:Boolean(spec.stale),
       close_winner_signal:{ status:spec.winner || 'NONE', reasons:spec.winner ? ['60% of opening option credit captured in this fictional demo.'] : [] },
@@ -54,6 +55,27 @@ export function addMag7DecisionScenarios(report, now = new Date()) {
       demo_scenario:spec.scenario, items:[],
     };
   });
+  report.demo_management_state = { position_controls: {} };
+  for (const row of positions) {
+    const invalid = row.quote_stale || row.management_state === 'NO_DATA';
+    row.demo_closing_preview = invalid ? {
+      status:'UNAVAILABLE', simulated:true, orderSubmitted:false,
+      error:row.quote_stale ? 'Demo: stale bid/ask quotes; refresh before validating a close.' : 'Demo: broker validation unavailable until required market data is restored.',
+    } : {
+      status:'VALIDATED', simulated:true, orderSubmitted:false,
+      positionKey:row.position_key, createdAt:now.toISOString(), expiresAt:new Date(now.getTime()+30000).toISOString(),
+      legs:row.strategy_legs.filter(leg=>['CALL','PUT'].includes(leg.option_type)).map(leg=>({symbol:leg.contract_symbol,quantity:leg.quantity,action:leg.quantity_direction==='SHORT'?'Buy to Close':'Sell to Close'})),
+      midpointCloseCost:row.current_close_value_usd,
+      conservativeCloseCost:row.current_close_value_usd+20,
+      estimatedFees:2.30, estimatedPnlBeforeFees:row.premium_collected_usd-row.current_close_value_usd,
+      estimatedPnlAfterFees:null, buyingPowerChange:row.structure === 'covered_call' ? 0 : Math.round(row.bpr_usd*0.9),
+      warnings:row.underlying_symbol==='MSFT' ? ['Demo: wide bid/ask spread. Use a limit price and review execution costs.'] : [],
+    };
+    if (row.underlying_symbol === 'META') {
+      report.demo_management_state.position_controls[row.position_key] = {pending_confirmation_at:new Date(now.getTime()-60000).toISOString(),acknowledged_at:now.toISOString()};
+      row.demo_scenario = 'Close reported: waiting for broker fill confirmation; stock remains open';
+    }
+  }
   const bpr = positions.reduce((sum,row) => sum + row.bpr_usd,0);
   report.mode = 'demo';
   report.timestamp = now.toISOString();
@@ -63,7 +85,21 @@ export function addMag7DecisionScenarios(report, now = new Date()) {
     return { symbol, status:rows.some(row => row.management_state === 'RED_ADJUST') ? 'RED' : 'GREEN', ticker_bpr_usd:rows.reduce((sum,row)=>sum+row.bpr_usd,0), positions:rows };
   });
   report.portfolio = { status:'YELLOW', health_score:85, net_beta_weighted_delta:8, net_theta_usd_per_day:28, alerts:[], action_queue:[], maintenance_queue:[], watch_items:[], top_drivers:[], metrics:{net_liq_usd:100000,total_bpr_usd:bpr}, dynamic_limits:{ bpr_max_pct:RISK_POLICY.bprCap, bpr_watch_pct:RISK_POLICY.bprWatch, delta_abs_limit:40, delta_watch_abs:32 } };
-  report.capitalEfficiency = { positions:[], portfolioSummary:{} };
+  const valid = positions.filter(row => !row.quote_stale && row.theta_exposure !== null);
+  const efficiency = computeCapitalEfficiency({netLiq:100000,totalBpr:bpr,mapped:valid.map(row => ({
+    symbol:row.underlying_symbol, strategy:row.structure, strategy_group_id:row.position_key,
+    dte:row.dte, expiration_cycle:row.expiration_cycle, bpr:row.bpr_usd, covered_capital_at_work:row.structure === 'covered_call' ? 62000 : 0,
+    theta:row.theta_exposure, delta:row.delta_exposure, gamma:row.gamma_exposure,
+    touch_probability:row.touch_probability, contracts:1, items:[],
+  }))});
+  report.capitalEfficiency = {...efficiency,positions:positions.map(row => {
+    const rating = efficiency.positions.find(signal => signal.position_key === row.position_key);
+    return rating ? {...rating, strategyLabel:row.strategy_label, positionDescription:row.strategy_strike_label, demo:true} : {
+      position_key:row.position_key,symbol:row.underlying_symbol,strategyType:row.structure,strategyLabel:row.strategy_label,
+      positionDescription:row.strategy_strike_label,bpr:row.bpr_usd,thetaPerDay:null,grade:'N_A',efficiencyTier:'N_A',
+      explain:'Market data unavailable; refresh before rating efficiency.',demo:true,
+    };
+  })};
   report.tradeLedger = { status:'DEMO', updatedAt:now.toISOString(), issues:[], monthlyRealizedPnlAfterFees:{} };
   report.demo_scenarios = specifications.map(spec => ({symbol:spec.symbol, scenario:spec.scenario}));
   return report;
