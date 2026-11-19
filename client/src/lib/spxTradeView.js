@@ -30,10 +30,16 @@ export function spxTradeView(
     };
   if (!fresh)
     return {
-      headline: "Refresh data before acting.",
+      headline:
+        tracking?.riskContext?.rule === "THESIS_INVALIDATED"
+          ? "Boundary breached; exit pricing unavailable."
+          : tracking?.riskContext?.rule === "TIME_EXIT"
+            ? "Exit deadline reached; pricing unavailable."
+            : "Refresh data before acting.",
       tone: "neutral",
-      reason:
-        "Plan tracking is unavailable until fresh market data is verified.",
+      reason: tracking?.riskContext
+        ? `${tracking.riskContext.reason} Refresh broker quotes; no executable exit or closing fill is confirmed.`
+        : "Plan tracking is unavailable until fresh market data is verified.",
       action: "Review data status",
       fillLabel,
     };

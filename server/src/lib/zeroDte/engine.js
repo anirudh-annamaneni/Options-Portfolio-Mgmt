@@ -19,6 +19,7 @@ export const DEFAULTS = Object.freeze({
   rangePct: 0.003,
   vixPoints: 2,
   vixPct: 0.1,
+  confirmationMs: 15000,
 });
 export const number = (v) =>
   v === null || v === undefined || v === ""
@@ -230,6 +231,17 @@ export function scan(s, now, config = DEFAULTS) {
   if (blocked) return { status: "DATA_UNAVAILABLE", reason: blocked };
   const r = regime(s, config);
   if (r.type === "WAIT") return { status: "OBSERVING", reason: r.reason };
+  if (
+    !s.confirmation ||
+    s.confirmation.key !== signalKey(r) ||
+    !recent(s.confirmation.at, now, 10000) ||
+    now - s.confirmation.since < config.confirmationMs
+  )
+    return {
+      status: "OBSERVING",
+      reason:
+        "Waiting for the directional/range signal to remain valid for the confirmation period.",
+    };
   const chain = s.chain || [],
     quotes = s.quotes || {};
   const makeSide = (type) =>
@@ -324,6 +336,18 @@ export function scan(s, now, config = DEFAULTS) {
       "No delta-qualified, liquid package fits structural risk, support/resistance, and buying-power limits.",
   };
 }
+export const signalKey = (r) =>
+  JSON.stringify([r.type, r.lower ?? null, r.upper ?? null]);
+export function confirmSignal(prior, r, now) {
+  if (r.type === "WAIT") return null;
+  const key = signalKey(r),
+    continuous = prior?.key === key && recent(prior.at, now, 15000);
+  return {
+    key,
+    since: continuous ? prior.since : now,
+    at: new Date(now).toISOString(),
+  };
+}
 // Presentation of existing plan constraints, not a probability or a new exit rule.
 export function planGauge(ticket, spot, debit) {
   const entry = ticket.openingCredit ?? ticket.credit;
@@ -383,19 +407,60 @@ export function planGauge(ticket, spot, debit) {
   };
 }
 export function monitor(ticket, snapshot, now, config = DEFAULTS) {
-  if (
-    !snapshot.feedLive ||
-    !recent(snapshot.spotAt, now, config.quoteMs) ||
-    !ticket.legs.every((l) =>
-      quoteValid(snapshot.quotes?.[l.symbol], now, config, false),
-    )
-  )
-    return {
-      status: "DATA_UNAVAILABLE",
-      tone: "neutral",
-      reason:
-        "Monitoring paused: fresh SPX and bid/ask prices for every leg are required.",
-    };
+  const underlyingFresh =
+    snapshot.feedLive &&
+    snapshot.spot > 0 &&
+    recent(snapshot.spotAt, now, config.quoteMs);
+  const breached =
+    underlyingFresh &&
+    ((ticket.lower != null && snapshot.spot <= ticket.lower) ||
+      (ticket.upper != null && snapshot.spot >= ticket.upper));
+  const riskContext = breached
+    ? {
+        rule: "THESIS_INVALIDATED",
+        reason: `Boundary breached: SPX ${snapshot.spot.toFixed(2)} crossed your ${(ticket.lower != null && snapshot.spot <= ticket.lower ? ticket.lower : ticket.upper).toFixed(2)} entry boundary.`,
+      }
+    : now >= snapshot.exitAt
+      ? {
+          rule: "TIME_EXIT",
+          reason: "The stored time-exit deadline has arrived.",
+        }
+      : null;
+  const unavailable = (reason) => ({
+    status: "DATA_UNAVAILABLE",
+    tone: "neutral",
+    reason,
+    riskContext,
+    underlyingFresh,
+    exitPricingAvailable: false,
+    asOf: new Date(now).toISOString(),
+  });
+  if (!underlyingFresh)
+    return unavailable(
+      "Fresh SPX data is unavailable. Open exposure remains unconfirmed; verify broker data.",
+    );
+  // Exit monitoring must not inherit entry spread-width or Greek filters.
+  const exitQuotes = ticket.legs.every((l) => {
+    const q = snapshot.quotes?.[l.symbol];
+    return (
+      q &&
+      number(q.bid) !== null &&
+      number(q.ask) !== null &&
+      q.bid >= 0 &&
+      q.ask >= q.bid &&
+      q.ask > 0 &&
+      !q.halted &&
+      (l.side === "SHORT" ? q.askSize : q.bidSize) >= 1 &&
+      recent(q.bidAt, now, config.quoteMs) &&
+      recent(q.askAt, now, config.quoteMs)
+    );
+  });
+  if (!exitQuotes)
+    return unavailable(
+      riskContext
+        ? `${riskContext.reason} Exit pricing unavailable; refresh quotes before making a trade decision.`
+        : "Exit pricing unavailable. Fresh, uncrossed quotes with displayed size are required; exposure remains open.",
+    );
   const debit = ticket.legs.reduce(
     (n, l) =>
       n +
@@ -404,21 +469,11 @@ export function monitor(ticket, snapshot, now, config = DEFAULTS) {
         : -snapshot.quotes[l.symbol].bid),
     0,
   );
-  if (
-    !Number.isFinite(debit) ||
-    debit < 0 ||
-    debit > config.width + config.maxSpread * ticket.legs.length
-  )
-    return {
-      status: "DATA_UNAVAILABLE",
-      tone: "neutral",
-      reason:
-        "Package pricing is inconsistent; verify broker quotes before acting.",
-    };
+  if (!Number.isFinite(debit) || debit < 0)
+    return unavailable(
+      "Package pricing is inconsistent; verify broker quotes before acting.",
+    );
   const entry = ticket.openingCredit ?? ticket.credit;
-  const breached =
-    (ticket.lower !== null && snapshot.spot <= ticket.lower) ||
-    (ticket.upper !== null && snapshot.spot >= ticket.upper);
   const shortDistance = Math.min(
     ...ticket.legs
       .filter((l) => l.side === "SHORT")
@@ -458,6 +513,9 @@ export function monitor(ticket, snapshot, now, config = DEFAULTS) {
     estimatedPnl: filled ? (entry - debit) * 100 : null,
     spot: snapshot.spot,
     planGauge: planGauge(ticket, snapshot.spot, debit),
+    underlyingFresh: true,
+    exitPricingAvailable: true,
+    riskContext,
     asOf: new Date(now).toISOString(),
   };
 }
@@ -622,6 +680,11 @@ export function reconcileTicket(ticket, transactions, positions, now) {
       .sort()
       .at(-1);
     ticket.realizedPnl = ticket.openNet + cash(closes);
+    ticket.closingDebit = closeGross / 100;
+    ticket.actualFees =
+      ticket.openingCredit * 100 - closeGross - ticket.realizedPnl;
+    ticket.realizedCapture =
+      (ticket.openingCredit * 100 - closeGross) / (ticket.openingCredit * 100);
     ticket.exitReason =
       closeGross <= ticket.openingCredit * 100 * (1 - ticket.target) + 0.001
         ? "PROFIT_TARGET"

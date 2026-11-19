@@ -4,7 +4,10 @@ import {
   monitor,
   reconcileTicket,
   vixReentry,
+  regime,
+  signalKey,
 } from "./engine.js";
+import { summarize, settingsVersion } from "./research.js";
 const start = Date.parse("2026-11-18T14:45:00Z");
 const iso = (n) => new Date(n).toISOString();
 export const DEMOS = [
@@ -41,7 +44,7 @@ export function fixture(type = "range", now = start) {
       },
     ]),
   );
-  return {
+  const snapshot = {
     sessionVerified: true,
     accountVerified: true,
     reconciled: true,
@@ -83,6 +86,12 @@ export function fixture(type = "range", now = start) {
     quotes,
     exitAt: Date.parse("2026-11-18T20:30:00Z"),
   };
+  snapshot.confirmation = {
+    key: signalKey(regime(snapshot)),
+    since: now - 20000,
+    at: iso(now),
+  };
+  return snapshot;
 }
 function fills(ticket, orderId, close = false, now = start, priceFactor = 1) {
   return ticket.legs.map((l, i) => {
@@ -150,7 +159,7 @@ export function demoState(id = "range", step = 0) {
   if (id === "tested") {
     if (step >= 2) s.spot = 5996;
     if (step >= 3) s.spot = 5994;
-    if (step === 4) s.feedLive = false;
+    if (step === 4) s.quotes = {};
     if (step >= 5) {
       history.push(...fills(t, "101", true, start + 300000, 1.3));
       reconcileTicket(t, history, [], now);
@@ -213,6 +222,13 @@ export function demoState(id = "range", step = 0) {
       }
     }
   }
+  const closed = trades
+    .filter((t) => t.closedAt)
+    .map((t) => ({
+      pnl: t.realizedPnl,
+      costs: t.actualFees ?? null,
+      closedAt: t.closedAt,
+    }));
   return {
     mode: "demo",
     enabled: true,
@@ -237,5 +253,21 @@ export function demoState(id = "range", step = 0) {
     orderSubmitted: false,
     disclaimer:
       "Fictional fixed fixtures, not historical trades. Production scanner, monitor, VIX gates, and fill reconciliation; no live orders or emails.",
+    performance: {
+      broker: summarize([]),
+      paper: summarize(closed),
+      cohorts: closed.length
+        ? [
+            {
+              mode: "DEMO",
+              strategy: t.strategy,
+              target: t.target,
+              version: settingsVersion(DEFAULTS),
+              ...summarize(closed),
+            },
+          ]
+        : [],
+      note: "Fictional demo outcomes only. No historical or live performance is represented. Production journal keeps actual and paper cohorts separate.",
+    },
   };
 }

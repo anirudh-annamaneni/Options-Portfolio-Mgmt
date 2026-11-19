@@ -20,24 +20,20 @@ export function installZeroDteRoutes(app, service) {
     try {
       res.json(await service.attach(req.body?.orderId));
     } catch {
-      res
-        .status(409)
-        .json({
-          error:
-            "Could not confirm exact opening fills for this idea. Check the opening order ID, session, and package.",
-        });
+      res.status(409).json({
+        error:
+          "Could not confirm exact opening fills for this idea. Check the opening order ID, session, and package.",
+      });
     }
   });
   app.post("/api/zero-dte/paper", async (_req, res) => {
     try {
       res.json(await service.paper());
     } catch {
-      res
-        .status(409)
-        .json({
-          error:
-            "Paper entry requires a current, freshly validated idea. Refresh verification.",
-        });
+      res.status(409).json({
+        error:
+          "Paper entry requires a current, freshly validated idea. Refresh verification.",
+      });
     }
   });
 }

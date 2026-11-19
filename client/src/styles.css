@@ -4463,3 +4463,4 @@ body {
 .spx-demo-controls {margin-top:18px;}.spx-idle h3 {text-transform:capitalize;}.spx-idle p {line-height:1.6;}
 @media(max-width:640px) {.spx-gauge-and-reason {grid-template-columns:1fr;gap:8px;}.spx-plan-gauge {margin:auto;}.spx-ticket {padding:14px;}.spx-metrics {gap:6px;}.spx-metrics>div {padding:8px;}.spx-metrics strong {font-size:1.05rem;}.spx-metrics span,.spx-metrics small {font-size:.7rem;}.spx-demo label {width:100%;}}
 @media(prefers-reduced-motion:reduce) {.spx-needle {transition:none!important;}}
+.spx-research-metrics {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:12px 0;}.spx-research-metrics span {display:block;color:#a6bdce;font-size:.8rem;}.spx-research-metrics strong {display:block;margin:6px 0;}.spx-research p {line-height:1.6;overflow-wrap:anywhere;}@media(max-width:700px){.spx-research-metrics{grid-template-columns:repeat(2,minmax(0,1fr));}}

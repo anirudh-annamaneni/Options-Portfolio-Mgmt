@@ -217,6 +217,65 @@ export default function SpxMorningTrade({ apiBase, demoMode }) {
           <Verification value={data.verification} />
         </details>
       )}
+      {data?.performance && (
+        <details className="position-secondary-details spx-research">
+          <summary>Forward results / settings validation</summary>
+          <p className="metric-helper">{data.performance.note}</p>
+          {["broker", "paper"].map((mode) => (
+            <div key={mode}>
+              <h4>
+                {mode === "broker" ? "Broker-confirmed" : "Paper simulation"} /{" "}
+                {data.performance[mode].count} closed trades
+              </h4>
+              <div className="spx-research-metrics">
+                <div>
+                  <span>Net expectancy / trade</span>
+                  <strong>{money(data.performance[mode].netExpectancy)}</strong>
+                </div>
+                <div>
+                  <span>Average win / loss</span>
+                  <strong>
+                    {money(data.performance[mode].averageWin)} /{" "}
+                    {money(data.performance[mode].averageLoss)}
+                  </strong>
+                </div>
+                <div>
+                  <span>Closed-trade drawdown</span>
+                  <strong>{money(data.performance[mode].maxDrawdown)}</strong>
+                </div>
+                <div>
+                  <span>
+                    {mode === "broker"
+                      ? "Actual fees"
+                      : "Estimated fees & slippage"}
+                  </span>
+                  <strong>
+                    {money(data.performance[mode].executionCosts)}
+                  </strong>
+                </div>
+              </div>
+              <p className="metric-helper">{data.performance[mode].evidence}</p>
+            </div>
+          ))}
+          <details>
+            <summary>Strategy / target / fixed-settings cohorts</summary>
+            {data.performance.cohorts?.length ? (
+              data.performance.cohorts.map((c, i) => (
+                <p key={i}>
+                  {c.mode} / {label(c.strategy)} / {(c.target * 100).toFixed(0)}
+                  % target / {c.version}: {c.count} trades,{" "}
+                  {money(c.netExpectancy)} net expectancy. {c.evidence}
+                </p>
+              ))
+            ) : (
+              <p>
+                No completed forward cohorts yet. A missing 20% or 25% cohort is
+                not an estimated result.
+              </p>
+            )}
+          </details>
+        </details>
+      )}
     </section>
   );
 }

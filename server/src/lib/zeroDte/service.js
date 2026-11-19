@@ -11,7 +11,10 @@ import {
   monitor,
   vixReentry,
   reconcileTicket,
+  regime,
+  confirmSignal,
 } from "./engine.js";
+import { ResearchJournal, settingsVersion } from "./research.js";
 
 const iso = (n) => new Date(n).toISOString();
 export const SCANNER_FIELDS = {
@@ -91,6 +94,7 @@ export async function validateTicket(
   snapshot,
   now,
   config = DEFAULTS,
+  revalidate = null,
 ) {
   const started = Date.now();
   if (Date.parse(ticket.expiresAt) < now)
@@ -160,6 +164,44 @@ export async function validateTicket(
     );
   if (Date.now() - started > config.ticketMs)
     throw new Error("Preview expired while waiting for broker validation.");
+  let revalidatedAt = null,
+    entryEvidence = null;
+  if (revalidate) {
+    const fresh = await revalidate(),
+      checkedAt = fresh.now;
+    if (checkedAt > Date.parse(ticket.expiresAt))
+      throw new Error("Ticket expired after preview");
+    const check = scan(fresh.snapshot, checkedAt, config);
+    if (
+      !check.ticket ||
+      check.ticket.strategy !== ticket.strategy ||
+      check.ticket.legs.some((l, i) => l.symbol !== ticket.legs[i]?.symbol) ||
+      check.ticket.credit < ticket.credit
+    )
+      throw new Error(
+        "Signal, contracts, or executable credit changed after preview",
+      );
+    if (
+      risk > fresh.snapshot.netLiq * config.riskPct ||
+      risk > fresh.snapshot.availableBp ||
+      fresh.snapshot.optionsBpr +
+        Math.max(risk, effect === "Debit" ? Math.abs(bp) : 0) >
+        fresh.snapshot.netLiq * fresh.snapshot.portfolioCap
+    )
+      throw new Error("Risk changed after preview");
+    revalidatedAt = iso(checkedAt);
+    entryEvidence = {
+      at: revalidatedAt,
+      spot: fresh.snapshot.spot,
+      spotAt: fresh.snapshot.spotAt,
+      confirmation: fresh.snapshot.confirmation,
+      netLiq: fresh.snapshot.netLiq,
+      availableBp: fresh.snapshot.availableBp,
+      quotes: Object.fromEntries(
+        ticket.legs.map((l) => [l.symbol, fresh.snapshot.quotes[l.symbol]]),
+      ),
+    };
+  }
   return {
     ...ticket,
     fees: roundTripFees,
@@ -167,13 +209,15 @@ export async function validateTicket(
     estimatedNetTarget:
       ticket.credit * 100 * ticket.target - roundTripFees - config.slippage,
     validation: {
-      status: "VALIDATED",
+      status: revalidatedAt ? "VALIDATED" : "PREFLIGHT_ONLY",
       at: iso(now),
       buyingPowerChange: effect === "Debit" ? -Math.abs(bp) : Math.abs(bp),
       warnings: [...(order.warnings || []), ...(margin.warnings || [])],
       exitFeesEstimated: true,
+      revalidatedAt,
     },
     payload,
+    entryEvidence,
   };
 }
 
@@ -205,6 +249,7 @@ export class ZeroDteService {
     if (![0.2, 0.25].includes(this.config.target))
       throw new Error("SPX target must be 0.20 or 0.25");
     this.store = new DeskStore(filename);
+    this.research = new ResearchJournal(this.store.db);
     this.market =
       stream ||
       new LiveQuoteStream({
@@ -228,8 +273,13 @@ export class ZeroDteService {
         this.live = structuredClone(saved);
       }
     }
-    this.market.on("observation", (update) => this.observe(update));
+    this.market.on("observation", (update) => {
+      this.observe(update);
+      if (["SPX", "SPY", "VIX"].includes(update.symbol)) this.observeSignal();
+      this.scheduleTracking();
+    });
     this.market.on("status", ({ connected }) => {
+      if (!connected) this.confirmation = null;
       if (
         !connected &&
         this.state?.trades.some((t) => t.openedAt && !t.closedAt)
@@ -240,6 +290,7 @@ export class ZeroDteService {
           reason:
             "Market feed disconnected. Open exposure still exists; verify directly with broker.",
         };
+        this.scheduleTracking();
       }
     });
   }
@@ -247,13 +298,153 @@ export class ZeroDteService {
     if (!this.enabled) return;
     this.timer = setInterval(() => void this.run(), 10000);
     this.timer.unref?.();
+    this.trackingTimer = setInterval(() => this.trackActive(), 1000);
+    this.trackingTimer.unref?.();
     void this.run();
   }
   async stop() {
+    this.stopping = true;
     clearInterval(this.timer);
+    clearInterval(this.trackingTimer);
+    clearTimeout(this.trackingDebounce);
     await this.flight;
+    await this.alertFlight;
     this.market.close();
     this.store.close();
+  }
+  capture(now = this.now()) {
+    const chain = this.chain || [],
+      observed = this.observations(now);
+    const s = {
+      ...this.context,
+      ...observed,
+      ...eventStatus(this.calendarFile, clock(now).date, now),
+      chain,
+      quotes: this.quotes(chain),
+    };
+    this.observeSignal(now);
+    s.confirmation = this.confirmation;
+    if (now - (this.fetchedAt || 0) > 30000) {
+      s.accountVerified = false;
+      s.reconciled = false;
+    }
+    return s;
+  }
+  observeSignal(now = this.now()) {
+    const observed = this.observations(now);
+    this.confirmation =
+      observed.feedLive &&
+      recent(observed.spotAt, now, this.config.quoteMs) &&
+      recent(observed.spy?.at, now, this.config.quoteMs)
+        ? confirmSignal(this.confirmation, regime(observed, this.config), now)
+        : null;
+  }
+  scheduleTracking() {
+    if (this.stopping) return;
+    if (
+      this.trackingDebounce ||
+      !this.state?.trades.some((t) => t.openedAt && !t.closedAt)
+    )
+      return;
+    this.trackingDebounce = setTimeout(() => {
+      this.trackingDebounce = null;
+      this.trackActive();
+    }, 250);
+    this.trackingDebounce.unref?.();
+  }
+  trackActive() {
+    if (this.stopping) return;
+    const active = this.state?.trades.find((t) => t.openedAt && !t.closedAt);
+    if (!active || !this.context) return;
+    const now = this.now();
+    try {
+      const snapshot = this.capture(now),
+        before = active.tracking?.status + ":" + active.tracking?.trigger;
+      const planConfig = { ...this.config, ...active.settings };
+      active.tracking = monitor(active, snapshot, now, planConfig);
+      if (active.paper && active.tracking.status === "EXIT_REVIEW") {
+        active.closedAt = iso(now);
+        active.closingDebit = active.tracking.debit;
+        active.exitReason = active.tracking.trigger;
+        active.realizedPnl =
+          (active.openingCredit - active.tracking.debit) * 100 -
+          active.fees -
+          planConfig.slippage;
+        active.slippageAllowance = planConfig.slippage;
+        active.status = "CLOSED";
+      }
+      this.state.status = active.closedAt ? "CLOSED" : active.tracking.status;
+      this.state.reason = active.closedAt
+        ? "Paper package exit simulated; no broker order submitted."
+        : active.tracking.reason;
+      this.state.asOf = iso(now);
+      this.state.verification = {
+        ...this.state.verification,
+        feed: snapshot.feedLive,
+        account: snapshot.accountVerified,
+        reconciled: snapshot.reconciled,
+      };
+      this.live = structuredClone(this.state);
+      const changed =
+        before !== active.tracking.status + ":" + active.tracking.trigger;
+      if (changed || now - (this.lastTrackingWrite || 0) >= 2000) {
+        this.research.outcomes(this.account, this.state.trades);
+        this.store.write(this.account, this.state);
+        this.lastTrackingWrite = now;
+      }
+      if (!this.alertFlight) {
+        this.alertFlight = this.alert()
+          .catch(() => {})
+          .finally(() => {
+            this.alertFlight = null;
+          });
+      }
+    } catch {
+      this.live = {
+        ...this.live,
+        status: "DATA_UNAVAILABLE",
+        reason:
+          "Monitoring state could not be updated. Verify exposure directly with the broker.",
+      };
+    }
+  }
+  async revalidateSnapshot() {
+    const [balances, positions, orders] = await Promise.all([
+      this.client.getBalances(),
+      this.client.getPositions(),
+      this.client.getLiveOrders(this.account),
+    ]);
+    const inventory = (rows) =>
+      JSON.stringify(
+        rows
+          .map((p) => [p.symbol, p.quantity, p["quantity-direction"]])
+          .sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+      );
+    if (
+      !Array.isArray(positions) ||
+      !Array.isArray(orders) ||
+      inventory(positions) !== inventory(this.context.positions) ||
+      balances["account-number"] !== this.account ||
+      orders.some((o) => ["SPX", "SPXW"].includes(o["underlying-symbol"]))
+    )
+      throw new Error("Holdings or working orders changed after preview");
+    const now = this.now(),
+      snapshot = this.capture(now);
+    const done = this.state.trades.filter((t) => t.closedAt),
+      minute = clock(now).minute;
+    if (
+      !(done.length === 0
+        ? minute >= 575 && minute <= 600
+        : done.length === 1 &&
+          done[0].paper &&
+          vixReentry(this.state, this.history, now, this.config).eligible)
+    )
+      throw new Error("Entry window or second-entry eligibility changed");
+    snapshot.netLiq = number(balances["net-liquidating-value"]);
+    snapshot.availableBp = number(balances["derivative-buying-power"]);
+    if (now - this.fetchedAt > 30000)
+      throw new Error("Account reconciliation expired during preview");
+    return { now, snapshot };
   }
   observe(update) {
     const now = this.now(),
@@ -379,6 +570,7 @@ export class ZeroDteService {
     );
   }
   async run() {
+    if (this.stopping) return;
     if (!this.enabled) return;
     if (this.commandBusy) return;
     if (this.flight) return this.flight;
@@ -549,33 +741,31 @@ export class ZeroDteService {
       "VIX",
       ...this.chain.map((l) => l.streamer),
     ]);
-    const s = (this.snapshot = {
-      ...c,
-      ...this.observations(now),
-      ...eventStatus(this.calendarFile, date, now),
-      chain: this.chain,
-      quotes: this.quotes(this.chain),
-    });
+    const scanAt = this.now(),
+      s = (this.snapshot = this.capture(scanAt));
     const active = this.state.trades.find((t) => !t.closedAt);
     if (active) {
-      active.tracking = monitor(active, s, now, this.config);
+      const planConfig = { ...this.config, ...active.settings };
+      active.tracking = monitor(active, s, scanAt, planConfig);
       if (active.paper && active.tracking.status === "EXIT_REVIEW") {
-        active.closedAt = iso(now);
+        active.closedAt = iso(scanAt);
         active.exitReason = active.tracking.trigger;
         active.realizedPnl =
           (active.openingCredit - active.tracking.debit) * 100 -
           active.fees -
-          this.config.slippage;
+          planConfig.slippage;
         active.status = "CLOSED";
+        active.closingDebit = active.tracking.debit;
+        active.slippageAllowance = planConfig.slippage;
         this.state.status = "CLOSED";
         this.state.reason =
           "Paper exit simulated at conservative package prices, less estimated costs. No broker order submitted.";
       } else if (
         !active.openedAt &&
-        (now > Date.parse(active.expiresAt) || active.tracking.trigger)
+        (scanAt > Date.parse(active.expiresAt) || active.tracking.trigger)
       ) {
         active.status = "WITHDRAWN";
-        active.withdrawnAt = iso(now);
+        active.withdrawnAt = iso(scanAt);
         this.state.lastIdea = active;
         this.state.trades = this.state.trades.filter((t) => t !== active);
         this.state.status = "OBSERVING";
@@ -587,11 +777,11 @@ export class ZeroDteService {
       }
     } else {
       const done = this.state.trades.filter((t) => t.closedAt);
-      const reentry = vixReentry(this.state, this.history, now, this.config);
+      const reentry = vixReentry(this.state, this.history, scanAt, this.config);
       this.state.reentry = reentry;
       const inWindow =
         done.length === 0
-          ? minute >= 575 && minute <= 600
+          ? clock(scanAt).minute >= 575 && clock(scanAt).minute <= 600
           : done.length === 1 && done[0].paper && reentry.eligible;
       // Live second entries remain disabled until paper evaluation; the demo exercises the same gate.
       const otherExposure =
@@ -601,7 +791,14 @@ export class ZeroDteService {
             number(p.quantity) !== 0,
         ) || c.orders.some((o) => /^SPX/.test(o["underlying-symbol"] || ""));
       if (inWindow && !otherExposure) {
-        const candidate = scan(s, now, this.config);
+        const candidate = scan(s, scanAt, this.config);
+        this.research.opportunity(
+          this.account,
+          s,
+          candidate,
+          this.config,
+          scanAt,
+        );
         this.state.status = candidate.status;
         this.state.reason = candidate.reason;
         if (candidate.ticket) {
@@ -610,8 +807,9 @@ export class ZeroDteService {
               this.client,
               candidate.ticket,
               s,
-              now,
+              scanAt,
               this.config,
+              () => this.revalidateSnapshot(),
             );
             if (
               Math.max(0, -done.reduce((sum, t) => sum + t.realizedPnl, 0)) +
@@ -624,12 +822,35 @@ export class ZeroDteService {
               id: `${date}-${done.length + 1}`,
               status: "IDEA_READY",
               paperOnly: done.length > 0,
+              settingsVersion: settingsVersion(this.config),
+              settings: { ...this.config },
+              evaluation: "FORWARD_OBSERVATION",
             });
+            this.research.opportunity(
+              this.account,
+              s,
+              {
+                status: "VALIDATED",
+                reason: candidate.reason,
+                ticket: this.state.trades.at(-1),
+              },
+              this.config,
+              this.now(),
+              "PREFLIGHT",
+            );
             this.state.status = "IDEA_READY";
           } catch {
             this.state.status = "NO_TRADE";
             this.state.reason =
               "Broker preview or fee-inclusive sizing failed. No actionable ticket.";
+            this.research.opportunity(
+              this.account,
+              s,
+              { status: "REJECTED", reason: this.state.reason },
+              this.config,
+              this.now(),
+              "PREFLIGHT",
+            );
           }
         }
       } else {
@@ -647,7 +868,7 @@ export class ZeroDteService {
             : "Waiting for the morning entry window; no trade is forced.";
       }
     }
-    this.state.asOf = iso(now);
+    this.state.asOf = iso(this.now());
     this.state.verification = {
       session: c.sessionVerified,
       account: c.accountVerified,
@@ -659,6 +880,7 @@ export class ZeroDteService {
     };
     this.state.market = { spot: s.spot, vix: s.vix, asOf: s.spotAt };
     this.state.orderSubmitted = false;
+    this.research.outcomes(this.account, this.state.trades);
     await this.alert();
     this.store.write(this.account, this.state);
     this.live = structuredClone(this.state);
@@ -702,6 +924,7 @@ export class ZeroDteService {
       enabled: this.enabled,
       liveSecondEntryEnabled: false,
       mode: "live",
+      performance: this.account ? this.research.report(this.account) : null,
     };
   }
   async command(fn) {
@@ -784,6 +1007,11 @@ export class ZeroDteService {
       !this.snapshot
     )
       throw new Error("Current unfilled idea required");
+    if (
+      active.settingsVersion &&
+      active.settingsVersion !== settingsVersion(this.config)
+    )
+      throw new Error("Settings changed; generate a new idea");
     const check = scan(this.snapshot, now, this.config);
     if (
       !check.ticket ||
@@ -797,14 +1025,20 @@ export class ZeroDteService {
       this.snapshot,
       now,
       this.config,
+      () => this.revalidateSnapshot(),
     );
+    const filledAt = this.now();
     Object.assign(active, ticket, {
       paper: true,
       openingCredit: ticket.credit,
-      openedAt: iso(now),
+      openedAt: iso(filledAt),
       status: "OPEN",
+      settingsVersion: settingsVersion(this.config),
+      settings: { ...this.config },
+      evaluation: "FORWARD_OBSERVATION",
     });
-    active.tracking = monitor(active, this.snapshot, now, this.config);
+    this.snapshot = this.capture(filledAt);
+    active.tracking = monitor(active, this.snapshot, filledAt, this.config);
     this.state.status = active.tracking.status;
     this.store.write(this.account, this.state);
     this.live = structuredClone(this.state);
