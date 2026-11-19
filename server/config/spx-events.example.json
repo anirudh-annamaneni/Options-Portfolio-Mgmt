@@ -1,0 +1,12 @@
+{
+  "description": "Copy outside Git to server/data/options-position-management/spx_events.json. Add a freshly reviewed entry for each exchange session. Empty blackouts means explicitly reviewed, not unknown.",
+  "sessions": {
+    "2026-11-18": {
+      "verified": false,
+      "verifiedAt": "2026-11-18T13:00:00.000Z",
+      "blackouts": [
+        { "from": "2026-11-18T14:50:00.000Z", "to": "2026-11-18T15:20:00.000Z", "reason": "Example only; replace with verified scheduled events" }
+      ]
+    }
+  }
+}

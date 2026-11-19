@@ -1,4 +1,5 @@
 import { capitalEfficiencyView } from "./lib/capitalEfficiencyView.js";
+import SpxMorningTrade from './components/SpxMorningTrade.jsx';
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:8787";
@@ -1827,6 +1828,8 @@ export default function App() {
               </>}
             </section>
           ) : null}
+
+          <SpxMorningTrade apiBase={API_BASE} demoMode={demoMode} />
 
           <section className={`panel stock-holdings-panel ${!stockHoldingRows.length ? "stock-holdings-empty-panel" : ""}`}>
             <div className="stock-holdings-head">

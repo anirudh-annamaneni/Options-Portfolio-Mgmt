@@ -14,6 +14,7 @@ The workflow emphasizes short-premium management around 45-DTE entries, 50% prof
 - [Closing Previews and Review Actions](#closing-previews-and-review-actions)
 - [Ledger and Persistence](#ledger-and-persistence)
 - [Demo Mode](#demo-mode)
+- [SPX Morning Trade](#spx-morning-trade)
 - [Architecture](#architecture)
 - [API Routes](#api-routes)
 - [Testing](#testing)
@@ -329,3 +330,11 @@ Known implementation boundaries:
 - [Architecture diagram](docs/architecture.png)
 
 The detailed architecture/design documents include historical decisions and earlier UI concepts. This README describes the current dashboard; consult the source and current shared-policy guide when older documents differ.
+
+## SPX Morning Trade
+
+The `feature/0DTE_engine` branch adds a recommendation-only SPXW 0DTE desk between Capital Efficiency and Stock Holdings. It scans the morning session for a defined-risk put spread, call spread, or iron condor, explains the triggering evidence, and animates a price-boundary tracker. Broker-confirmed opening fills are required for actual position P/L, and complete closing fills plus flat holdings are required for a final live result. An isolated paper-tracking path is also available.
+
+The existing Demo Data toggle exposes three fixed, step-through scenarios: a condor target exit, a tested bullish spread with an outage, and a VIX-shock reassessment after a winner. Live second entries are disabled; the VIX gate supports paper-only second ideas. No live order is submitted by this feature.
+
+New recommendations require a freshly verified economic-event calendar and usable real-time SPX/SPY/VIX and option data. Missing opening observations, metadata, entitlement, or broker validation block readiness. See [SPX setup, rules, APIs, demos, and limitations](docs/SPX_MORNING_TRADE.md) before using the live scanner. Default delta, timing, and exit settings are research parameters, not a guarantee of profit.

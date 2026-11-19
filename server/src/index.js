@@ -1,4 +1,6 @@
 import { DecisionEmailNotifier } from './lib/decisionAlerts.js';
+import { ZeroDteService } from './lib/zeroDte/service.js';
+import { installZeroDteRoutes } from './lib/zeroDte/routes.js';
 import { buildPortfolioRiskRadar } from './lib/portfolioRiskRadar.js';
 import { normalizePositionGreeks } from "./lib/greekNormalization.js";
 import { verifyBroker } from "./lib/brokerVerification.js";
@@ -2968,6 +2970,26 @@ app.get("/api/health", (_req, res) => {
   res.json({ status: "ok", now: new Date().toISOString() });
 });
 
+const zeroDteService = new ZeroDteService({
+  client: new TastytradeClient(),
+  filename: path.resolve(__dirname, '../data/options-position-management/spx_zero_dte.sqlite'),
+  calendarFile: process.env.SPX_0DTE_CALENDAR_FILE || path.resolve(__dirname, '../data/options-position-management/spx_events.json'),
+  enabled: process.env.SPX_0DTE_ENABLED !== 'false',
+  config: { target: Number(process.env.SPX_0DTE_PROFIT_TARGET || 0.25) },
+  ledger: tradeLedger,
+  portfolioCap: RISK_POLICY.bprCap,
+  getPortfolio: async () => {
+    const result = await computeLiveReport();
+    return { ...result, report: { ...result.report, mode: 'live' } };
+  },
+  sendAlert: async alert => {
+    const settings = resolveSmtpSettings();
+    if (!settings.configured) throw new Error('SMTP not configured');
+    await sendSmtpEmail({ ...settings, ...alert, logger: console });
+  },
+});
+installZeroDteRoutes(app, zeroDteService);
+
 app.get("/api/alerts/email/status", (_req, res) => {
   smtpStatusState.last_checked_at = new Date().toISOString();
   res.json(getSmtpHealthPayload());
@@ -5378,6 +5400,7 @@ const sseHeartbeat = setInterval(() => {
 
 const server = app.listen(port, host, () => {
   console.log(`Portfolio monitor backend running on http://${host}:${port}`);
+  zeroDteService.start();
 });
 
 server.on("error", (error) => {
@@ -5385,7 +5408,8 @@ server.on("error", (error) => {
   console.error(`Server failed to start on ${host}:${port}: ${message}`);
 });
 
-process.on("SIGINT", () => {
+process.on("SIGINT", async () => {
+  await zeroDteService.stop();
   clearInterval(marketFrameTimer);
   clearTimeout(accountRefreshTimer);
   accountStream.close();

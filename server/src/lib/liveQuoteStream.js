@@ -41,14 +41,14 @@ function normalizeSymbolKey(value) {
   return normalizeSymbol(value).replace(/[^A-Z0-9]/g, "");
 }
 
-function extractQuoteUpdatesFromFeedData(payload) {
+function extractQuoteUpdatesFromFeedData(payload, eventFields = EVENT_FIELDS) {
   const updates = [];
   if (!payload || payload.type !== "FEED_DATA" || !Array.isArray(payload.data)) return updates;
 
   const raw = payload.data;
   for (let i = 0; i + 1 < raw.length; i += 2) {
     const eventType = String(raw[i] || "");
-    const fields = EVENT_FIELDS[eventType];
+    const fields = eventFields[eventType];
     if (!fields) continue;
     const rowData = raw[i + 1];
     if (!Array.isArray(rowData)) continue;
@@ -70,6 +70,10 @@ function extractQuoteUpdatesFromFeedData(payload) {
           symbol,
           bid,
           ask,
+          bidSize: pickPrice(valueByField.bidSize),
+          askSize: pickPrice(valueByField.askSize),
+          bidTime: pickPrice(valueByField.bidTime),
+          askTime: pickPrice(valueByField.askTime),
           mid,
           price: mid !== null ? Number(mid) : null,
         });
@@ -78,6 +82,8 @@ function extractQuoteUpdatesFromFeedData(payload) {
         updates.push({
           symbol,
           last: px,
+          tradeTime: pickPrice(valueByField.time),
+          tradeSize: pickPrice(valueByField.size),
           price: px !== null ? Number(px) : null,
         });
       } else if (eventType === "Summary") {
@@ -97,6 +103,7 @@ function extractQuoteUpdatesFromFeedData(payload) {
         updates.push({
           symbol,
           volatility,
+          greekTime: pickPrice(valueByField.time),
           delta,
           gamma,
           theta,
@@ -111,8 +118,8 @@ function extractQuoteUpdatesFromFeedData(payload) {
   return updates;
 }
 
-function extractQuoteUpdatesFromPayload(payload) {
-  const fromFeed = extractQuoteUpdatesFromFeedData(payload);
+function extractQuoteUpdatesFromPayload(payload, eventFields = EVENT_FIELDS) {
+  const fromFeed = extractQuoteUpdatesFromFeedData(payload, eventFields);
   if (fromFeed.length) return fromFeed;
 
   const updates = [];
@@ -188,9 +195,10 @@ function extractQuoteUpdatesFromPayload(payload) {
 }
 
 export class LiveQuoteStream extends EventEmitter {
-  constructor({ client, logger = console, WebSocketImpl = globalThis.WebSocket, random = Math.random } = {}) {
+  constructor({ client, logger = console, WebSocketImpl = globalThis.WebSocket, random = Math.random, eventFields = EVENT_FIELDS } = {}) {
     super();
     this.client = client;
+    this.eventFields = eventFields;
     this.WebSocketImpl = WebSocketImpl;
     this.random = random;
     this.generation = 0;
@@ -271,6 +279,7 @@ export class LiveQuoteStream extends EventEmitter {
     const tokenPayload = await this.client.getApiQuoteToken();
     if (this.closedManually || generation !== this.generation) return;
     this.tokenBornAt = Date.now();
+    this.entitlement = tokenPayload?.level || 'unknown';
     this.token = tokenPayload?.token || tokenPayload?.["token"] || "";
     this.wsUrl = normalizeWsUrl(tokenPayload);
     if (!this.wsUrl) throw new Error("No websocket URL in /api-quote-tokens response");
@@ -309,9 +318,10 @@ export class LiveQuoteStream extends EventEmitter {
           return;
         }
         this.handleProtocolMessage(payload);
-        const updates = extractQuoteUpdatesFromPayload(payload);
+        const updates = extractQuoteUpdatesFromPayload(payload, this.eventFields);
         for (const update of updates) {
           this.ingestQuoteUpdate(update);
+          this.emit('observation', update);
         }
       } catch (error) {
         this.logger.warn(`quote stream parse error: ${error instanceof Error ? error.message : String(error)}`);
@@ -374,7 +384,7 @@ export class LiveQuoteStream extends EventEmitter {
       channel: FEED_CHANNEL,
       acceptAggregationPeriod: 0.1,
       acceptDataFormat: "COMPACT",
-      acceptEventFields: EVENT_FIELDS,
+      acceptEventFields: this.eventFields,
     });
   }
 
@@ -458,6 +468,10 @@ export class LiveQuoteStream extends EventEmitter {
 
     const merged = {
       symbol,
+      bidSize: pickPrice(update.bidSize) ?? existing.bidSize ?? null,
+      askSize: pickPrice(update.askSize) ?? existing.askSize ?? null,
+      bidTime: pickPrice(update.bidTime) ?? existing.bidTime ?? null,
+      askTime: pickPrice(update.askTime) ?? existing.askTime ?? null,
       bid: bid ?? pickPrice(existing.bid),
       ask: ask ?? pickPrice(existing.ask),
       last: last ?? pickPrice(existing.last),
@@ -470,6 +484,7 @@ export class LiveQuoteStream extends EventEmitter {
       vega: vega ?? pickPrice(existing.vega),
       rho: rho ?? pickPrice(existing.rho),
       volatility: volatility ?? pickPrice(existing.volatility),
+      greekTime: pickPrice(update.greekTime) ?? existing.greekTime ?? null,
       bidUpdatedAtMs: bid !== null ? now : existing.bidUpdatedAtMs || null,
       askUpdatedAtMs: ask !== null ? now : existing.askUpdatedAtMs || null,
       priceUpdatedAtMs: (bid !== null || ask !== null || last !== null || mark !== null) ? now : existing.priceUpdatedAtMs || null,
